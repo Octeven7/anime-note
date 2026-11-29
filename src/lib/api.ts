@@ -53,6 +53,7 @@ export type ApiRequestContext = {
   signal: AbortSignal;
 };
 const TIMEOUT_MS = 90_000;
+export const accountSessionEvent = 'paper-screen:recheck-session';
 export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const controller = new AbortController();
   let timedOut = false;
@@ -96,6 +97,13 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
     const value = await response.json();
     if (!response.ok) {
       const retry = Number(response.headers.get('retry-after'));
+      if (
+        options.accountId &&
+        typeof window !== 'undefined' &&
+        (value.code === 'AUTH_REQUIRED' || value.code === 'ACCOUNT_CHANGED')
+      ) {
+        window.dispatchEvent(new CustomEvent(accountSessionEvent, { detail: options.accountId }));
+      }
       throw new ApiError(
         response.status,
         value.error || '请求失败',

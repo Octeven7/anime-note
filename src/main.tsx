@@ -1,7 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App, { ErrorBoundary } from './App';
-import { AccountProvider } from './components/Account';
+import { AccountProvider, useAccount } from './components/Account';
 import '@fontsource/zcool-kuaile/400.css';
 import './styles.css';
 import './theme.css';
@@ -10,11 +10,17 @@ import './detail.css';
 import './recorder.css';
 import './library.css';
 import './schedule-data.css';
+
+function AccountApp() {
+  const { generation } = useAccount();
+  return <App key={generation} />;
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
       <AccountProvider>
-        <App />
+        <AccountApp />
       </AccountProvider>
     </ErrorBoundary>
   </React.StrictMode>,

@@ -8,7 +8,13 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { getSession, type Session, type User, type AccountScope } from '../lib/api';
+import {
+  accountSessionEvent,
+  getSession,
+  type Session,
+  type User,
+  type AccountScope,
+} from '../lib/api';
 
 /**
  * 当前账号。本机模式下 accountId 为 null（个人请求不带账号头）；
@@ -47,8 +53,11 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState('');
   const [generation, setGeneration] = useState(0);
   const lastId = useRef<string | null | undefined>(undefined);
+  const pending = useRef<AbortController | null>(null);
 
   const apply = useCallback((next: Session) => {
+    pending.current?.abort();
+    pending.current = null;
     const id = next.mode === 'invite' ? (next.user?.id ?? null) : 'local';
     if (lastId.current !== id) {
       lastId.current = id;
@@ -60,25 +69,34 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(() => {
+    pending.current?.abort();
     const controller = new AbortController();
+    pending.current = controller;
     getSession(controller.signal)
-      .then(apply)
+      .then((next) => {
+        if (pending.current === controller) apply(next);
+      })
       .catch((e: Error) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || pending.current !== controller) return;
         setStatus((s) => (s === 'ready' ? s : 'error'));
         setError(e.message);
       });
-    return controller;
   }, [apply]);
 
   useEffect(() => {
-    const controller = refresh();
+    refresh();
     // 回到页面时复查会话，以发现其他标签页的登录、退出或切换账号。
     const onFocus = () => refresh();
+    const onSessionChange = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === lastId.current) refresh();
+    };
     window.addEventListener('focus', onFocus);
+    window.addEventListener(accountSessionEvent, onSessionChange);
     return () => {
-      controller.abort();
+      pending.current?.abort();
+      pending.current = null;
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener(accountSessionEvent, onSessionChange);
     };
   }, [refresh]);
 
@@ -93,7 +111,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       accountId: mode === 'invite' ? (user?.id ?? null) : null,
       generation,
       canPersonal: status === 'ready' && (mode === 'local' || !!user),
-      refresh: () => void refresh(),
+      refresh,
       apply,
     };
   }, [session, status, error, generation, refresh, apply]);

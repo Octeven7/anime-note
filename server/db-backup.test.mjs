@@ -495,12 +495,25 @@ test('同路径与已存在目标均被拒绝，失败后可安全重试', async
     );
     await rm(live);
     await assert.rejects(
+      restoreSnapshot({ snapshot, target: live + '-wal', protectedPath: live }),
+      (error) => error.exitCode === EXIT_CODES.TARGET,
+    );
+    await assert.rejects(
       restoreSnapshot({ snapshot, target: live, protectedPath: live }),
       (error) => error.exitCode === EXIT_CODES.TARGET,
     );
     assert.equal(existsSync(live), false);
 
     await rm(target);
+    const sidecar = target + '-wal';
+    await writeFile(sidecar, 'keep this sidecar');
+    await assert.rejects(
+      restoreSnapshot({ snapshot, target, protectedPath: live }),
+      (error) => error.exitCode === EXIT_CODES.TARGET,
+    );
+    assert.equal(await readFile(sidecar, 'utf8'), 'keep this sidecar');
+    assert.equal(existsSync(target), false);
+    await rm(sidecar);
     await restoreSnapshot({ snapshot, target, protectedPath: live });
     assert.equal((await stat(target)).size, (await stat(snapshot)).size);
     assert.deepEqual(noTemporaryArtifacts(await readdir(directory)), []);

@@ -329,8 +329,7 @@ async function removeOwnedDatabase(filename) {
 
 /**
  * Publishes a verified temporary file without overwriting an existing path.
- * A hard link is atomic on the same filesystem; the exclusive-copy fallback
- * exists for filesystems that do not support hard links.
+ * A hard link makes the verified file visible atomically on the same filesystem.
  */
 async function publishWithoutOverwrite(temporary, target, conflictCode = EXIT_CODES.DESTINATION) {
   try {
@@ -339,17 +338,8 @@ async function publishWithoutOverwrite(temporary, target, conflictCode = EXIT_CO
   } catch (error) {
     if (error.code === 'EEXIST')
       throw fail(conflictCode, `目标已存在，拒绝覆盖：${target}`, { cause: error });
-    const fallback = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'];
-    if (!fallback.includes(error.code)) throw ioFailure(error, EXIT_CODES.IO, '发布备份文件');
-  }
-  try {
-    await copyFile(temporary, target, fsConstants.COPYFILE_EXCL);
-    await chmod(target, 0o600);
-    await syncFile(target);
-  } catch (error) {
-    await rm(target, { force: true }).catch(() => {});
-    if (error.code === 'EEXIST')
-      throw fail(conflictCode, `目标已存在，拒绝覆盖：${target}`, { cause: error });
+    if (['ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'].includes(error.code))
+      throw fail(EXIT_CODES.IO, '目标目录须支持同文件系统硬链接才能原子发布', { cause: error });
     throw ioFailure(error, EXIT_CODES.IO, '发布备份文件');
   }
 }
@@ -443,16 +433,23 @@ export async function restoreSnapshot({
   const snapshotPath = await comparablePath(requestedSnapshot);
   await assertNoHotSidecars(snapshotPath);
   await assertNotSnapshotPath(snapshotPath, targetPath);
-  if (samePath(await comparablePath(targetPath), await comparablePath(protectedPath)))
-    throw fail(
-      EXIT_CODES.TARGET,
-      `恢复目标不能是当前运行库路径（DATABASE_PATH）：${targetPath}；` + '请指定一个隔离的演练路径',
-    );
+  const resolvedTarget = await comparablePath(targetPath);
+  for (const suffix of ['', ...SIDECARS]) {
+    if (samePath(resolvedTarget, await comparablePath(protectedPath + suffix)))
+      throw fail(EXIT_CODES.TARGET, '恢复目标不能是当前运行库路径或其附属文件');
+  }
   await assertDoesNotExist(
     targetPath,
     EXIT_CODES.TARGET,
     `恢复目标已存在，拒绝覆盖：${targetPath}`,
   );
+  for (const suffix of SIDECARS) {
+    await assertDoesNotExist(
+      targetPath + suffix,
+      EXIT_CODES.TARGET,
+      `恢复目标存在 SQLite 附属文件：${targetPath + suffix}`,
+    );
+  }
   await assertParentDirectory(targetPath, EXIT_CODES.TARGET, '恢复目标');
 
   const temporary = temporaryPath(targetPath);

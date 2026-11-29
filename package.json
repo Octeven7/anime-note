@@ -20,6 +20,8 @@
     "verify:db": "node --env-file-if-exists=.env server/verify.mjs",
     "backup:personal": "node --env-file-if-exists=.env server/personal-cli.mjs export",
     "restore:personal": "node --env-file-if-exists=.env server/personal-cli.mjs restore",
+    "backup:db": "node --env-file-if-exists=.env server/db-backup-cli.mjs backup",
+    "restore:db": "node --env-file-if-exists=.env server/db-backup-cli.mjs restore",
     "auth:admin": "node --env-file-if-exists=.env server/auth-cli.mjs create-admin",
     "auth:invite": "node --env-file-if-exists=.env server/auth-cli.mjs invite",
     "auth:sessions": "node --env-file-if-exists=.env server/auth-cli.mjs sessions",

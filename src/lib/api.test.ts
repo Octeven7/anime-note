@@ -1,11 +1,29 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AccountRequestGate, ApiError, api, isAuthRequired, isInvalidCredentials } from './api';
+import {
+  AccountRequestGate,
+  ApiError,
+  api,
+  isAuthRequired,
+  isInvalidCredentials,
+  logout,
+} from './api';
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe('API 错误与账号绑定', () => {
+  it('退出请求绑定界面上的账号', async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) =>
+      Response.json({ mode: 'invite', user: null }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await logout('user_a');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: 'POST',
+      headers: { 'X-Expected-User-Id': 'user_a' },
+    });
+  });
   it('保留机器可读 code 和 Retry-After，并发送当前账号头', async () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>

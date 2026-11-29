@@ -15,9 +15,16 @@ const contentOf = (n: Note): Content => ({
   feeling: n.draft.feeling,
   scenes: n.draft.scenes,
   isPublic: n.draft.isPublic,
+  ...(n.draft.visibility === 'followers' ? { visibility: n.draft.visibility } : {}),
 });
 export const contentHash = (c: Content) =>
-  JSON.stringify([c.title || '', c.body, c.feeling, c.scenes, c.isPublic]);
+  JSON.stringify([
+    c.title || '',
+    c.body,
+    c.feeling,
+    c.scenes,
+    c.visibility ?? (c.isPublic ? 'public' : 'private'),
+  ]);
 export const hasNoteContent = (c: Content) =>
   !!(c.title?.trim() || c.body.trim() || c.feeling || c.scenes.some((scene) => scene.text.trim()));
 export interface DraftRecovery {
@@ -73,7 +80,7 @@ export function loadDraftRecovery(
   storage: DraftStorage = localStorage,
 ): DraftRecovery {
   const account = normalizeAccount(accountInput);
-  if (!account.userId) return newRecovery(target);
+  if (!account.userId) return newRecovery(target, false);
   const key = draftRecoveryKey(account.userId, target);
   const read = (storageKey: string): DraftRecovery | null => {
     try {
@@ -101,14 +108,14 @@ export function loadDraftRecovery(
       return legacy;
     }
   }
-  return newRecovery(target);
+  return newRecovery(target, account.mode === 'local');
 }
-function newRecovery(target: DraftTarget): DraftRecovery {
+function newRecovery(target: DraftTarget, useNoteContent: boolean): DraftRecovery {
   return {
     key: crypto.randomUUID(),
     noteId: target.note?.id,
-    content: target.note ? contentOf(target.note) : emptyContent(),
-    baseVersion: target.note?.version,
+    content: useNoteContent && target.note ? contentOf(target.note) : emptyContent(),
+    baseVersion: useNoteContent ? target.note?.version : undefined,
   };
 }
 interface Runtime {
@@ -172,7 +179,7 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
   const runtime = useRef<Runtime | null>(null);
   const currentBinding = useRef(bindingId);
   currentBinding.current = bindingId;
-  const noteRef = useRef<Note | null>(target.note || null);
+  const noteRef = useRef<Note | null>(null);
   const noteView = useRef({
     get current() {
       return runtime.current?.bindingId === currentBinding.current ? noteRef.current : null;
@@ -199,6 +206,7 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
   };
   const keepRecovery = (rt: Runtime) => {
     if (rt.finished || rt.paused || !rt.account.userId) return;
+    if (rt.account.mode === 'invite' && rt.recovery.noteId && !rt.note) return;
     try {
       if (!rt.note && !rt.recovery.noteId && !hasNoteContent(rt.content)) {
         localStorage.removeItem(rt.recoveryKey);
@@ -273,7 +281,10 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
           status: '版本冲突',
         });
       } else {
-        if (contentHash(rt.recovery.content) === rt.savedHash) {
+        if (
+          (rt.recovery.baseVersion === undefined && !hasNoteContent(rt.recovery.content)) ||
+          contentHash(rt.recovery.content) === rt.savedHash
+        ) {
           rt.content = contentOf(n);
           update(rt, { content: rt.content });
         }
@@ -290,7 +301,8 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
   useEffect(() => {
     const controller = new AbortController();
     const paused = account.mode === 'invite' && !account.userId;
-    const recovery = paused ? newRecovery(target) : loadDraftRecovery(account, target);
+    const recovery = paused ? newRecovery(target, false) : loadDraftRecovery(account, target);
+    const trustedNote = account.mode === 'local' ? (target.note ?? null) : null;
     const rt: Runtime = {
       account,
       bindingId,
@@ -299,8 +311,8 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       recovery,
       recoveryKey: account.userId ? draftRecoveryKey(account.userId, target) : '',
       content: recovery.content,
-      note: target.note || null,
-      savedHash: target.note ? contentHash(contentOf(target.note)) : contentHash(emptyContent()),
+      note: trustedNote,
+      savedHash: trustedNote ? contentHash(contentOf(trustedNote)) : contentHash(emptyContent()),
       queue: Promise.resolve(),
       blocked: false,
       finished: false,
@@ -310,7 +322,7 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       publishSignature: '',
     };
     runtime.current = rt;
-    noteRef.current = target.note || null;
+    noteRef.current = trustedNote;
     setSnapshot(initialSnapshot(bindingId, account, target));
     if (!paused) void init(rt);
     return () => {
@@ -332,6 +344,8 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       if (!isCurrent(rt) || rt.bindingId !== currentBinding.current)
         throw new ApiError(0, '请求已取消', 'STALE_REQUEST');
       if (rt.blocked) throw new ApiError(409, '存在版本冲突或登录失效，请先读取服务器版本。');
+      if (rt.account.mode === 'invite' && rt.recovery.noteId && !rt.note)
+        throw new ApiError(0, '正在验证草稿归属', 'DRAFT_PAUSED');
       if (!rt.note) {
         if (!hasNoteContent(rt.content) && !allowEmpty) return null;
         ensureCurrent(rt);
@@ -349,6 +363,18 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
         ensureCurrent(rt);
         if (rt.note) noteRef.current = rt.note;
         rt.savedHash = contentHash(contentOf(rt.note));
+        if (
+          !rt.content.visibility &&
+          !rt.content.isPublic &&
+          rt.note.draft.visibility !== 'private'
+        ) {
+          rt.content = {
+            ...rt.content,
+            isPublic: rt.note.draft.isPublic,
+            visibility: rt.note.draft.visibility,
+          };
+          update(rt, { content: rt.content });
+        }
         keepRecovery(rt);
       }
       const snapshotContent = structuredClone(rt.content),
@@ -429,7 +455,11 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
   const setContent = (value: Content | ((previous: Content) => Content)) => {
     const rt = runtime.current;
     if (!rt || rt.bindingId !== bindingId || rt.paused) return;
-    const next = typeof value === 'function' ? value(rt.content) : value;
+    const changed = typeof value === 'function' ? value(rt.content) : value;
+    const next =
+      changed.isPublic !== rt.content.isPublic && changed.visibility === rt.content.visibility
+        ? { ...changed, visibility: changed.isPublic ? ('public' as const) : ('private' as const) }
+        : changed;
     rt.content = next;
     setSnapshot((previous) =>
       previous.bindingId === rt.bindingId ? { ...previous, content: next } : previous,
@@ -442,8 +472,8 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       const n = await flush(score !== undefined);
       if (!n) throw new Error('还没有记录内容，写下感想或选择一个观感后再保存。');
       ensureCurrent(rt);
-      if (rt.content.isPublic && spoiler === null)
-        throw new Error('公开发布前请选择含剧透或不含剧透。');
+      const shared = rt.content.isPublic || rt.content.visibility === 'followers';
+      if (shared && spoiler === null) throw new Error('公开发布前请选择含剧透或不含剧透。');
       const signature = contentHash(rt.content) + JSON.stringify([spoiler, score, ratingSnapshot]);
       if (rt.publishSignature === signature) return n;
       update(rt, { status: '发布中' });
@@ -451,7 +481,7 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
         method: 'POST',
         body: {
           expectedVersion: n.version,
-          ...(rt.content.isPublic ? { spoiler } : {}),
+          ...(shared ? { spoiler } : {}),
           ...(score === undefined ? {} : { score }),
           ...(ratingSnapshot === undefined ? {} : { ratingSnapshot }),
         },

@@ -98,10 +98,11 @@ export default function Catalog({
   navigate: (url: string) => void;
 }) {
   const p = new URLSearchParams(query);
-  const initialQuarter = Number(p.get('quarter') || 0);
   const [q, setQ] = useState(p.get('q') || ''),
     [year, setYear] = useState(p.get('year') || ''),
-    [quarters, setQuarters] = useState<number[]>(initialQuarter ? [initialQuarter] : []),
+    [quarters, setQuarters] = useState<number[]>(
+      [...new Set(p.getAll('quarter').map(Number).filter((n) => [1, 2, 3, 4].includes(n)))],
+    ),
     [category, setCategory] = useState(p.get('category') || ''),
     [score, setScore] = useState(p.get('minScore') || ''),
     [maxScore, setMaxScore] = useState(p.get('maxScore') || ''),
@@ -131,21 +132,17 @@ export default function Catalog({
   );
   const page = result.data?.page || Number(p.get('page') || 1);
 
-  // 后端目前只接受一个季度。全选或都不选等于全年；选两到三个只提示，不发请求、不合并结果。
-  const partialQuarters = quarters.length > 1 && quarters.length < 4;
-  const quarterParam = year && quarters.length === 1 ? String(quarters[0]) : '';
+  const selectedQuarters = year && quarters.length < 4 ? quarters : [];
 
   function apply(next: { tags?: string[]; q?: string } = {}) {
-    const error = partialQuarters
-      ? '暂时只能选一个季度，或者四季全选（等于全年）。多季度合并检索还需要后端支持。'
-      : scoreRangeError(score, maxScore);
+    const error = scoreRangeError(score, maxScore);
     setFilterError(error);
     if (error) return false;
     const text = (next.q ?? q).trim();
     const params = new URLSearchParams();
     if (text) params.set('q', text);
     if (year) params.set('year', year);
-    if (quarterParam) params.set('quarter', quarterParam);
+    for (const quarter of selectedQuarters) params.append('quarter', String(quarter));
     if (category) params.set('category', category);
     if (score) params.set('minScore', score);
     if (maxScore) params.set('maxScore', maxScore);
@@ -200,12 +197,20 @@ export default function Catalog({
     score || maxScore ? `${score || 0} – ${maxScore || 10}` : votes !== '' ? '不限' : '不限';
   const chips: [Exclude<Panel, null | 'sort'>, string, string, boolean][] = [
     ['year', '年份', year || '不限', !!year],
-    ['quarter', '季度', quarterLabel, !!quarterParam || partialQuarters],
+    ['quarter', '季度', quarterLabel, selectedQuarters.length > 0],
     ['category', '类型', category || '全部', !!category],
     ['score', '评分', scoreLabel, !!(score || maxScore || votes !== '')],
   ];
-  // 推荐标签：从当前这页结果里统计出现最多、还没选中的标签（后端没有热门标签接口）。
-  const suggestedTags = (() => {
+  const tagQuery = tagDraft.trim().replace(/^#/, '').slice(0, 50);
+  const tagSuggestions = useRemote<{ items: { tag: string; count: number }[] }>(
+    tagQuery,
+    (signal) => api(`/api/catalog/tags?${new URLSearchParams({ q: tagQuery })}`, { signal }),
+  );
+  const suggestions = tagSuggestions.data?.items
+    .map(({ tag }) => tag)
+    .filter((tag) => !tags.includes(tag))
+    .slice(0, 6);
+  const suggestedTags = suggestions ?? (() => {
     const counts = new Map<string, number>();
     for (const s of result.data?.items || [])
       for (const t of s.tags || [])
@@ -568,7 +573,11 @@ export default function Catalog({
               />
             </form>
           )}
-          {suggestedTags.length > 0 && <span className="filter-hint">当前结果里常见：</span>}
+          {suggestedTags.length > 0 && (
+            <span className="filter-hint">
+              {suggestions ? (tagQuery ? '相关标签：' : '热门标签：') : '当前结果里常见：'}
+            </span>
+          )}
           {suggestedTags.map((t) => (
             <button type="button" key={t} className="tag-suggest" onClick={() => addTag(t)}>
               + {t}

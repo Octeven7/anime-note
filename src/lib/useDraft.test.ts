@@ -8,6 +8,7 @@ import {
   loadDraftRecovery,
 } from './useDraft';
 import type { DraftTarget } from './useDraft';
+import type { Note } from '../types';
 
 describe('自动保存触发条件', () => {
   it('空白、仅切换公开开关或添加空名场面不构成记录', () => {
@@ -90,5 +91,29 @@ describe('账号绑定的恢复键', () => {
     expect(loadDraftRecovery({ mode: 'invite', userId: null }, target, storage).content.body).toBe(
       '',
     );
+  });
+  it('邀请模式先验证传入笔记的归属，切号后不使用上个账号的笔记正文', () => {
+    const previous: Note = {
+      id: 'note_a',
+      subjectId: target.subjectId,
+      subjectTitle: '作品',
+      episodeId: target.episodeId!,
+      episode: null,
+      scope: 'episode',
+      version: 4,
+      createdAt: '',
+      updatedAt: '',
+      draft: { ...emptyContent(), body: 'A 的私密笔记', spoiler: null, updatedAt: '' },
+      published: null,
+    };
+    const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    const recovery = loadDraftRecovery(
+      { mode: 'invite', userId: 'user_b' },
+      { ...target, note: previous },
+      storage,
+    );
+    expect(recovery.noteId).toBe(previous.id);
+    expect(recovery.content.body).toBe('');
+    expect(recovery.baseVersion).toBeUndefined();
   });
 });

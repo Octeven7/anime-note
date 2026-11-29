@@ -4,7 +4,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, transaction } from './database.mjs';
-import { upsertSubject, searchCatalog, storeBundle, getSubject } from './catalog.mjs';
+import {
+  upsertSubject,
+  searchCatalog,
+  storeBundle,
+  getSubject,
+  listCatalogTags,
+} from './catalog.mjs';
 const raw = (id = 1) => ({
   id,
   type: 2,
@@ -38,6 +44,41 @@ const search = (db, query) => {
   return searchCatalog(db, params);
 };
 
+test('多个季度使用同一分页，热门标签与联想仅统计公开目录', () => {
+  const db = openDatabase(':memory:');
+  try {
+    for (const [id, date] of [
+      [1, '2024-01-01'],
+      [2, '2024-04-01'],
+      [3, '2024-09-30'],
+      [4, '2024-10-01'],
+      [5, '2025-01-01'],
+    ])
+      upsertSubject(db, { ...raw(id), date, nsfw: id === 5 });
+    const first = search(db, 'year=2024&quarter=1&quarter=3&sort=date&limit=1');
+    const second = search(db, 'year=2024&quarter=1&quarter=3&sort=date&limit=1&page=2');
+    assert.equal(first.total, 2);
+    assert.equal(first.items[0].bangumi_id, 3);
+    assert.equal(second.items[0].bangumi_id, 1);
+    assert.equal(search(db, 'year=2024&quarter=1&quarter=2&quarter=3&quarter=4').total, 4);
+    assert.throws(() => search(db, 'year=2024&quarter=1&quarter=5'));
+    assert.throws(() => search(db, 'quarter=1&quarter=3'));
+    assert.deepEqual(
+      listCatalogTags(db, new URLSearchParams('q=奇')).items.map((row) => ({ ...row })),
+      [{ tag: '奇幻', count: 4 }],
+    );
+    assert.equal(listCatalogTags(db, new URLSearchParams('limit=1')).items.length, 1);
+    const one = db.prepare('SELECT id FROM subjects WHERE bangumi_id=1').get().id;
+    db.prepare("INSERT INTO characters VALUES('c',1,'角色','{}')").run();
+    db.prepare("INSERT INTO persons VALUES('p',1,'山田花子','{}')").run();
+    db.prepare("INSERT INTO character_voices VALUES(?, 'c', 'p')").run(one);
+    assert.equal(search(db, 'voice=花子&year=2024&quarter=1').items[0].id, one);
+    assert.equal(search(db, 'voice=%25').total, 0);
+  } finally {
+    db.close();
+  }
+});
+
 test('评分闭区间包含两端，接受一位小数，拒绝倒置范围与无效精度', () => {
   const db = openDatabase(':memory:');
   try {
@@ -67,7 +108,7 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
     db.close();
     db = openDatabase(join(dir, 'test.sqlite'));
     assert.equal(getSubject(db, id).name_cn, '葬送的芙莉莲');
-    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 13);
+    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 14);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -276,7 +276,9 @@ export class InputError extends Error {
 }
 export function searchCatalog(db, params) {
   const q = normalize(params.get('q') || '').trim();
+  const voice = (params.get('voice') || '').trim();
   if (q.length > 100) throw new InputError('搜索词最多 100 字');
+  if (voice.length > 100) throw new InputError('声优检索词最多 100 字');
   const number = (key, min, max, fallback) => {
     const raw = params.get(key);
     if (raw === null) return fallback;
@@ -286,15 +288,18 @@ export function searchCatalog(db, params) {
     return n;
   };
   const year = number('year', 1900, 2200, null),
-    quarter = number('quarter', 1, 4, null),
     minScore = number('minScore', 0, 10, null),
     maxScore = number('maxScore', 0, 10, null),
-    minVotes = number('minVotes', 0, 1e9, q ? null : 100);
+    minVotes = number('minVotes', 0, 1e9, q || voice ? null : 100);
   const page = number('page', 1, 100000, 1),
     limit = number('limit', 1, 100, 20);
-  if ([year, quarter, page, limit, minVotes].some((n) => n !== null && !Number.isInteger(n)))
-    throw new InputError('年份、季度、页码、数量必须为整数');
-  if (quarter && !year) throw new InputError('季度筛选需要同时提供年份');
+  if ([year, page, limit, minVotes].some((n) => n !== null && !Number.isInteger(n)))
+    throw new InputError('年份、页码、数量必须为整数');
+  const requestedQuarters = params.getAll('quarter');
+  if (requestedQuarters.length > 4 || requestedQuarters.some((value) => !/^[1-4]$/.test(value)))
+    throw new InputError('无效参数：quarter');
+  const quarters = [...new Set(requestedQuarters.map(Number))];
+  if (quarters.length && !year) throw new InputError('季度筛选需要同时提供年份');
   const category = params.has('category') ? animeCategory(params.get('category')) : null;
   if (params.has('category') && !category) throw new InputError('无效动画细分类');
   for (const key of ['minScore', 'maxScore']) {
@@ -324,14 +329,21 @@ export function searchCatalog(db, params) {
       args.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`);
     }
   }
+  if (voice) {
+    clauses.push(`EXISTS (SELECT 1 FROM character_voices v JOIN persons p ON p.id=v.person_id
+      WHERE v.subject_id=s.id AND p.name LIKE ? ESCAPE '\\')`);
+    args.push(`%${voice.replace(/[\\%_]/g, '\\$&')}%`);
+  }
   if (year) {
-    const start = quarter ? (quarter - 1) * 3 + 1 : 1;
-    const end = quarter ? start + 3 : 13;
-    clauses.push('s.air_date>=? AND s.air_date<?');
-    args.push(
-      `${year}-${String(start).padStart(2, '0')}-01`,
-      end === 13 ? `${year + 1}-01-01` : `${year}-${String(end).padStart(2, '0')}-01`,
-    );
+    if (!quarters.length || quarters.length === 4) {
+      clauses.push('s.air_date>=? AND s.air_date<?');
+      args.push(`${year}-01-01`, `${year + 1}-01-01`);
+    } else {
+      const date = (month) =>
+        month === 13 ? `${year + 1}-01-01` : `${year}-${String(month).padStart(2, '0')}-01`;
+      clauses.push(`(${quarters.map(() => '(s.air_date>=? AND s.air_date<?)').join(' OR ')})`);
+      for (const quarter of quarters) args.push(date(quarter * 3 - 2), date(quarter * 3 + 1));
+    }
   }
   if (minScore !== null) {
     clauses.push('s.score>=?');
@@ -365,7 +377,7 @@ export function searchCatalog(db, params) {
     name: 's.name_cn,s.name,s.bangumi_id',
   };
   const sort = params.get('sort') || 'score';
-  if (!sorts[sort]) throw new InputError('无效排序方式');
+  if (!Object.hasOwn(sorts, sort)) throw new InputError('无效排序方式');
   const where = clauses.join(' AND ');
   const total = db
     .prepare(`SELECT count(*) AS total FROM subjects s WHERE ${where}`)
@@ -375,6 +387,22 @@ export function searchCatalog(db, params) {
     .all(...args, limit, (page - 1) * limit)
     .map((s) => serialize(db, s));
   return { items, total, page, limit, scope: 'local-catalog', query: q };
+}
+
+export function listCatalogTags(db, params) {
+  const q = normalize(params.get('q') || '').trim();
+  const limit = Number(params.get('limit') ?? 20);
+  if (q.length > 50 || !Number.isInteger(limit) || limit < 1 || limit > 50)
+    throw new InputError('标签检索词最多 50 字，返回数量须为 1 至 50');
+  const items = db
+    .prepare(
+      `SELECT t.tag, count(*) AS count
+       FROM subject_tags t JOIN subjects s ON s.id=t.subject_id
+      WHERE s.nsfw=0 AND instr(t.tag, ?) > 0
+      GROUP BY t.tag ORDER BY count DESC, t.tag LIMIT ?`,
+    )
+    .all(q, limit);
+  return { items };
 }
 export function serialize(db, s) {
   const { search_text, ...subject } = s;

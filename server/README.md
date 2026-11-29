@@ -2,7 +2,7 @@
 
 个人笔记、发布、评分、观看进度及备份恢复接口见 [个人数据 API](PERSONAL_API.md)。邀请登录、Cookie、错误码和前端状态契约见 [邀请制登录契约](INVITE_AUTH_CONTRACT.md)。
 
-当前数据库结构为 v13：在 v12 上追加账号凭据、邀请码和会话表，保留 `local-user` 作为本机档案。新账号通过邀请码创建，管理员由维护者 CLI 创建。`GET /api/health` 可查询条目数；`detailCount` 只统计标记为完整的 API 详情。
+数据库结构 v14 增加社区数据和账号隐私设置。v13 的邀请账号、凭据、会话和本机档案可原地升级。`GET /api/health` 可查询条目数。
 
 Node.js 24 LTS + 内置 SQLite，零新增服务端第三方运行依赖。数据库：`data/anime-note.sqlite`，由迁移自动建立；资料搜索使用本地 FTS5 trigram，1–2 字中文词回退转义后的 LIKE。默认 `APP_MODE=local`，保留原有本机单用户行为；部署时必须显式进入 `invite` 模式。
 
@@ -26,18 +26,28 @@ NODE_ENV=production
 APP_MODE=invite
 APP_ORIGIN=https://notes.example.com
 API_PORT=3001
+DATABASE_PATH=/var/lib/paper-screen/anime-note.sqlite
 ```
 
 ```caddyfile
 notes.example.com {
   encode zstd gzip
-  reverse_proxy 127.0.0.1:3001
+  handle /api/* {
+    reverse_proxy 127.0.0.1:3001
+  }
+  handle {
+    root * /srv/paper-screen/dist
+    try_files {path} /index.html
+    file_server
+  }
 }
 ```
 
 Caddy 默认保留正式域名 Host；服务端只接受与 `APP_ORIGIN` 的 host 一致的 Host。邀请模式下所有 POST/PUT/PATCH/DELETE 必须带精确的 `Origin: <APP_ORIGIN>`，缺失、`null` 或不匹配都返回 403。仅在显式设置 `AUTH_ALLOW_INSECURE_LOOPBACK=true` 的本地开发/测试中，才接受 HTTP 回环 Origin 和 Vite 代理改写的回环 Host；生产配置禁止此开关。
 
 在用户本机终端运行；网络隔离沙箱的监听端口可能无法被本机浏览器访问。端口冲突直接报错，均仅监听 127.0.0.1。前端开发服务将 `/api` 转发到后端。
+
+生产机先安装锁定的依赖并运行 `pnpm build`，再由进程管理器运行 `node --env-file-if-exists=.env server/index.mjs`。域名解析到服务器公网 IP，Caddy 提供 HTTPS、静态页面和同域 API。数据库文件及海报缓存放在独立于发布目录的持久路径。先用测试数据核对 HTTPS、登录、退出和数据恢复，再迁入实际记录。登录与社区交互的前端控件按前端契约对接。
 
 `.env` 已被 Git 忽略。用 `.env.example` 初始化其他环境；Bangumi 请求标识设置为实际开发者 ID，令牌可选且仅留在服务端，不返回浏览器。当前公开条目实测无需 token。
 
@@ -154,7 +164,12 @@ pnpm sync:metadata --all
 ```text
 /api/catalog?q=芙莉莲
 /api/catalog?year=2023&quarter=4&minScore=8&minVotes=100&tag=奇幻&sort=score
+/api/catalog?year=2024&quarter=1&quarter=3
+/api/catalog?voice=种崎
+/api/catalog/tags?q=奇幻&limit=10
 ```
+
+多个 `quarter` 在同一个年份内取并集，共用排序与分页。`voice` 在已收录的声优关联中搜索，可与原有筛选叠加。标签接口返回 `{ items: [{ tag, count }] }`，汇总本地公开目录。省略 `q` 时返回热门标签。
 
 导入 POST 使用 `Content-Type: application/json`，正文 `{}` 或 `{"refresh":true}`。24 小时内完整详情默认读缓存；强制刷新失败时返回已有完整缓存及 `stale:true`，没有缓存返回 502。所有上游请求串行限速、15 秒超时；这里 1.1 秒间隔是本项目的保守策略，不是声称官方固定配额。暂不自动重试 429，以免扩大流量；后续可依据 Retry-After 增加任务级退避。
 
@@ -173,7 +188,7 @@ v11 的完整归档导入另用 `archive_records` 保存相关原始归档行，
 - 自动保存更新独立草稿；发布生成不可变版本，公开区只读取明确发布的当前版本。修改草稿不会更新公开正文；每次公开发布必须重新提交剧透声明。
 - 整体评分单独追加保存、1–10 整数；API 取最新评分，单集观感不能自动生成整体评分。连续评分采用递增的服务端时间，避免同毫秒写入及备份恢复后次序颠倒。
 - 本机模式保留 `local-user` 档案并继续检查回环 Host/Origin；它没有账号凭据，不能登录，邀请码也不会认领其数据。邀请模式从服务端会话得到可信 `userId`，只把 `X-Expected-User-Id` 当作界面绑定一致性检查。
-- 邀请模式的 `/api/me/*`、放送表个人字段、导出和私密发布均按会话用户隔离；跨账号私人资源统一返回 404。公开发布、公开感想、网页恢复和自动备份状态在任务 1 关闭，返回 `403 FEATURE_DISABLED`。主动刷新、番剧导入、海报预取和诊断仅管理员可用。
+- 邀请模式的 `/api/me/*`、放送表个人字段、导出和私密发布按会话用户隔离。跨账号私人资源统一返回 404。社区功能由 `APP_COMMUNITY_ENABLED` 控制。网页恢复和自动备份状态持续关闭。主动刷新、番剧导入、海报预取和诊断仅管理员可用。
 - Caddy 终止 HTTPS 并保留正式 Host，API 始终只监听回环地址；应用层限流按账号/全局执行，不信任转发地址。真实客户端 IP 限流属于可信入口。SQLite 不是网页浏览器中的 localStorage。上游删除/合并迁移、下载任务调度尚未实现。
 
 ## 官方依据

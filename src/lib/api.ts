@@ -140,8 +140,8 @@ export function redeemInvite(
 ) {
   return api<Session>('/api/auth/redeem', { method: 'POST', body, signal });
 }
-export function logout(signal?: AbortSignal) {
-  return api<Session>('/api/auth/logout', { method: 'POST', body: {}, signal });
+export function logout(accountId: string | null, signal?: AbortSignal) {
+  return api<Session>('/api/auth/logout', { method: 'POST', body: {}, accountId, signal });
 }
 
 /**

@@ -114,7 +114,13 @@ export function openDatabase(
     );
     version = 13;
   }
-  if (version !== 13) {
+  if (version === 13) {
+    transaction(db, () =>
+      db.exec(readFileSync(new URL('./migrations/014_community.sql', import.meta.url), 'utf8')),
+    );
+    version = 14;
+  }
+  if (version !== 14) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

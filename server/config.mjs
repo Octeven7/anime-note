@@ -72,6 +72,7 @@ export function loadRuntimeConfig(env = process.env) {
     appOrigin: origin.origin,
     appHost: origin.host,
     secureCookies: origin.protocol === 'https:',
+    communityEnabled: truthy(env.APP_COMMUNITY_ENABLED),
     allowInsecureLoopback,
     sessionCookieName:
       origin.protocol === 'https:' ? SESSION_COOKIE_SECURE : SESSION_COOKIE_DEVELOPMENT,
@@ -116,6 +117,7 @@ export function completeRuntimeConfig(config) {
     APP_MODE: 'invite',
     APP_ORIGIN: config.appOrigin,
     AUTH_ALLOW_INSECURE_LOOPBACK: config.allowInsecureLoopback ? 'true' : '',
+    APP_COMMUNITY_ENABLED: config.communityEnabled ? 'true' : '',
   });
   return { ...loaded, ...config };
 }

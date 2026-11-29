@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { transaction } from './database.mjs';
-import { InputError, serialize } from './catalog.mjs';
+import { declaredEpisodeCount, InputError, serialize } from './catalog.mjs';
 import { normalizeTimestamp } from './time.mjs';
 
 // The local profile is selected only by the explicit local request entry point.
@@ -97,6 +97,7 @@ const serializeRevision = (r) =>
         feeling: r.feeling,
         scenes: JSON.parse(r.scenes),
         isPublic: !!r.is_public,
+        visibility: r.is_public ? 'public' : r.followers ? 'followers' : 'private',
         spoiler: r.spoiler === null ? null : !!r.spoiler,
         createdAt: r.created_at,
         score: r.overall_score ?? null,
@@ -104,11 +105,15 @@ const serializeRevision = (r) =>
     : null;
 export function getNote(db, userId, id) {
   const n = ownNote(db, userId, id),
-    d = db.prepare('SELECT * FROM note_drafts WHERE note_id=?').get(id);
+    d = db
+      .prepare(
+        'SELECT d.*,f.note_id IS NOT NULL AS followers FROM note_drafts d LEFT JOIN follower_drafts f ON f.note_id=d.note_id WHERE d.note_id=?',
+      )
+      .get(id);
   const p = n.published_revision_id
     ? db
         .prepare(
-          `SELECT r.*,${revisionScore('r')} overall_score FROM note_revisions r WHERE r.id=? AND r.note_id=?`,
+          `SELECT r.*,f.revision_id IS NOT NULL AS followers,${revisionScore('r')} overall_score FROM note_revisions r LEFT JOIN follower_revisions f ON f.revision_id=r.id WHERE r.id=? AND r.note_id=?`,
         )
         .get(n.published_revision_id, id)
     : null;
@@ -133,6 +138,7 @@ export function getNote(db, userId, id) {
           feeling: d.feeling,
           scenes: JSON.parse(d.scenes),
           isPublic: !!d.is_public,
+          visibility: d.is_public ? 'public' : d.followers ? 'followers' : 'private',
           spoiler: null,
           updatedAt: d.updated_at,
         }
@@ -140,10 +146,30 @@ export function getNote(db, userId, id) {
     published: serializeRevision(p),
   };
 }
-function writeDraft(db, id, c, t) {
+function visibilityFor(input, fallback = 'private') {
+  const visibility =
+    input.visibility === undefined
+      ? input.isPublic === undefined
+        ? fallback
+        : input.isPublic
+          ? 'public'
+          : 'private'
+      : input.visibility;
+  if (
+    !['private', 'followers', 'public'].includes(visibility) ||
+    (input.isPublic !== undefined &&
+      (typeof input.isPublic !== 'boolean' || input.isPublic !== (visibility === 'public')))
+  )
+    throw new InputError('无效笔记可见范围');
+  return visibility;
+}
+function writeDraft(db, id, c, t, visibility) {
   db.prepare(
     'INSERT INTO note_drafts(note_id,body,feeling,scenes,is_public,updated_at,title) VALUES(?,?,?,?,?,?,?) ON CONFLICT(note_id) DO UPDATE SET body=excluded.body,feeling=excluded.feeling,scenes=excluded.scenes,is_public=excluded.is_public,updated_at=excluded.updated_at,title=excluded.title',
   ).run(id, c.body, c.feeling, JSON.stringify(c.scenes), c.isPublic ? 1 : 0, t, c.title);
+  if (visibility === 'followers')
+    db.prepare('INSERT OR IGNORE INTO follower_drafts VALUES(?)').run(id);
+  else db.prepare('DELETE FROM follower_drafts WHERE note_id=?').run(id);
 }
 export function createNote(db, userId, input) {
   object(input, [
@@ -155,6 +181,7 @@ export function createNote(db, userId, input) {
     'feeling',
     'scenes',
     'isPublic',
+    'visibility',
     'idempotencyKey',
   ]);
   if (!['episode', 'overall'].includes(input.scope))
@@ -163,11 +190,23 @@ export function createNote(db, userId, input) {
   if (input.scope === 'episode') episode(db, input.subjectId, input.episodeId);
   else if (input.episodeId !== undefined && input.episodeId !== null)
     throw new InputError('整体评价不能绑定单集');
-  const c = validateContent(input, input.scope),
+  const fallback = db
+    .prepare('SELECT default_visibility FROM account_preferences WHERE user_id=?')
+    .get(userId)?.default_visibility;
+  const visibility = visibilityFor(input, fallback);
+  const c = validateContent({ ...input, isPublic: visibility === 'public' }, input.scope),
     key = input.idempotencyKey;
   if (key !== undefined) string(key, '幂等键', 128);
   const hash = createHash('sha256')
-    .update(JSON.stringify([input.subjectId, input.episodeId ?? null, input.scope, c]))
+    .update(
+      JSON.stringify([
+        input.subjectId,
+        input.episodeId ?? null,
+        input.scope,
+        c,
+        ...(visibility === 'followers' ? [visibility] : []),
+      ]),
+    )
     .digest('hex');
   return transaction(db, () => {
     if (key) {
@@ -184,7 +223,7 @@ export function createNote(db, userId, input) {
     db.prepare(
       'INSERT INTO notes(id,user_id,subject_id,episode_id,scope,created_at,version,updated_at) VALUES(?,?,?,?,?,?,1,?)',
     ).run(id, userId, input.subjectId, input.episodeId ?? null, input.scope, t, t);
-    writeDraft(db, id, c, t);
+    writeDraft(db, id, c, t, visibility);
     if (
       input.scope === 'episode' &&
       (c.body.trim() || c.feeling || c.scenes.some((s) => s.text.trim()))
@@ -195,14 +234,23 @@ export function createNote(db, userId, input) {
   });
 }
 export function saveDraft(db, userId, id, input) {
-  object(input, ['expectedVersion', 'title', 'body', 'feeling', 'scenes', 'isPublic']);
+  object(input, [
+    'expectedVersion',
+    'title',
+    'body',
+    'feeling',
+    'scenes',
+    'isPublic',
+    'visibility',
+  ]);
   return transaction(db, () => {
     const n = ownNote(db, userId, id);
     version(n, input.expectedVersion);
     const old = getNote(db, userId, id).draft;
-    const c = validateContent({ ...old, ...input }, n.scope),
+    const visibility = visibilityFor(input, old.visibility);
+    const c = validateContent({ ...old, ...input, isPublic: visibility === 'public' }, n.scope),
       t = now();
-    writeDraft(db, id, c, t);
+    writeDraft(db, id, c, t, visibility);
     db.prepare('UPDATE notes SET version=version+1,updated_at=? WHERE id=? AND user_id=?').run(
       t,
       id,
@@ -216,14 +264,20 @@ export function saveDraft(db, userId, id, input) {
     return getNote(db, userId, id);
   });
 }
-export function publishNote(db, userId, id, input, { allowPublic = true } = {}) {
+export function publishNote(
+  db,
+  userId,
+  id,
+  input,
+  { allowPublic = true, allowFollowers = false } = {},
+) {
   object(input, ['expectedVersion', 'spoiler', 'score', 'ratingSnapshot']);
   return transaction(db, () => {
     const n = ownNote(db, userId, id);
     version(n, input.expectedVersion);
     const c = getNote(db, userId, id).draft;
     if (!c) throw new InputError('没有可发布的草稿');
-    if (!allowPublic && c.isPublic)
+    if ((!allowPublic && c.isPublic) || (!allowFollowers && c.visibility === 'followers'))
       throw new ServiceError(403, '邀请制内测暂不开放公开发布', 'FEATURE_DISABLED');
     if (
       input.score !== undefined &&
@@ -242,7 +296,7 @@ export function publishNote(db, userId, id, input, { allowPublic = true } = {}) 
     )
       throw new InputError('不能发布空白记录');
     if (c.scenes.some((s) => !s.text.trim())) throw new InputError('名场面描述不能为空');
-    if (c.isPublic && typeof input.spoiler !== 'boolean')
+    if (c.visibility !== 'private' && typeof input.spoiler !== 'boolean')
       throw new InputError('公开发布必须重新声明有无剧透');
     if (input.spoiler !== undefined && typeof input.spoiler !== 'boolean')
       throw new InputError('spoiler 必须是布尔值');
@@ -276,11 +330,13 @@ export function publishNote(db, userId, id, input, { allowPublic = true } = {}) 
       c.feeling,
       JSON.stringify(c.scenes),
       c.isPublic ? 1 : 0,
-      c.isPublic ? (input.spoiler ? 1 : 0) : null,
+      c.visibility !== 'private' ? (input.spoiler ? 1 : 0) : null,
       t,
       c.title,
       snapshot,
     );
+    if (c.visibility === 'followers')
+      db.prepare('INSERT INTO follower_revisions VALUES(?)').run(rid);
     db.prepare(
       'UPDATE notes SET version=?,updated_at=?,published_revision_id=? WHERE id=? AND user_id=?',
     ).run(next, t, rid, id, userId);
@@ -311,6 +367,7 @@ export function mutateNote(db, userId, id, action, input) {
       ).run(t, id, userId);
       db.prepare('UPDATE note_drafts SET is_public=0,updated_at=? WHERE note_id=?').run(t, id);
     } else throw new InputError('无效操作');
+    if (action !== 'delete') db.prepare('DELETE FROM follower_drafts WHERE note_id=?').run(id);
     return action === 'delete'
       ? { id, deleted: true, version: n.version + 1 }
       : getNote(db, userId, id);
@@ -320,7 +377,7 @@ export function noteHistory(db, userId, id) {
   ownNote(db, userId, id);
   return db
     .prepare(
-      `SELECT r.*,${revisionScore('r')} overall_score FROM note_revisions r WHERE note_id=? ORDER BY version DESC`,
+      `SELECT r.*,f.revision_id IS NOT NULL AS followers,${revisionScore('r')} overall_score FROM note_revisions r LEFT JOIN follower_revisions f ON f.revision_id=r.id WHERE note_id=? ORDER BY version DESC`,
     )
     .all(id)
     .map(serializeRevision);
@@ -409,20 +466,44 @@ export function listTrash(db, userId, p) {
     .all(userId, limit, (page - 1) * limit);
   return { items, total, page, limit };
 }
-export function publicImpressions(db, subjectId, p) {
+export function publicImpressions(db, subjectId, p, { community = false, viewerId = null } = {}) {
   subject(db, subjectId);
   const { page, limit } = pagination(p);
   const show = p.get('includeSpoilers') === 'true';
-  const where =
-    'n.subject_id=? AND n.deleted_at IS NULL AND r.is_public=1' +
-    (p.has('noteId') ? ' AND n.id=?' : '');
-  const args = p.has('noteId') ? [subjectId, p.get('noteId')] : [subjectId];
+  const scope = p.get('scope'),
+    episodeId = p.get('episodeId');
+  if (scope !== null && !['episode', 'overall'].includes(scope))
+    throw new InputError('无效感想范围');
+  if (episodeId !== null && (scope === 'overall' || !/^[A-Za-z0-9_-]{1,200}$/.test(episodeId)))
+    throw new InputError('无效感想章节');
+  const clauses = ['n.subject_id=?', 'n.deleted_at IS NULL'];
+  const args = [subjectId];
+  if (community) {
+    clauses.push("n.user_id<>'local-user'", impressionAudience);
+    args.push(viewerId, viewerId);
+  } else clauses.push('r.is_public=1');
+  if (p.get('following') === 'true') {
+    clauses.push(
+      'EXISTS (SELECT 1 FROM user_follows WHERE follower_id=? AND followed_id=n.user_id)',
+    );
+    args.push(viewerId);
+  }
+  for (const [field, value] of [
+    ['n.id', p.get('noteId')],
+    ['n.scope', scope],
+    ['n.episode_id', episodeId],
+  ]) {
+    if (value === null) continue;
+    clauses.push(`${field}=?`);
+    args.push(value);
+  }
+  const where = clauses.join(' AND ');
   const join =
     'notes n JOIN note_revisions r ON r.id=n.published_revision_id JOIN users u ON u.id=n.user_id';
   const total = db.prepare(`SELECT count(*) n FROM ${join} WHERE ${where}`).get(...args).n;
   const items = db
     .prepare(
-      `SELECT n.id,n.scope,n.episode_id,r.*,${revisionScore('r')} overall_score,u.display_name FROM ${join} WHERE ${where} ORDER BY r.created_at DESC,r.rowid DESC LIMIT ? OFFSET ?`,
+      `SELECT n.id,n.scope,n.episode_id,n.user_id,r.*,${revisionScore('r')} overall_score,u.display_name FROM ${join} WHERE ${where} ORDER BY r.created_at DESC,r.rowid DESC LIMIT ? OFFSET ?`,
     )
     .all(...args, limit, (page - 1) * limit)
     .map((r) => ({
@@ -430,6 +511,21 @@ export function publicImpressions(db, subjectId, p) {
       scope: r.scope,
       episodeId: r.episode_id,
       author: r.display_name,
+      ...(community
+        ? {
+            authorId: r.user_id,
+            visibility: r.is_public ? 'public' : 'followers',
+            likeCount: db
+              .prepare('SELECT count(*) AS n FROM impression_likes WHERE revision_id=?')
+              .get(r.id).n,
+            replyCount: db
+              .prepare('SELECT count(*) AS n FROM impression_replies WHERE revision_id=?')
+              .get(r.id).n,
+            liked: !!db
+              .prepare('SELECT 1 FROM impression_likes WHERE revision_id=? AND user_id=?')
+              .get(r.id, viewerId),
+          }
+        : {}),
       version: r.version,
       createdAt: r.created_at,
       spoiler: !!r.spoiler,
@@ -446,6 +542,10 @@ export function publicImpressions(db, subjectId, p) {
     }));
   return { items, total, page, limit };
 }
+export const impressionAudience = `(r.is_public=1 OR (
+  EXISTS (SELECT 1 FROM follower_revisions f WHERE f.revision_id=r.id) AND
+  (n.user_id=? OR EXISTS (SELECT 1 FROM user_follows WHERE follower_id=? AND followed_id=n.user_id))
+))`;
 export function progress(db, userId, subjectId) {
   subject(db, subjectId);
   return {
@@ -558,22 +658,87 @@ export function listCollections(db, userId, p) {
     throw new InputError('无效收藏状态');
   const where = 'c.user_id=?' + (status ? ' AND c.status=?' : '');
   const args = status ? [userId, status] : [userId];
-  const total = db.prepare(`SELECT count(*) n FROM collections c WHERE ${where}`).get(...args).n;
+  const counts = { wish: 0, doing: 0, done: 0, hold: 0, dropped: 0 };
+  for (const row of db
+    .prepare('SELECT status, count(*) AS n FROM collections WHERE user_id=? GROUP BY status')
+    .all(userId))
+    counts[row.status] = row.n;
+  const total = status
+    ? counts[status]
+    : Object.values(counts).reduce((sum, count) => sum + count, 0);
+  const infobox = db.prepare(
+    `SELECT r.payload AS source, a.fields AS archive
+       FROM subjects s LEFT JOIN source_records r ON r.subject_id=s.id
+       LEFT JOIN archive_infoboxes a ON a.subject_id=s.id WHERE s.id=?`,
+  );
+  const next = db.prepare(
+    `SELECT e.id, e.sort, e.name, e.name_cn FROM episodes e
+      WHERE e.subject_id=? AND e.type=0 AND e.sort>0
+        AND NOT EXISTS (SELECT 1 FROM episode_progress p
+                         WHERE p.user_id=? AND p.episode_id=e.id AND p.watched=1)
+      ORDER BY e.sort, e.bangumi_id LIMIT 1`,
+  );
   const items = db
     .prepare(
       `SELECT s.*,c.status,c.updated_at collectionUpdatedAt FROM collections c JOIN subjects s ON s.id=c.subject_id WHERE ${where} ORDER BY c.updated_at DESC,c.subject_id LIMIT ? OFFSET ?`,
     )
     .all(...args, limit, (page - 1) * limit)
-    .map((s) => ({
-      ...serialize(db, s),
-      watched: db
-        .prepare(
-          'SELECT count(*) n FROM episode_progress WHERE user_id=? AND subject_id=? AND watched=1',
-        )
-        .get(userId, s.id).n,
-      myScore: ratingHistory(db, userId, s.id).current?.score ?? null,
-    }));
-  return { items, total, page, limit };
+    .map((s) => {
+      const fields = infobox.get(s.id);
+      return {
+        ...serialize(db, s),
+        watched: db
+          .prepare(
+            'SELECT count(*) n FROM episode_progress WHERE user_id=? AND subject_id=? AND watched=1',
+          )
+          .get(userId, s.id).n,
+        myScore: ratingHistory(db, userId, s.id).current?.score ?? null,
+        totalEpisodes: declaredEpisodeCount(
+          JSON.parse(fields.source)?.infobox,
+          JSON.parse(fields.archive),
+        ),
+        nextEpisode: s.status === 'doing' ? (next.get(s.id, userId) ?? null) : null,
+      };
+    });
+  return { items, total, page, limit, counts };
+}
+
+export function annualStats(db, userId, p, { publicOnly = false } = {}) {
+  const value = p.get('year') ?? String(new Date().getUTCFullYear());
+  if (!/^\d{4}$/.test(value) || Number(value) < 1900 || Number(value) > 2200)
+    throw new InputError('无效统计年份');
+  const year = Number(value);
+  const source = publicOnly
+    ? `JOIN note_revisions d ON d.id=n.published_revision_id AND d.is_public=1
+       JOIN subjects s ON s.id=n.subject_id AND s.nsfw=0`
+    : 'JOIN note_drafts d ON d.note_id=n.id';
+  const timestamp = publicOnly ? 'd.created_at' : 'n.updated_at';
+  const perEpisode = db
+    .prepare(
+      `WITH entries AS (
+      SELECT n.episode_id AS episodeId,n.subject_id AS subjectId,d.feeling,
+             row_number() OVER (PARTITION BY n.episode_id ORDER BY ${timestamp} DESC,n.id DESC) AS position
+        FROM notes n ${source}
+       WHERE n.user_id=? AND n.deleted_at IS NULL AND n.scope='episode'
+         AND d.feeling IS NOT NULL AND ${timestamp}>=? AND ${timestamp}<?
+    ) SELECT episodeId, subjectId, feeling FROM entries WHERE position=1`,
+    )
+    .all(userId, `${year}-01-01`, `${year + 1}-01-01`);
+  const distribution = Object.fromEntries(feelings.map((feeling) => [feeling, 0]));
+  const masterpieces = new Map();
+  for (const entry of perEpisode) {
+    distribution[entry.feeling]++;
+    if (entry.feeling === 'masterpiece')
+      masterpieces.set(entry.subjectId, (masterpieces.get(entry.subjectId) || 0) + 1);
+  }
+  const title = db.prepare(
+    "SELECT coalesce(nullif(name_cn, ''),name) AS title FROM subjects WHERE id=?",
+  );
+  const masterpieceRanking = [...masterpieces]
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+    .slice(0, 20)
+    .map(([subjectId, count]) => ({ subjectId, title: title.get(subjectId).title, count }));
+  return { year, total: perEpisode.length, distribution, masterpieceRanking };
 }
 export function notebookSummary(db, userId, subjectId) {
   subject(db, subjectId);

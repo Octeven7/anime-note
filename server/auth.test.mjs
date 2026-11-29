@@ -34,10 +34,10 @@ const inviteConfig = () =>
     APP_ORIGIN: 'https://notes.example.com',
   });
 
-test('v13 migrates from empty and v12 databases and keeps local-user credential-free', () => {
+test('v14 migrates from empty and v12 databases and keeps local-user credential-free', () => {
   const empty = openDatabase(':memory:');
   try {
-    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 13);
+    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 14);
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='auth_sessions'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='invite_codes'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='account_credentials'").get());
@@ -59,16 +59,24 @@ test('v13 migrates from empty and v12 databases and keeps local-user credential-
     let db = openDatabase(file);
     db.exec(`
       PRAGMA foreign_keys=OFF;
+      DROP TABLE community_notifications;
+      DROP TABLE impression_replies;
+      DROP TABLE impression_likes;
+      DROP TABLE follower_revisions;
+      DROP TABLE follower_drafts;
+      DROP TABLE user_follows;
+      DROP TABLE account_preferences;
+      DROP INDEX ratings_subject_current;
       DROP TABLE auth_sessions;
       DROP TABLE invite_codes;
       DROP TABLE account_credentials;
       ALTER TABLE users DROP COLUMN role;
-      DELETE FROM schema_migrations WHERE version=13;
+      DELETE FROM schema_migrations WHERE version IN (13,14);
       PRAGMA foreign_keys=ON;
     `);
     db.close();
     db = openDatabase(file);
-    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 13);
+    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 14);
     assert.equal(db.prepare('SELECT id FROM users').all().length, 1);
     assert.equal(db.prepare('SELECT count(*) n FROM account_credentials').get().n, 0);
     db.close();

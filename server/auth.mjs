@@ -38,10 +38,10 @@ const nowIso = (date) => date.toISOString();
 
 export function normalizeUsername(value) {
   if (typeof value !== 'string') throw new InputError('用户名格式错误');
-  const username = value.trim().toLowerCase();
-  if (!/^[a-z0-9_]{3,32}$/.test(username))
+  const username = value.trim();
+  if (!/^[A-Za-z0-9_]{3,32}$/.test(username))
     throw new InputError('用户名须为 3–32 位 ASCII 字母、数字或下划线');
-  return username;
+  return username.toLowerCase();
 }
 
 export function validateDisplayName(value) {
@@ -298,7 +298,7 @@ export function createAuthService(
          WHERE s.token_hash=?`,
       )
       .get(digest(tokenValue));
-    if (!row || row.revoked_at || row.expires_at <= current) return null;
+    if (!row?.username || row.revoked_at || row.expires_at <= current) return null;
     return { sessionId: row.session_id, token: tokenValue, user: publicUser(row) };
   };
   function sessionFromRequest(req) {
@@ -452,6 +452,15 @@ export function createAuthService(
     transaction(db, () => revokeToken(tokenValue, nowIso(now())));
     return { alreadySignedOut: false, user: null };
   }
+  async function confirmPassword(userId, input) {
+    const password = validateLoginPassword(input);
+    const key = 'confirm:' + userId;
+    limiter.take(key);
+    const credential = db.prepare('SELECT * FROM account_credentials WHERE user_id=?').get(userId);
+    if (!credential || !(await gate.run(() => verifyPassword(password, credential))))
+      throw INVALID_CREDENTIALS();
+    limiter.reset(key);
+  }
   return {
     config,
     sessionFromRequest,
@@ -461,6 +470,7 @@ export function createAuthService(
     login,
     redeem,
     logout,
+    confirmPassword,
     cookieFor: (tokenValue) => sessionCookie(tokenValue, config),
     clearCookie: () => clearedSessionCookie(config),
     cleanup: (options) => cleanupAuthRecords(db, options),

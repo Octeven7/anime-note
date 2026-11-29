@@ -17,7 +17,149 @@ const config = () =>
     APP_ORIGIN: ADMIN_ORIGIN,
     AUTH_ALLOW_INSECURE_LOOPBACK: 'true',
   });
-async function setup() {
+
+test('community audience, reactions, profiles and account deletion stay bound to the active account', async () => {
+  const { db, request, cookie, close, sid } = await setup({ communityEnabled: true });
+  try {
+    const register = async (name) => {
+      const response = await request('/api/auth/redeem', {
+        method: 'POST',
+        headers: { Origin: ADMIN_ORIGIN },
+        body: {
+          inviteCode: issueInvite(db).code,
+          username: name,
+          displayName: name,
+          password: PASSWORD,
+        },
+      });
+      assert.equal(response.status, 201, JSON.stringify(response.body));
+      const id = response.body.user.id;
+      return {
+        id,
+        call: (path, method = 'GET', body) =>
+          request(path, {
+            method,
+            body,
+            headers: { Origin: ADMIN_ORIGIN, Cookie: cookie(response), 'X-Expected-User-Id': id },
+          }),
+      };
+    };
+    const a = await register('author'),
+      b = await register('follower'),
+      c = await register('outsider');
+    const d = await register('viewer_four'),
+      e = await register('viewer_five');
+    const ratingsPath = `/api/me/subjects/${sid}/ratings`;
+    const aggregate = `/api/catalog/${sid}/community-rating`;
+    for (const viewer of [a, b, c, d, e])
+      assert.equal((await viewer.call(ratingsPath, 'POST', { score: 8 })).status, 201);
+    await a.call(ratingsPath, 'POST', { score: 10 });
+    for (const viewer of [a, b, c, d])
+      await viewer.call('/api/me/preferences', 'PUT', { shareRatings: true });
+    assert.deepEqual((await request(aggregate)).body, {
+      available: false,
+      count: null,
+      score: null,
+      minimum: 5,
+    });
+    await e.call('/api/me/preferences', 'PUT', { shareRatings: true });
+    assert.deepEqual((await request(aggregate)).body, {
+      available: true,
+      count: 5,
+      score: 8.4,
+      minimum: 5,
+    });
+    const impressions = `/api/catalog/${sid}/impressions`;
+    const profile = `/api/users/${a.id}`;
+    assert.equal((await request(profile)).status, 404);
+    assert.equal(
+      (
+        await a.call('/api/me/preferences', 'PUT', {
+          publicProfile: true,
+          defaultVisibility: 'followers',
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await a.call(`/api/me/subjects/${sid}/collection`, 'PUT', { status: 'doing' })).status,
+      200,
+    );
+    const shelf = (await a.call('/api/me/collections?status=wish')).body;
+    assert.equal(shelf.total, 0);
+    assert.equal(shelf.counts.doing, 1);
+    assert.equal((await a.call('/api/me/collections')).body.items[0].nextEpisode.sort, 1);
+    const note = (
+      await a.call('/api/me/notes', 'POST', {
+        scope: 'episode',
+        subjectId: sid,
+        episodeId: 'bgm-episode-10',
+        feeling: 'masterpiece',
+        body: '需要保护的剧透',
+      })
+    ).body;
+    assert.equal(note.draft.visibility, 'followers');
+    const published = await a.call(`/api/me/notes/${note.id}/publish`, 'POST', {
+      expectedVersion: note.version,
+      spoiler: true,
+    });
+    assert.equal(published.status, 200, JSON.stringify(published.body));
+    assert.equal((await request(impressions)).body.total, 0);
+    assert.equal((await c.call(impressions + '?includeSpoilers=true')).body.total, 0);
+    assert.equal((await b.call(`/api/me/following/${a.id}`, 'PUT', {})).status, 200);
+    const shown = (
+      await b.call(impressions + '?following=true&scope=episode&episodeId=bgm-episode-10')
+    ).body.items[0];
+    assert.equal(shown.hidden, true);
+    assert.equal(shown.body, undefined);
+    assert.equal(
+      (await b.call(impressions + '?includeSpoilers=true')).body.items[0].body,
+      '需要保护的剧透',
+    );
+    const replyPath = `/api/me/impressions/${note.id}/replies`;
+    const publicReplies = `/api/impressions/${note.id}/replies`;
+    assert.equal((await c.call(replyPath, 'POST', { body: '看不到的笔记' })).status, 404);
+    assert.equal((await b.call(replyPath, 'POST', { body: '跟帖' })).status, 201);
+    const likePath = `/api/me/impressions/${note.id}/like`;
+    await b.call(likePath, 'PUT', {});
+    assert.equal((await b.call(likePath, 'PUT', {})).body.count, 1);
+    assert.equal((await b.call(publicReplies)).body.hidden, true);
+    assert.equal(
+      (await b.call(publicReplies + '?includeSpoilers=true')).body.items[0].body,
+      '跟帖',
+    );
+    assert.equal((await a.call('/api/me/notifications')).body.items.length, 2);
+    assert.equal((await b.call('/api/me/notifications')).body.items.length, 0);
+    assert.equal((await a.call('/api/me/stats')).body.distribution.masterpiece, 1);
+    assert.equal((await request(profile)).body.stats.total, 0);
+    assert.equal((await request(profile)).body.shelf.length, 1);
+    assert.equal(
+      (
+        await a.call(`/api/me/notes/${note.id}/unpublish`, 'POST', {
+          expectedVersion: published.body.version,
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await b.call(publicReplies + '?includeSpoilers=true')).status, 404);
+    assert.equal((await a.call('/api/me/notifications')).body.items.length, 0);
+    assert.equal(
+      (await a.call('/api/me/account/delete', 'POST', { password: 'wrong' })).status,
+      401,
+    );
+    const removal = await a.call('/api/me/account/delete', 'POST', { password: PASSWORD });
+    assert.equal(removal.status, 200, JSON.stringify(removal.body));
+    assert.equal((await a.call('/api/me/notes')).status, 401);
+    assert.equal((await request(profile)).status, 404);
+    assert.equal((await request(aggregate)).body.available, false);
+    assert.equal((await b.call('/api/me/following')).body.items.length, 0);
+    assert.equal(db.prepare('SELECT 1 FROM users WHERE id=?').get(b.id)[1], 1);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    await close();
+  }
+});
+async function setup({ communityEnabled = false } = {}) {
   const db = openDatabase(':memory:');
   const sid = storeBundle(db, {
     subject: { id: 1, type: 2, name: '测试动画', date: '2023-01-01' },
@@ -45,7 +187,7 @@ async function setup() {
   const app = createApp({
     db,
     client,
-    config: config(),
+    config: { ...config(), communityEnabled },
     authOptions: { kdfOptions: FAST_KDF },
     posterOptions: {
       cacheDir: null,
@@ -129,6 +271,9 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
     assert.equal(guest.status, 200);
     assert.deepEqual(guest.body, { mode: 'invite', user: null });
     assert.equal(guest.headers['cache-control'], 'no-store');
+    const anonymousPersonal = await request('/api/me/notes');
+    assert.equal(anonymousPersonal.status, 401);
+    assert.equal(anonymousPersonal.headers['set-cookie'], undefined);
     assert.equal((await request('/api/health', { host: 'evil.example' })).status, 403);
     assert.equal((await request('/api/health', { host: `127.0.0.1:${env.port}` })).status, 200);
     assert.equal((await request('/api/health', { host: '127.0.0.1:1' })).status, 403);
@@ -546,6 +691,16 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
       (
         await request('/api/calendar?refresh=true&year=2023&quarter=1', {
           headers: { Cookie: adminCookie },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await request('/api/calendar/refresh', {
+          method: 'POST',
+          body: {},
+          headers: { Cookie: adminCookie, Origin: ADMIN_ORIGIN },
         })
       ).status,
       200,

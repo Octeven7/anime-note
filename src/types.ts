@@ -16,6 +16,7 @@ export interface Content {
   feeling: Feeling | null;
   scenes: Scene[];
   isPublic: boolean;
+  visibility?: 'private' | 'followers' | 'public';
 }
 export interface Episode {
   id: string;
@@ -51,6 +52,7 @@ export interface Subject {
   source?: { name: string; url: string; fetchedAt: string; detailComplete: boolean };
   infobox?: { key: string; value: string | { v: string; k?: string }[] }[];
   totalEpisodes?: number | null;
+  nextEpisode?: { id: string; sort: number; name: string; name_cn: string } | null;
   episodes?: Episode[];
   characters?: {
     id: string;

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { searchCatalog, getSubject, storeBundle, InputError } from './catalog.mjs';
+import { searchCatalog, listCatalogTags, getSubject, storeBundle, InputError } from './catalog.mjs';
 import { UpstreamError } from './bangumi.mjs';
 import {
   ServiceError,
@@ -14,6 +14,7 @@ import {
   listNotes,
   listTrash,
   listCollections,
+  annualStats,
   notebookSummary,
   publicImpressions,
   progress,
@@ -29,6 +30,7 @@ import { posterService, posterTiming } from './posters.mjs';
 import { refreshDetail, refreshSections } from './detail-refresh.mjs';
 import { completeRuntimeConfig, hostIsAllowed, originIsAllowed } from './config.mjs';
 import { createAuthService, requestSessionToken } from './auth.mjs';
+import * as community from './community.mjs';
 
 const MAX_BODY = 4096;
 const AUTH_BODY = 16 * 1024;
@@ -88,6 +90,11 @@ export function createApp({
 }) {
   const runtime = completeRuntimeConfig(config);
   const auth = createAuthService(db, { ...authOptions, config: runtime });
+  const communityEnabled = runtime.mode === 'invite' && runtime.communityEnabled;
+  function requireCommunity() {
+    if (!communityEnabled)
+      throw new ServiceError(403, '邀请制内测暂未开启社区功能', 'FEATURE_DISABLED');
+  }
   const backups = runtime.mode === 'local' ? autoBackup(db, { directory: backupDirectory }) : null;
   const inFlight = new Map();
   const calendar = calendarService(db, client);
@@ -111,8 +118,6 @@ export function createApp({
       FORBIDDEN: '需要管理员权限',
       FEATURE_DISABLED: '该功能在内测期间暂不可用',
     };
-    if (code === 'AUTH_REQUIRED' && runtime.mode === 'invite')
-      res.setHeader('Set-Cookie', auth.clearCookie());
     send(
       res,
       code === 'FORBIDDEN' || code === 'ORIGIN_FORBIDDEN' || code === 'FEATURE_DISABLED'
@@ -184,7 +189,6 @@ export function createApp({
   function calendarContext(req, url, res) {
     if (runtime.mode === 'local') return { userId: LOCAL_USER_ID, mode: 'local' };
     const following = url.searchParams.get('following') === 'true';
-    const refresh = url.searchParams.get('refresh') === 'true';
     const expected = req.headers['x-expected-user-id'];
     let session = null;
     if (typeof expected === 'string' && expected) {
@@ -203,10 +207,8 @@ export function createApp({
       }
       throw new ServiceError(400, '缺少当前用户标识', 'EXPECTED_USER_REQUIRED');
     }
-    if (refresh) {
-      const admin = requireAdmin(req, res);
-      if (!admin) return null;
-    }
+    if (url.searchParams.get('refresh') === 'true')
+      throw new ServiceError(403, '邀请模式不支持通过放送表强制刷新', 'FEATURE_DISABLED');
     return { userId: session?.user.id ?? null, mode: 'invite' };
   }
 
@@ -247,10 +249,7 @@ export function createApp({
             send(res, 405, { error: '请求方法不允许', code: 'METHOD_NOT_ALLOWED' });
             return;
           }
-          const existing = requestSessionToken(req, runtime);
           const payload = auth.sessionResponse(req);
-          if (runtime.mode === 'invite' && existing && !payload.user)
-            res.setHeader('Set-Cookie', auth.clearCookie());
           send(res, 200, payload);
           return;
         }
@@ -290,8 +289,11 @@ export function createApp({
           }
           const expected = req.headers['x-expected-user-id'];
           const token = requestSessionToken(req, runtime);
-          auth.logout(typeof expected === 'string' && expected ? expected : null, token);
-          res.setHeader('Set-Cookie', auth.clearCookie());
+          const result = auth.logout(
+            typeof expected === 'string' && expected ? expected : null,
+            token,
+          );
+          if (!result.alreadySignedOut) res.setHeader('Set-Cookie', auth.clearCookie());
           send(res, 200, { mode: 'invite', user: null });
           return;
         }
@@ -359,14 +361,95 @@ export function createApp({
           send(res, 200, await calendar(url.searchParams, { userId: context.userId }));
           return;
         }
+        if (req.method === 'POST' && url.pathname === '/api/calendar/refresh') {
+          const body = await readAdminJson(req, res);
+          if (!body) return;
+          object(body, []);
+          await calendar(new URLSearchParams({ refresh: 'true' }), { userId: null });
+          send(res, 200, { refreshed: true });
+          return;
+        }
         const meRoute = url.pathname === '/api/me' || url.pathname.startsWith('/api/me/');
         let me = null;
         if (meRoute) {
           me = personalContext(req, res);
           if (!me) return;
         }
+        if (req.method === 'POST' && url.pathname === '/api/me/account/delete') {
+          if (runtime.mode !== 'invite')
+            throw new ServiceError(403, '本机档案不支持注销', 'FEATURE_DISABLED');
+          const body = await readPersonalJson(req, me, AUTH_BODY);
+          object(body, ['password']);
+          await auth.confirmPassword(me.userId, body.password);
+          revalidatePersonal(req, me);
+          const result = community.deleteAccount(db, me.userId);
+          res.setHeader('Set-Cookie', auth.clearCookie());
+          send(res, 200, result);
+          return;
+        }
+        const communityMe = url.pathname.match(
+          /^\/api\/me\/(preferences|following|notifications)(?:\/([A-Za-z0-9_-]+))?$/,
+        );
+        if (communityMe) {
+          requireCommunity();
+          const [, resource, id] = communityMe;
+          if (req.method === 'GET' && !id) {
+            const read = {
+              preferences: community.preferences,
+              following: community.follows,
+              notifications: community.notifications,
+            };
+            send(res, 200, read[resource](db, me.userId));
+            return;
+          }
+          if (req.method === 'PUT' && resource === 'preferences' && !id) {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            send(res, 200, community.updatePreferences(db, me.userId, body));
+            return;
+          }
+          if (id && resource === 'following' && ['PUT', 'DELETE'].includes(req.method)) {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            object(body, []);
+            send(res, 200, community.setFollow(db, me.userId, id, req.method === 'PUT'));
+            return;
+          }
+          if (id && resource === 'notifications' && req.method === 'PUT') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            object(body, []);
+            send(res, 200, community.markNotification(db, me.userId, id));
+            return;
+          }
+        }
+        const interaction = url.pathname.match(
+          /^\/api\/me\/impressions\/([A-Za-z0-9_-]+)\/(like|replies)(?:\/([A-Za-z0-9_-]+))?$/,
+        );
+        if (interaction) {
+          requireCommunity();
+          const [, noteId, action, replyId] = interaction;
+          if (!replyId && action === 'like' && ['PUT', 'DELETE'].includes(req.method)) {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            object(body, []);
+            send(res, 200, community.setLike(db, me.userId, noteId, req.method === 'PUT'));
+            return;
+          }
+          if (!replyId && action === 'replies' && req.method === 'POST') {
+            const body = await readPersonalJson(req, me, 16 * 1024);
+            send(res, 201, community.addReply(db, me.userId, noteId, body));
+            return;
+          }
+          if (replyId && action === 'replies' && req.method === 'DELETE') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            object(body, []);
+            send(res, 200, community.removeReply(db, me.userId, noteId, replyId));
+            return;
+          }
+        }
         if (req.method === 'GET' && url.pathname === '/api/me/collections') {
           send(res, 200, listCollections(db, me.userId, url.searchParams));
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/me/stats') {
+          send(res, 200, annualStats(db, me.userId, url.searchParams));
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/me/trash') {
@@ -408,7 +491,8 @@ export function createApp({
               res,
               200,
               publishNote(db, me.userId, id, body, {
-                allowPublic: runtime.mode === 'local',
+                allowPublic: runtime.mode === 'local' || communityEnabled,
+                allowFollowers: communityEnabled,
               }),
             );
             return;
@@ -462,9 +546,38 @@ export function createApp({
         }
         const impressions = url.pathname.match(/^\/api\/catalog\/([A-Za-z0-9_-]+)\/impressions$/);
         if (req.method === 'GET' && impressions) {
-          if (runtime.mode === 'invite')
-            throw new ServiceError(403, '邀请制内测暂不开放公开感想', 'FEATURE_DISABLED');
-          send(res, 200, publicImpressions(db, impressions[1], url.searchParams));
+          if (runtime.mode === 'invite') requireCommunity();
+          const personalized =
+            req.headers['x-expected-user-id'] !== undefined ||
+            url.searchParams.get('following') === 'true';
+          const context = communityEnabled && personalized ? personalContext(req, res) : null;
+          if (communityEnabled && personalized && !context) return;
+          send(
+            res,
+            200,
+            publicImpressions(db, impressions[1], url.searchParams, {
+              community: communityEnabled,
+              viewerId: context?.userId ?? null,
+            }),
+          );
+          return;
+        }
+        const publicCommunity = url.pathname.match(
+          /^\/api\/(?:users\/([A-Za-z0-9_-]+)|impressions\/([A-Za-z0-9_-]+)\/replies|catalog\/([A-Za-z0-9_-]+)\/community-rating)$/,
+        );
+        if (req.method === 'GET' && publicCommunity) {
+          requireCommunity();
+          const [, profileId, noteId, subjectId] = publicCommunity;
+          const personalized = req.headers['x-expected-user-id'] !== undefined;
+          const context = personalized ? personalContext(req, res) : null;
+          if (personalized && !context) return;
+          const viewerId = context?.userId ?? null;
+          const payload = profileId
+            ? community.publicProfile(db, profileId, url.searchParams, viewerId)
+            : noteId
+              ? community.impressionReplies(db, viewerId, noteId, url.searchParams)
+              : community.communityRating(db, subjectId);
+          send(res, 200, payload);
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/me/backup/status') {
@@ -507,16 +620,22 @@ export function createApp({
               .prepare('SELECT count(*) AS n FROM source_records WHERE detail_complete=1')
               .get().n,
             lastImport:
-              db
-                .prepare(
-                  'SELECT source,started_at,finished_at,processed,error FROM import_runs ORDER BY started_at DESC LIMIT 1',
-                )
-                .get() || null,
+              runtime.mode === 'invite'
+                ? null
+                : db
+                    .prepare(
+                      'SELECT source,started_at,finished_at,processed,error FROM import_runs ORDER BY started_at DESC LIMIT 1',
+                    )
+                    .get() || null,
           });
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/catalog') {
           send(res, 200, searchCatalog(db, url.searchParams));
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/catalog/tags') {
+          send(res, 200, listCatalogTags(db, url.searchParams));
           return;
         }
         const detail = url.pathname.match(/^\/api\/catalog\/(subject_[a-f0-9-]+)$/);
@@ -620,8 +739,6 @@ export function createApp({
         const code = errorCode(error);
         if (status === 500) console.error('API error:', error.message);
         if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
-        if (code === 'AUTH_REQUIRED' && runtime.mode === 'invite')
-          res.setHeader('Set-Cookie', auth.clearCookie());
         send(res, status, {
           error: status === 500 ? '服务器内部错误' : error.message,
           ...(code ? { code } : {}),

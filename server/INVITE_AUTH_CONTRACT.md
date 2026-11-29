@@ -1,6 +1,6 @@
 # 纸间放映邀请制登录与账号状态契约
 
-任务 1 的待实现接口，供前端对接。所有路径都使用网站同源的相对 URL。邀请制内测保留访客查阅番剧的能力，个人记录需要登录。
+本契约供前端对接。所有路径都使用网站同源的相对 URL。邀请制内测保留访客查阅番剧的能力，个人记录需要登录。
 
 ## 登录接口
 
@@ -30,7 +30,7 @@ type ApiFailure = { error: string; code?: string }
 | `400` | `VALIDATION_ERROR` | 登录与兑换表单提示输入错误 |
 | `400` | `INVALID_INVITE` | 邀请码无效、已过期或已使用时提示联系维护者 |
 | `400` | `EXPECTED_USER_REQUIRED` | 请求未附带当前用户 ID，重新初始化账号状态 |
-| `401` | `INVALID_CREDENTIALS` | 只在登录表单提示用户名或密码错误 |
+| `401` | `INVALID_CREDENTIALS` | 登录时提示用户名或密码错误，注销时提示确认密码错误，保留现有账号状态 |
 | `401` | `AUTH_REQUIRED` | 当前账号请求失去会话时暂停保存、清除个人页面状态，并重新检查会话 |
 | `403` | `ORIGIN_FORBIDDEN`、`FORBIDDEN`、`FEATURE_DISABLED` | 按原因提示，保留已登录状态 |
 | `404` | `NOT_FOUND` | 个人资源不存在或不归当前用户所有时使用同一提示 |
@@ -50,4 +50,31 @@ type ApiFailure = { error: string; code?: string }
 
 番剧搜索、详情和单张海报可匿名访问。普通放送表在请求未附带账号头时返回公共结果，`collection: null`、`watched: false`、`feeling: null`。附带账号头时按个人请求验证会话并补充当前账号的数据。`following=true` 始终要求有效会话和匹配的账号头。
 
-邀请制允许导出自己的个人备份。网页恢复、服务器自动备份状态以及公开感想在任务 1 中关闭，命中关闭的接口返回 `403 FEATURE_DISABLED`。普通笔记的私密发布和撤回仍可用，公开发布请求返回 `403 FEATURE_DISABLED`。番剧导入、主动刷新和维护型海报接口仅向管理员开放。首批旧记录由维护者导入指定站内账号。
+邀请制允许导出自己的个人备份。网页恢复和服务器自动备份状态返回 `403 FEATURE_DISABLED`。首批旧记录由维护者导入指定站内账号。番剧导入、主动刷新和维护型海报接口仅向管理员开放。强制刷新放送表使用 `POST /api/calendar/refresh`，正文为 `{}`。
+
+## 书架与年度统计
+
+`GET /api/me/collections` 返回 `counts`，固定包含 `wish`、`doing`、`done`、`hold`、`dropped` 五个状态。计数基于当前账号的全部书架，`total` 仍对应当前筛选。每项的 `totalEpisodes` 从作品明确标注的总话数取得，未知时为 `null`。`nextEpisode` 是在看作品第一个未看正篇，含 `id`、`sort`、`name`、`name_cn`。没有合适章节时为 `null`。
+
+`GET /api/me/stats?year=2026` 返回 `{ year, total, distribution, masterpieceRanking }`。年份默认当前 UTC 年。每集取当年最近更新的、带观感的未删除记录。榜单按神回集数排序，每项含 `subjectId`、`title`、`count`。
+
+## 社区接口
+
+邀请环境通过 `APP_COMMUNITY_ENABLED=true` 开启社区接口。默认关闭，私密发布、年度统计和账号注销仍可用。所有个人路径继续遵循账号头、JSON 和同源约定。支持个性化的公共路径带账号头时也执行会话与账号匹配。
+
+| 路径 | 方法和结果 |
+| --- | --- |
+| `/api/me/preferences` | GET、PUT。字段为 `defaultVisibility`、`allowFollowers`、`publicProfile`、`shareRatings`。PUT 支持部分更新 |
+| `/api/me/following` | GET。返回当前账号关注的 `items` |
+| `/api/me/following/:userId` | PUT 关注、DELETE 取消关注，正文均为 `{}` |
+| `/api/users/:userId?year=2026` | GET。返回公开档案 `{ user, following, shelf, reviews, stats }`。主页由账号显式开启，统计仅使用公开发布内容 |
+| `/api/catalog/:subjectId/community-rating` | GET。返回 `{ available, count, score, minimum }`，汇总主动分享者各自的最新评分。有效人数小于 5 时 `count` 和 `score` 均为 `null` |
+| `/api/catalog/:subjectId/impressions` | GET。支持 `scope=overall\|episode`、`episodeId`、`following=true`。后者需要登录及账号头 |
+| `/api/impressions/:noteId/replies` | GET。支持 `page`。剧透帖需显式带 `includeSpoilers=true` 才返回回复正文 |
+| `/api/me/impressions/:noteId/like` | PUT 点赞、DELETE 取消，正文均为 `{}` |
+| `/api/me/impressions/:noteId/replies` | POST，正文 `{ body }`。作者和笔记所有者可 DELETE `/api/me/impressions/:noteId/replies/:replyId` |
+| `/api/me/notifications` | GET。返回当前账号最新 50 条点赞及回复通知 |
+| `/api/me/notifications/:notificationId` | PUT 已读，正文为 `{}` |
+| `/api/me/account/delete` | POST，正文 `{ password }`。重新验证当前账号密码，成功后返回 `{ deleted: true }` 并清除会话 |
+
+草稿支持 `visibility: 'private' | 'followers' | 'public'`，兼容原有 `isPublic`。公开或向关注者发布时必须声明剧透。关注者范围仅包含已经关注作者的账号。禁止关注会阻止新关注，已有关注继续有效。主页和站内评分分享默认关闭。点赞和回复归属于当前发布版本。撤回或重新发布时旧版本的互动不再出现在公开接口。个人备份保持 v2，恢复内容按原约定设为私密。

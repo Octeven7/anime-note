@@ -3,10 +3,11 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { exportPersonal, restorePersonal } from './backup.mjs';
 import { openDatabase } from './database.mjs';
+import { LOCAL_USER_ID } from './personal.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 
-export function autoBackup(db, { directory = '', now = Date.now } = {}) {
+export function autoBackup(db, { directory = '', now = Date.now, userId = LOCAL_USER_ID } = {}) {
   const file =
     directory && isAbsolute(directory) ? join(directory, 'paper-screen-personal.json') : null;
   const state = {
@@ -35,11 +36,11 @@ export function autoBackup(db, { directory = '', now = Date.now } = {}) {
       }
       if (closed) return;
       if (state.lastSuccess && now() - Date.parse(state.lastSuccess) < DAY) return;
-      const backup = exportPersonal(db);
+      const backup = exportPersonal(db, userId);
       const serialized = JSON.stringify(backup, null, 2);
       const check = openDatabase(':memory:');
       try {
-        restorePersonal(check, JSON.parse(serialized), { dryRun: true });
+        restorePersonal(check, JSON.parse(serialized), { dryRun: true, userId });
       } finally {
         check.close();
       }

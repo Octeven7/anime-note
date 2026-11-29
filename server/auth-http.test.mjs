@@ -1,0 +1,637 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { openDatabase } from './database.mjs';
+import { storeBundle } from './catalog.mjs';
+import { createApp } from './app.mjs';
+import { loadRuntimeConfig } from './config.mjs';
+import { createAdminAccount, issueInvite } from './auth.mjs';
+
+const PASSWORD = 'correct horse battery staple';
+const FAST_KDF = { N: 1024, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const ADMIN_ORIGIN = 'https://notes.example.com';
+const config = () =>
+  loadRuntimeConfig({
+    APP_MODE: 'invite',
+    APP_ORIGIN: ADMIN_ORIGIN,
+    AUTH_ALLOW_INSECURE_LOOPBACK: 'true',
+  });
+async function setup() {
+  const db = openDatabase(':memory:');
+  const sid = storeBundle(db, {
+    subject: { id: 1, type: 2, name: '测试动画', date: '2023-01-01' },
+    episodes: [{ id: 10, sort: 1, type: 0, name: '第一集', airdate: '2023-01-01' }],
+    characters: [],
+    persons: [],
+  });
+  const admin = await createAdminAccount(db, {
+    username: 'root_admin',
+    displayName: '维护者',
+    password: PASSWORD,
+    kdfOptions: FAST_KDF,
+  });
+  const client = {
+    calendar: async () => [{ weekday: { id: 1 }, items: [] }],
+    subjectBundle: async () => ({
+      subject: { id: 99, type: 2, name: '新导入' },
+      episodes: [],
+      characters: [],
+      persons: [],
+    }),
+    request: async () => ({}),
+    searchTag: async () => [],
+  };
+  const app = createApp({
+    db,
+    client,
+    config: config(),
+    authOptions: { kdfOptions: FAST_KDF },
+    posterOptions: {
+      cacheDir: null,
+      fetchImpl: async () => {
+        throw new Error('offline');
+      },
+    },
+  });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  const port = app.address().port;
+  const request = (path, { method = 'GET', body, headers = {}, host = 'notes.example.com' } = {}) =>
+    new Promise((resolve, reject) => {
+      const data = body === undefined ? null : JSON.stringify(body);
+      const byteLength = data === null ? 0 : Buffer.byteLength(data);
+      const request = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path,
+          method,
+          headers: {
+            Host: host,
+            ...(data === null
+              ? {}
+              : {
+                  'Content-Type': 'application/json',
+                  'Content-Length': String(byteLength),
+                }),
+            ...headers,
+          },
+        },
+        (response) => {
+          let text = '';
+          response.setEncoding('utf8');
+          response.on('data', (part) => (text += part));
+          response.on('end', () => {
+            let parsed;
+            try {
+              parsed = JSON.parse(text);
+            } catch {
+              parsed = text;
+            }
+            resolve({
+              status: response.statusCode,
+              headers: response.headers,
+              body: parsed,
+              text,
+            });
+          });
+        },
+      );
+      request.on('error', reject);
+      if (data !== null) request.write(data);
+      request.end();
+    });
+  const cookie = (response) => response.headers['set-cookie']?.[0]?.split(';')[0] || '';
+  const close = async () => {
+    app.closeAllConnections();
+    await new Promise((resolve) => app.close(resolve));
+    db.close();
+  };
+  return {
+    db,
+    app,
+    port,
+    request,
+    cookie,
+    close,
+    sid,
+    admin,
+    client,
+  };
+}
+
+test('invite HTTP contract, isolation, admin gates and closed features', async () => {
+  const env = await setup();
+  const { db, request, cookie, close, sid } = env;
+  try {
+    const guest = await request('/api/auth/session');
+    assert.equal(guest.status, 200);
+    assert.deepEqual(guest.body, { mode: 'invite', user: null });
+    assert.equal(guest.headers['cache-control'], 'no-store');
+    assert.equal((await request('/api/health', { host: 'evil.example' })).status, 403);
+    assert.equal((await request('/api/health', { host: `127.0.0.1:${env.port}` })).status, 200);
+    assert.equal((await request('/api/health', { host: '127.0.0.1:1' })).status, 403);
+    const loginBody = { username: 'root_admin', password: PASSWORD };
+    assert.equal(
+      (await request('/api/auth/login', { method: 'POST', body: loginBody })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await request('/api/auth/login', {
+          method: 'POST',
+          body: loginBody,
+          headers: { Origin: 'https://evil.example' },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await request('/api/auth/login', {
+          method: 'POST',
+          body: loginBody,
+          headers: { Origin: 'null' },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await request('/api/auth/login', {
+          method: 'POST',
+          body: loginBody,
+          headers: { Origin: ADMIN_ORIGIN, 'Content-Type': 'text/plain' },
+        })
+      ).status,
+      400,
+    );
+
+    const retryInvite = issueInvite(db);
+    db.exec(
+      "CREATE TRIGGER fail_session BEFORE INSERT ON auth_sessions BEGIN SELECT RAISE(ABORT,'test failure'); END;",
+    );
+    const originalConsoleError = console.error;
+    console.error = () => {};
+    let failed;
+    try {
+      failed = await request('/api/auth/redeem', {
+        method: 'POST',
+        body: {
+          inviteCode: retryInvite.code,
+          username: 'retry_user',
+          displayName: '重试',
+          password: PASSWORD,
+        },
+        headers: { Origin: ADMIN_ORIGIN },
+      });
+    } finally {
+      console.error = originalConsoleError;
+    }
+    assert.equal(failed.status, 500);
+    db.exec('DROP TRIGGER fail_session');
+    assert.equal(
+      db.prepare('SELECT count(*) n FROM account_credentials WHERE username=?').get('retry_user').n,
+      0,
+    );
+    assert.equal(
+      db.prepare('SELECT used_at FROM invite_codes WHERE id=?').get(retryInvite.id).used_at,
+      null,
+    );
+    const retried = await request('/api/auth/redeem', {
+      method: 'POST',
+      body: {
+        inviteCode: retryInvite.code,
+        username: 'retry_user',
+        displayName: '重试',
+        password: PASSWORD,
+      },
+      headers: { Origin: ADMIN_ORIGIN },
+    });
+    assert.equal(retried.status, 201);
+    const retryCookie = cookie(retried);
+
+    const invite = issueInvite(db);
+    const redeemedA = await request('/api/auth/redeem', {
+      method: 'POST',
+      body: {
+        inviteCode: invite.code,
+        username: 'member_a',
+        displayName: 'A',
+        password: PASSWORD,
+      },
+      headers: { Origin: ADMIN_ORIGIN },
+    });
+    assert.equal(redeemedA.status, 201);
+    assert.match(redeemedA.headers['set-cookie'][0], /^__Host-paper-screen-session=/);
+    assert.match(redeemedA.headers['set-cookie'][0], /; Secure/);
+    assert.match(redeemedA.headers['set-cookie'][0], /; HttpOnly/);
+    assert.match(redeemedA.headers['set-cookie'][0], /; SameSite=Lax/);
+    assert.match(redeemedA.headers['set-cookie'][0], /; Path=\//);
+    assert.doesNotMatch(redeemedA.headers['set-cookie'][0], /Domain=/);
+    const cookieA = cookie(redeemedA);
+    const userA = redeemedA.body.user;
+
+    const inviteB = issueInvite(db);
+    const redeemedB = await request('/api/auth/redeem', {
+      method: 'POST',
+      body: {
+        inviteCode: inviteB.code,
+        username: 'member_b',
+        displayName: 'B',
+        password: PASSWORD,
+      },
+      headers: { Origin: ADMIN_ORIGIN },
+    });
+    assert.equal(redeemedB.status, 201);
+    const cookieB = cookie(redeemedB);
+    const userB = redeemedB.body.user;
+
+    // Old cookie is revoked by a fresh login and the new one identifies the same user.
+    const relogin = await request('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'member_a', password: PASSWORD },
+      headers: { Origin: ADMIN_ORIGIN, Cookie: cookieA },
+    });
+    assert.equal(relogin.status, 200);
+    const freshA = cookie(relogin);
+    assert.notEqual(freshA, cookieA);
+    assert.equal(
+      (await request('/api/auth/session', { headers: { Cookie: cookieA } })).body.user,
+      null,
+    );
+    assert.equal(
+      (await request('/api/auth/session', { headers: { Cookie: freshA } })).body.user.id,
+      userA.id,
+    );
+
+    assert.equal((await request('/api/me/notes')).status, 401);
+    const noExpected = await request('/api/me/notes', { headers: { Cookie: freshA } });
+    assert.equal(noExpected.status, 400);
+    assert.equal(noExpected.body.code, 'EXPECTED_USER_REQUIRED');
+    const wrongExpected = await request('/api/me/notes', {
+      headers: { Cookie: freshA, 'X-Expected-User-Id': userB.id },
+    });
+    assert.equal(wrongExpected.status, 409);
+    assert.equal(wrongExpected.body.code, 'ACCOUNT_CHANGED');
+    const me = { Cookie: freshA, 'X-Expected-User-Id': userA.id };
+    const meB = { Cookie: cookieB, 'X-Expected-User-Id': userB.id };
+    assert.equal((await request('/api/me/notes', { headers: me })).status, 200);
+    const noOrigin = await request('/api/me/notes', {
+      method: 'POST',
+      headers: me,
+      body: { subjectId: sid, scope: 'overall', body: 'x' },
+    });
+    assert.equal(noOrigin.status, 403);
+    assert.equal(noOrigin.body.code, 'ORIGIN_FORBIDDEN');
+    assert.equal(
+      (
+        await request('/api/me/notes', {
+          method: 'POST',
+          headers: { ...me, Origin: 'null' },
+          body: { subjectId: sid, scope: 'overall', body: 'x' },
+        })
+      ).status,
+      403,
+    );
+
+    const noteA = await request('/api/me/notes', {
+      method: 'POST',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: {
+        subjectId: sid,
+        episodeId: 'bgm-episode-10',
+        scope: 'episode',
+        body: 'A 的记录',
+        feeling: 'good',
+        idempotencyKey: 'same-key',
+      },
+    });
+    assert.equal(noteA.status, 201);
+    const noteB = await request('/api/me/notes', {
+      method: 'POST',
+      headers: { ...meB, Origin: ADMIN_ORIGIN },
+      body: {
+        subjectId: sid,
+        scope: 'overall',
+        body: 'B 的记录',
+        idempotencyKey: 'same-key',
+      },
+    });
+    assert.equal(noteB.status, 201);
+    assert.notEqual(noteA.body.id, noteB.body.id);
+    assert.equal((await request(`/api/me/notes/${noteA.body.id}`, { headers: meB })).status, 404);
+    assert.equal(
+      (
+        await request(`/api/me/notes/${noteA.body.id}/draft`, {
+          method: 'PUT',
+          headers: { ...meB, Origin: ADMIN_ORIGIN },
+          body: { expectedVersion: noteA.body.version, body: '入侵' },
+        })
+      ).status,
+      404,
+    );
+    assert.equal(
+      (await request(`/api/me/notes/${noteA.body.id}/history`, { headers: meB })).status,
+      404,
+    );
+    const crossDelete = await request(`/api/me/notes/${noteA.body.id}`, {
+      method: 'DELETE',
+      headers: { ...meB, Origin: ADMIN_ORIGIN },
+      body: { expectedVersion: noteA.body.version },
+    });
+    assert.equal(crossDelete.status, 404, JSON.stringify(crossDelete.body));
+    assert.equal(
+      (await request(`/api/me/notes/${noteA.body.id}`, { headers: me })).body.draft.body,
+      'A 的记录',
+    );
+    assert.equal((await request('/api/me/notes', { headers: me })).body.total, 1);
+    assert.equal((await request('/api/me/notes', { headers: meB })).body.total, 1);
+
+    const collectionA = await request(`/api/me/subjects/${sid}/collection`, {
+      method: 'PUT',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: { status: 'doing' },
+    });
+    assert.equal(collectionA.status, 200);
+    assert.equal(collectionA.body.collection.status, 'doing');
+    assert.equal(
+      (
+        await request(`/api/me/subjects/${sid}/episodes/bgm-episode-10`, {
+          method: 'PUT',
+          headers: { ...me, Origin: ADMIN_ORIGIN },
+          body: { watched: true },
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await request(`/api/me/subjects/${sid}/progress`, { headers: meB })).body.collection,
+      null,
+    );
+    const ratingA = await request(`/api/me/subjects/${sid}/ratings`, {
+      method: 'POST',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: { score: 9 },
+    });
+    assert.equal(ratingA.status, 201);
+    assert.equal(ratingA.body.current.score, 9);
+    assert.equal(
+      (await request(`/api/me/subjects/${sid}/ratings`, { headers: meB })).body.current,
+      null,
+    );
+    assert.equal((await request('/api/me/trash', { headers: meB })).body.total, 0);
+
+    const guestCalendar = await request('/api/calendar?year=2023&quarter=1');
+    const guestItem = guestCalendar.body.items.find((item) => item.id === sid);
+    assert.equal(guestItem.collection, null);
+    assert.equal(guestItem.watched, false);
+    assert.equal(guestItem.feeling, null);
+    const aCalendar = await request('/api/calendar?year=2023&quarter=1', { headers: me });
+    assert.equal(aCalendar.body.items.find((item) => item.id === sid).collection, 'doing');
+    assert.equal(aCalendar.body.items.find((item) => item.id === sid).watched, true);
+    assert.equal(aCalendar.body.items.find((item) => item.id === sid).feeling, 'good');
+    const bCalendar = await request('/api/calendar?year=2023&quarter=1', { headers: meB });
+    assert.equal(bCalendar.body.items.find((item) => item.id === sid).collection, null);
+    assert.equal((await request('/api/calendar?following=true&year=2023&quarter=1')).status, 401);
+    assert.equal(
+      (
+        await request('/api/calendar?following=true&year=2023&quarter=1', {
+          headers: { Cookie: freshA },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (await request('/api/calendar?following=true&year=2023&quarter=1', { headers: me })).body
+        .items.length,
+      1,
+    );
+    assert.equal(
+      (await request('/api/calendar?following=true&year=2023&quarter=1', { headers: meB })).body
+        .items.length,
+      0,
+    );
+
+    assert.equal((await request(`/api/catalog/${sid}/impressions`)).status, 403);
+    const publicDraft = await request('/api/me/notes', {
+      method: 'POST',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: { subjectId: sid, scope: 'overall', isPublic: true },
+    });
+    assert.equal(publicDraft.status, 201);
+    const before = db.prepare('SELECT count(*) n FROM note_revisions').get().n;
+    const publicPublish = await request(`/api/me/notes/${publicDraft.body.id}/publish`, {
+      method: 'POST',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: { expectedVersion: publicDraft.body.version, spoiler: false, score: 8 },
+    });
+    assert.equal(publicPublish.status, 403);
+    assert.equal(publicPublish.body.code, 'FEATURE_DISABLED');
+    assert.equal(db.prepare('SELECT count(*) n FROM note_revisions').get().n, before);
+    assert.equal(
+      (await request(`/api/me/notes/${publicDraft.body.id}`, { headers: me })).body.version,
+      publicDraft.body.version,
+    );
+    assert.equal(
+      db.prepare('SELECT count(*) n FROM overall_ratings WHERE user_id=?').get(userA.id).n,
+      1,
+    );
+    const privateDraft = await request('/api/me/notes', {
+      method: 'POST',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: { subjectId: sid, scope: 'overall', body: '私密仍可用' },
+    });
+    assert.equal(privateDraft.status, 201);
+    const privatePublish = await request(`/api/me/notes/${privateDraft.body.id}/publish`, {
+      method: 'POST',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: { expectedVersion: privateDraft.body.version },
+    });
+    assert.equal(privatePublish.status, 200);
+    assert.equal(privatePublish.body.published.isPublic, false);
+    assert.equal((await request('/api/me/backup/status', { headers: me })).status, 403);
+    assert.equal(
+      (
+        await request('/api/me/backup/restore', {
+          method: 'POST',
+          headers: { ...me, Origin: ADMIN_ORIGIN },
+          body: { backup: {} },
+        })
+      ).status,
+      403,
+    );
+    const exported = await request('/api/me/backup', { headers: me });
+    assert.equal(exported.status, 200);
+    assert.equal(exported.body.owner, userA.id);
+    assert.ok(exported.body.data.notes.every((note) => note.user_id === userA.id));
+    assert.equal(JSON.stringify(exported.body).includes(PASSWORD), false);
+
+    // Public (non-personal) data remains available, while admin-only actions are gated.
+    assert.equal((await request(`/api/catalog/${sid}`)).status, 200);
+    assert.equal((await request('/api/posters/diagnostics')).status, 401);
+    assert.equal(
+      (await request('/api/posters/diagnostics', { headers: { Cookie: freshA } })).status,
+      403,
+    );
+    const loginAdmin = await request('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'root_admin', password: PASSWORD },
+      headers: { Origin: ADMIN_ORIGIN },
+    });
+    assert.equal(loginAdmin.status, 200);
+    const adminCookie = cookie(loginAdmin);
+    assert.equal(
+      (
+        await request('/api/posters/diagnostics', {
+          headers: { Cookie: adminCookie },
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await request('/api/posters/prefetch', {
+          method: 'POST',
+          headers: {
+            Cookie: adminCookie,
+            Origin: ADMIN_ORIGIN,
+            'Content-Type': 'application/json',
+          },
+          body: { ids: [1] },
+        })
+      ).status,
+      202,
+    );
+    assert.equal(
+      (
+        await request('/api/integrations/bangumi/subjects/99', {
+          method: 'POST',
+          headers: { ...me, Origin: ADMIN_ORIGIN },
+          body: {},
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await request('/api/integrations/bangumi/subjects/99', {
+          method: 'POST',
+          headers: { Origin: ADMIN_ORIGIN },
+          body: {},
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await request('/api/integrations/bangumi/subjects/99', {
+          method: 'POST',
+          headers: { Cookie: adminCookie, Origin: ADMIN_ORIGIN },
+          body: {},
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await request('/api/calendar?refresh=true&year=2023&quarter=1', {
+          headers: { Cookie: freshA },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await request('/api/calendar?refresh=true&year=2023&quarter=1', {
+          headers: { Cookie: adminCookie },
+        })
+      ).status,
+      200,
+    );
+
+    // Concurrent redemption of one invite creates at most one member.
+    const raceInvite = issueInvite(db);
+    const raceBodies = ['race_one', 'race_two'].map((username) => ({
+      inviteCode: raceInvite.code,
+      username,
+      displayName: username,
+      password: PASSWORD,
+    }));
+    const race = await Promise.all(
+      raceBodies.map((body) =>
+        request('/api/auth/redeem', {
+          method: 'POST',
+          body,
+          headers: { Origin: ADMIN_ORIGIN },
+        }),
+      ),
+    );
+    assert.deepEqual(
+      race.map((response) => response.status).sort((a, b) => a - b),
+      [201, 400],
+    );
+    assert.equal(
+      db
+        .prepare('SELECT count(*) n FROM account_credentials WHERE username IN (?,?)')
+        .get('race_one', 'race_two').n,
+      1,
+    );
+
+    // Logout clears the cookie and revokes this server-side session.
+    const logout = await request('/api/auth/logout', {
+      method: 'POST',
+      headers: { ...me, Origin: ADMIN_ORIGIN },
+      body: {},
+    });
+    assert.equal(logout.status, 200);
+    assert.match(logout.headers['set-cookie'][0], /Max-Age=0/);
+    assert.equal(
+      (await request('/api/auth/session', { headers: { Cookie: freshA } })).body.user,
+      null,
+    );
+    assert.equal(
+      (
+        await request('/api/auth/logout', {
+          method: 'POST',
+          headers: { Origin: ADMIN_ORIGIN },
+          body: {},
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await request('/api/auth/session', { headers: meB })).body.user.id, userB.id);
+    assert.equal(
+      (await request('/api/auth/session', { headers: { Cookie: retryCookie } })).body.user.username,
+      'retry_user',
+    );
+    assert.equal(
+      (
+        await request('/api/auth/login', {
+          method: 'POST',
+          headers: { Origin: ADMIN_ORIGIN },
+          body: { username: 'nobody', password: PASSWORD },
+        })
+      ).body.code,
+      'INVALID_CREDENTIALS',
+    );
+    for (let i = 0; i < 5; i++) {
+      await request('/api/auth/login', {
+        method: 'POST',
+        headers: { Origin: ADMIN_ORIGIN },
+        body: { username: 'rate_limit_user', password: PASSWORD },
+      });
+    }
+    const limited = await request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'rate_limit_user', password: PASSWORD },
+    });
+    assert.equal(limited.status, 429);
+    assert.equal(limited.body.code, 'RATE_LIMITED');
+    assert.ok(Number(limited.headers['retry-after']) >= 1);
+  } finally {
+    await close();
+  }
+});

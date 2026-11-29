@@ -50,6 +50,12 @@ test('HTTP搜索、缓存、上游失败回退及写入来源校验', async () =
     });
   try {
     assert.equal((await (await fetch(base + '/api/health')).json()).catalogCount, 0);
+    const localSession = await (await fetch(base + '/api/auth/session')).json();
+    assert.deepEqual(localSession, {
+      mode: 'local',
+      user: { id: 'local-user', username: null, displayName: '我', role: 'member' },
+    });
+    assert.equal((await post('/api/auth/login', { username: 'x', password: 'y' })).status, 403);
     assert.equal((await fetch(base + '/api/catalog?quarter=9')).status, 400);
     const result = await (await post('/api/integrations/bangumi/subjects/1')).json();
     assert.equal(result.cached, false);

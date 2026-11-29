@@ -1,17 +1,17 @@
-# 后端：资料库与个人记录
+# 后端：资料库、邀请制账号与个人记录
 
-个人笔记、发布、评分、观看进度及备份恢复接口见 [个人数据 API](PERSONAL_API.md)。
+个人笔记、发布、评分、观看进度及备份恢复接口见 [个人数据 API](PERSONAL_API.md)。邀请登录、Cookie、错误码和前端状态契约见 [邀请制登录契约](INVITE_AUTH_CONTRACT.md)。
 
-当前数据库结构为 v12，新增正篇放送日期索引。完整归档提供章节、角色、声优、制作关系和 Wiki 字段，覆盖范围随导入的快照而变。用 `GET /api/health` 查询当前条目数。`detailCount` 只统计标记为完整的 API 详情。归档导入的详情也可在本地展示。
+当前数据库结构为 v13：在 v12 上追加账号凭据、邀请码和会话表，保留 `local-user` 作为本机档案。新账号通过邀请码创建，管理员由维护者 CLI 创建。`GET /api/health` 可查询条目数；`detailCount` 只统计标记为完整的 API 详情。
 
-Node.js 24 LTS + 内置 SQLite，零新增服务端第三方运行依赖。数据库：`data/anime-note.sqlite`，由迁移自动建立；资料搜索使用本地 FTS5 trigram，1–2 字中文词回退转义后的 LIKE。当前仅允许本机使用，尚未实现账号认证，不得开放到公网。
+Node.js 24 LTS + 内置 SQLite，零新增服务端第三方运行依赖。数据库：`data/anime-note.sqlite`，由迁移自动建立；资料搜索使用本地 FTS5 trigram，1–2 字中文词回退转义后的 LIKE。默认 `APP_MODE=local`，保留原有本机单用户行为；部署时必须显式进入 `invite` 模式。
 
 ## 启动与验证
 
 ```sh
-# 同时启动前端 5173 / API 3001
+# 本机模式：同时启动前端 5173 / API 3001
 node scripts/dev.mjs
-# 或独立运行 API
+# 本机模式：独立运行 API
 node --env-file-if-exists=.env server/index.mjs
 # 后端测试
 node --test server/*.test.mjs
@@ -19,9 +19,62 @@ node --test server/*.test.mjs
 node --env-file-if-exists=.env server/verify.mjs
 ```
 
+邀请制部署示例（API 仍只监听 `127.0.0.1`，由 Caddy 终止 TLS 并保留原始 Host）：
+
+```env
+NODE_ENV=production
+APP_MODE=invite
+APP_ORIGIN=https://notes.example.com
+API_PORT=3001
+```
+
+```caddyfile
+notes.example.com {
+  encode zstd gzip
+  reverse_proxy 127.0.0.1:3001
+}
+```
+
+Caddy 默认保留正式域名 Host；服务端只接受与 `APP_ORIGIN` 的 host 一致的 Host。邀请模式下所有 POST/PUT/PATCH/DELETE 必须带精确的 `Origin: <APP_ORIGIN>`，缺失、`null` 或不匹配都返回 403。仅在显式设置 `AUTH_ALLOW_INSECURE_LOOPBACK=true` 的本地开发/测试中，才接受 HTTP 回环 Origin 和 Vite 代理改写的回环 Host；生产配置禁止此开关。
+
 在用户本机终端运行；网络隔离沙箱的监听端口可能无法被本机浏览器访问。端口冲突直接报错，均仅监听 127.0.0.1。前端开发服务将 `/api` 转发到后端。
 
 `.env` 已被 Git 忽略。用 `.env.example` 初始化其他环境；Bangumi 请求标识设置为实际开发者 ID，令牌可选且仅留在服务端，不返回浏览器。当前公开条目实测无需 token。
+
+## 邀请制账号与维护 CLI
+
+邀请码只能创建 `member`；管理员不使用网页注册，由维护者在服务器终端显式创建。密码输入在终端不回显；自动化环境可用 `--password-stdin` 从标准输入第一行读取，不要把密码放进命令行参数或提交到仓库。
+
+```sh
+# 创建管理员（首次部署时执行）
+node --env-file-if-exists=.env server/auth-cli.mjs create-admin \
+  --username owner --display-name "维护者"
+
+# 签发邀请码：明文只在这一次输出中显示，数据库只保存 SHA-256 摘要
+node --env-file-if-exists=.env server/auth-cli.mjs invite issue --days 7
+
+# 按邀请码（或 --id <inviteId>）撤销未使用的邀请码
+node --env-file-if-exists=.env server/auth-cli.mjs invite revoke <inviteCode>
+
+# 吊销某个账号的全部服务端会话
+node --env-file-if-exists=.env server/auth-cli.mjs sessions revoke <username|userId>
+```
+
+登录密码使用异步 scrypt：`N=2^17, r=8, p=1`、每个账号独立随机盐、256 MiB `maxmem`，摘要用恒时比较。会话与邀请码都只保存 32 字节随机令牌的摘要；会话绝对有效期七天，Cookie 在生产为 `__Host-paper-screen-session`（`Secure; HttpOnly; SameSite=Lax; Path=/`，无 `Domain`）。登录和兑换都会吊销请求携带的旧会话；退出会吊销当前服务端会话并清 Cookie。过期会话、邀请码在启动和每小时清理。
+
+服务应用层限流按规范化用户名和全局计数，不把 `X-Forwarded-For` 当作身份；真实客户端 IP 的限流应由可信的 Caddy/入口执行。单次登录/兑换正文最多 16 KiB，同时最多两个 KDF，排队有界。登录失败（含未知用户名）统一返回 `401 INVALID_CREDENTIALS`；超限返回 `429 RATE_LIMITED` 和 `Retry-After`。
+
+### 旧记录迁移
+
+本阶段不在网页上恢复服务器备份。迁移顺序是：先把资料库导入新服务器，再使用维护者 CLI 将旧的个人备份导入**显式指定**的站内账号；`--dry-run` 只校验，不写任何记录：
+
+```sh
+node --env-file-if-exists=.env server/personal-cli.mjs export --user <username|userId> data/backups/old.json
+node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/old.json --dry-run --user <username|userId>
+node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/old.json --user <username|userId>
+```
+
+备份中的 `owner` 只用于检查文件内部一致性，不决定写入哪个账号；目标账号由 CLI 的 `--user` 指定。已有主键或关联与其他账号冲突时整笔回滚并返回冲突，不会覆盖、接管或关联其他账号的数据。`local-user` 在邀请制中不能登录，也不能被邀请码自动认领。
 
 ## 数据导入
 
@@ -55,13 +108,13 @@ node --env-file-if-exists=.env server/import.mjs archive path/to/subject.jsonlin
 - 所有错误继续使用原本已有的no-store。临时错误返回502/503与Retry-After及X-Poster-Status，确认无图404；前端最多自动重试2次，尊重冷却、增加抖动，重试并发最多2。手动重试不再增加retry查询串。原地址403重解析后仍失败时不贸然判断永久无图。
 - `Server-Timing` 提供poster_queue/resolve/ttfb/body/disk/cache（实际经过的阶段）；`GET /api/posters/diagnostics` 提供最近1000个任务的有界进程内诊断，不保存上游URL或个人笔记。前端记录totalMs/decodeMs/nextHopProtocol，成功图片容器data-poster-*可检查。decode完成不是精确屏幕绘制时间，缓存响应中的计时头可能是历史值。
 
-| 方法与路径                                           | 含义                                                         |
-| ---------------------------------------------------- | ------------------------------------------------------------ |
-| `GET /api/health`                                    | 数据库版本、总条目数、可检索数、完整详情数、最近归档导入状态 |
-| `GET /api/catalog`                                   | 搜索本地资料及已保存的标签索引 |
-| `GET /api/catalog/:internalId`                       | 读取本地作品、章节、人物关系及数据来源 |
-| `POST /api/integrations/bangumi/subjects/:bangumiId` | 显式获取作品及关联资料，返回本地内部 ID 和详情               |
-| `POST /api/integrations/bangumi/subjects/:bangumiId/refresh` | 按范围刷新本地已有的公开动画，逐项返回结果 |
+| 方法与路径                                                   | 含义                                                         |
+| ------------------------------------------------------------ | ------------------------------------------------------------ |
+| `GET /api/health`                                            | 数据库版本、总条目数、可检索数、完整详情数、最近归档导入状态 |
+| `GET /api/catalog`                                           | 搜索本地资料及已保存的标签索引                               |
+| `GET /api/catalog/:internalId`                               | 读取本地作品、章节、人物关系及数据来源                       |
+| `POST /api/integrations/bangumi/subjects/:bangumiId`         | 显式获取作品及关联资料，返回本地内部 ID 和详情               |
+| `POST /api/integrations/bangumi/subjects/:bangumiId/refresh` | 按范围刷新本地已有的公开动画，逐项返回结果                   |
 
 搜索参数：`q`、`year`、`quarter=1..4`、`minScore=0..10`、`maxScore=0..10`（闭区间，最多一位小数）、`minVotes`（浏览默认100，带关键词搜索默认不限人数，显式0不限人数）、重复 `tag`（AND）、`category`（TV/OVA/剧场版/WEB等名称、代码或数字ID）、`sort=score/date/votes/name`、`page`、`limit=1..100`。季度按首播日期划分，不代表跨季在播集合。排序有稳定的 ID 次序；未评分数值可为 null。默认排除 R18。
 
@@ -119,8 +172,9 @@ v11 的完整归档导入另用 `archive_records` 保存相关原始归档行，
 - 同一集允许多条笔记；章节与作品采用复合外键，禁止跨作品错误关联。
 - 自动保存更新独立草稿；发布生成不可变版本，公开区只读取明确发布的当前版本。修改草稿不会更新公开正文；每次公开发布必须重新提交剧透声明。
 - 整体评分单独追加保存、1–10 整数；API 取最新评分，单集观感不能自动生成整体评分。连续评分采用递增的服务端时间，避免同毫秒写入及备份恢复后次序颠倒。
-- 本机 API 检查 Host 与 Origin，不设置宽泛 CORS；这是本地防护，不是多用户授权系统。
-- 尚未实现生产部署、账号认证、上游删除/合并迁移、下载任务调度。SQLite 不是网页浏览器中的 localStorage；个人数据备份恢复现已实现。
+- 本机模式保留 `local-user` 档案并继续检查回环 Host/Origin；它没有账号凭据，不能登录，邀请码也不会认领其数据。邀请模式从服务端会话得到可信 `userId`，只把 `X-Expected-User-Id` 当作界面绑定一致性检查。
+- 邀请模式的 `/api/me/*`、放送表个人字段、导出和私密发布均按会话用户隔离；跨账号私人资源统一返回 404。公开发布、公开感想、网页恢复和自动备份状态在任务 1 关闭，返回 `403 FEATURE_DISABLED`。主动刷新、番剧导入、海报预取和诊断仅管理员可用。
+- Caddy 终止 HTTPS 并保留正式 Host，API 始终只监听回环地址；应用层限流按账号/全局执行，不信任转发地址。真实客户端 IP 限流属于可信入口。SQLite 不是网页浏览器中的 localStorage。上游删除/合并迁移、下载任务调度尚未实现。
 
 ## 官方依据
 

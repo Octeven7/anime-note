@@ -1,6 +1,6 @@
 import { transaction } from './database.mjs';
 import { upsertSubject, InputError, declaredEpisodeCount } from './catalog.mjs';
-import { ACTOR } from './personal.mjs';
+import { ServiceError } from './personal.mjs';
 import { animeCategory } from './categories.mjs';
 
 function otherReleases(db, from, to, weeklyIds) {
@@ -91,7 +91,7 @@ export function currentSeason(date = new Date()) {
 export function calendarService(db, client) {
   let pending = null;
   let retryAfter = 0;
-  return async function getCalendar(p) {
+  return async function getCalendar(p, { userId = null } = {}) {
     const now = new Date();
     const today = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Tokyo',
@@ -103,6 +103,7 @@ export function calendarService(db, client) {
       year = Number(p.get('year') || current.year),
       quarter = Number(p.get('quarter') || current.quarter),
       only = p.get('following') === 'true';
+    if (only && !userId) throw new ServiceError(401, '在追放送表需要登录', 'AUTH_REQUIRED');
     if (
       !Number.isInteger(year) ||
       year < 1900 ||
@@ -202,7 +203,7 @@ export function calendarService(db, client) {
     const items = [];
     for (const s of sourceRows) {
       if (animeCategory(s.platform)?.code === 'movie' || nonWeekly.has(s.id)) continue;
-      const collection = collectionFor.get(ACTOR, s.id)?.status ?? null;
+      const collection = userId ? (collectionFor.get(userId, s.id)?.status ?? null) : null;
       if (only && collection !== 'doing') continue;
       const source = db.prepare('SELECT payload FROM source_records WHERE subject_id=?').get(s.id);
       const archive = db
@@ -223,18 +224,20 @@ export function calendarService(db, client) {
           'SELECT e.id,e.sort,e.name,e.name_cn,e.type,e.air_date FROM episodes e WHERE e.subject_id=? AND e.type=0 AND e.sort>0 AND date(e.air_date)=e.air_date AND e.air_date<=? ORDER BY e.air_date DESC,e.sort DESC LIMIT 1',
         )
         .get(s.id, today);
-      const watched = latest
-        ? !!db
-            .prepare('SELECT watched FROM episode_progress WHERE user_id=? AND episode_id=?')
-            .get(ACTOR, latest.id)?.watched
-        : false;
-      const feeling = latest
-        ? (db
-            .prepare(
-              'SELECT d.feeling FROM notes n JOIN note_drafts d ON d.note_id=n.id WHERE n.user_id=? AND n.episode_id=? AND n.deleted_at IS NULL AND d.feeling IS NOT NULL ORDER BY n.updated_at DESC,n.id LIMIT 1',
-            )
-            .get(ACTOR, latest.id)?.feeling ?? null)
-        : null;
+      const watched =
+        userId && latest
+          ? !!db
+              .prepare('SELECT watched FROM episode_progress WHERE user_id=? AND episode_id=?')
+              .get(userId, latest.id)?.watched
+          : false;
+      const feeling =
+        userId && latest
+          ? (db
+              .prepare(
+                'SELECT d.feeling FROM notes n JOIN note_drafts d ON d.note_id=n.id WHERE n.user_id=? AND n.episode_id=? AND n.deleted_at IS NULL AND d.feeling IS NOT NULL ORDER BY n.updated_at DESC,n.id LIMIT 1',
+              )
+              .get(userId, latest.id)?.feeling ?? null)
+          : null;
       items.push({
         id: s.id,
         bangumiId: s.bangumi_id,
@@ -258,7 +261,7 @@ export function calendarService(db, client) {
       sourceTimeZone: 'Asia/Tokyo',
       items,
       otherReleases: only
-        ? releases.filter((release) => collectionFor.get(ACTOR, release.id)?.status === 'doing')
+        ? releases.filter((release) => collectionFor.get(userId, release.id)?.status === 'doing')
         : releases,
       notice:
         mode === 'calendar'

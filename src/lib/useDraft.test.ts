@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { emptyContent, hasNoteContent } from './useDraft';
+import {
+  draftRecoveryKey,
+  draftTargetKey,
+  emptyContent,
+  hasNoteContent,
+  legacyDraftRecoveryKey,
+  loadDraftRecovery,
+} from './useDraft';
+import type { DraftTarget } from './useDraft';
 
 describe('自动保存触发条件', () => {
   it('空白、仅切换公开开关或添加空名场面不构成记录', () => {
@@ -14,6 +22,73 @@ describe('自动保存触发条件', () => {
     expect(hasNoteContent({ ...emptyContent(), feeling: 'good' })).toBe(true);
     expect(hasNoteContent({ ...emptyContent(), scenes: [{ time: '12:35', text: '转场' }] })).toBe(
       true,
+    );
+  });
+});
+
+describe('账号绑定的恢复键', () => {
+  const target: DraftTarget = {
+    subjectId: 'subject_1',
+    episodeId: 'bgm-episode-10',
+    scope: 'episode',
+  };
+  it('不同用户使用不同恢复键，旧版本无账号键只用于本机兼容', () => {
+    const a = draftRecoveryKey('user_a', target);
+    const b = draftRecoveryKey('user_b', target);
+    expect(a).toContain('user_a');
+    expect(b).toContain('user_b');
+    expect(a).not.toEqual(b);
+    expect(legacyDraftRecoveryKey(target)).toBe(
+      `paper-screen:recovery:v2:${draftTargetKey(target)}`,
+    );
+    expect(a.startsWith('paper-screen:recovery:v3:user_a:')).toBe(true);
+  });
+  it('本机模式读取旧键并迁移到含 local-user 的新键', () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    };
+    values.set(
+      legacyDraftRecoveryKey(target),
+      JSON.stringify({
+        key: 'legacy-key',
+        content: { ...emptyContent(), body: '旧的未提交草稿' },
+      }),
+    );
+    const recovery = loadDraftRecovery(undefined, target, storage);
+    expect(recovery.content.body).toBe('旧的未提交草稿');
+    expect(values.has(legacyDraftRecoveryKey(target))).toBe(false);
+    expect(JSON.parse(values.get(draftRecoveryKey('local-user', target)) || '{}').key).toBe(
+      'legacy-key',
+    );
+  });
+  it('A 切到 B 后再回到 A，B 不读取 A 的恢复内容，A 仍能取回', () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    };
+    values.set(
+      draftRecoveryKey('user_a', target),
+      JSON.stringify({
+        key: 'a-key',
+        content: { ...emptyContent(), body: 'A 未提交' },
+      }),
+    );
+    expect(
+      loadDraftRecovery({ mode: 'invite', userId: 'user_a' }, target, storage).content.body,
+    ).toBe('A 未提交');
+    expect(
+      loadDraftRecovery({ mode: 'invite', userId: 'user_b' }, target, storage).content.body,
+    ).toBe('');
+    expect(
+      loadDraftRecovery({ mode: 'invite', userId: 'user_a' }, target, storage).content.body,
+    ).toBe('A 未提交');
+    expect(loadDraftRecovery({ mode: 'invite', userId: null }, target, storage).content.body).toBe(
+      '',
     );
   });
 });

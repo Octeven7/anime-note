@@ -100,12 +100,21 @@ export function openDatabase(
   if (version === 11) {
     transaction(db, () =>
       db.exec(
-        readFileSync(new URL('./migrations/012_episode_release_dates.sql', import.meta.url), 'utf8'),
+        readFileSync(
+          new URL('./migrations/012_episode_release_dates.sql', import.meta.url),
+          'utf8',
+        ),
       ),
     );
     version = 12;
   }
-  if (version !== 12) {
+  if (version === 12) {
+    transaction(db, () =>
+      db.exec(readFileSync(new URL('./migrations/013_invite_auth.sql', import.meta.url), 'utf8')),
+    );
+    version = 13;
+  }
+  if (version !== 13) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

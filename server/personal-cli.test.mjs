@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase } from './database.mjs';
 import { storeBundle } from './catalog.mjs';
 import { createNote, listNotes } from './personal.mjs';
+import { LOCAL_USER_ID } from './personal.mjs';
 test('CLI备份文件可恢复到新库且拒绝覆盖已有备份文件', () => {
   const dir = mkdtempSync(join(tmpdir(), 'personal-backup-'));
   try {
@@ -21,7 +22,7 @@ test('CLI备份文件可恢复到新库且拒绝覆盖已有备份文件', () =>
       characters: [],
       persons: [],
     });
-    createNote(db, { subjectId: sid, scope: 'overall', body: '跨数据库恢复' });
+    createNote(db, LOCAL_USER_ID, { subjectId: sid, scope: 'overall', body: '跨数据库恢复' });
     db.close();
     const run = (database, args) =>
       spawnSync(
@@ -34,11 +35,14 @@ test('CLI备份文件可恢复到新库且拒绝覆盖已有备份文件', () =>
     assert.equal(run(source, ['export', output]).status, 1);
     assert.equal(run(target, ['restore', output, '--dry-run']).status, 0);
     let restored = openDatabase(target);
-    assert.equal(listNotes(restored, new URLSearchParams()).total, 0);
+    assert.equal(listNotes(restored, LOCAL_USER_ID, new URLSearchParams()).total, 0);
     restored.close();
     assert.equal(run(target, ['restore', output]).status, 0);
     restored = openDatabase(target);
-    assert.equal(listNotes(restored, new URLSearchParams()).items[0].draft.body, '跨数据库恢复');
+    assert.equal(
+      listNotes(restored, LOCAL_USER_ID, new URLSearchParams()).items[0].draft.body,
+      '跨数据库恢复',
+    );
     restored.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

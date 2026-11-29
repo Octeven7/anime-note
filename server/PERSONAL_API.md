@@ -1,6 +1,10 @@
-# 个人数据接口（本地单用户）
+# 个人数据接口
 
-所有 `/api/me` 接口由服务端固定使用 `local-user`，客户端不能指定 userId。已有用户外键为将来多用户做准备，目前没有登录认证，也不能部署到公网。作品与章节必须使用真实资料库内部 ID；不存在的引用不会自动猜测或关联。
+本机模式继续由服务端固定使用 `local-user`，客户端不能指定 userId。邀请模式由服务端会话决定真实用户，客户端必须附带 `X-Expected-User-Id: <会话用户 id>`；该头只用于发现界面账号切换，不能选择身份。邀请接口、Cookie 和状态码见 [邀请制登录契约](INVITE_AUTH_CONTRACT.md)。
+
+已有用户外键为多用户隔离使用。同一私人资源 ID 对其他账号和不存在资源返回同样的 404；幂等键、版本冲突、私密发布与撤回语义保持。作品与章节必须使用真实资料库内部 ID；不存在的引用不会自动猜测或关联。
+
+邀请制任务 1 中，普通笔记的私密发布和撤回仍可用；公开发布与公开感想接口返回 `403 FEATURE_DISABLED`。放送表访客只得到公共内容，带账号头时补当前账号的收藏、已看和单集观感，`following=true` 始终要求有效会话。
 
 ## 笔记
 
@@ -16,7 +20,7 @@
 | DELETE | `/api/me/notes/:id`                   | 软删除，撤回展示，保留记录                                             |
 | GET    | `/api/me/trash`                       | 回收站元信息，包括恢复所需的当前 version                               |
 | POST   | `/api/me/notes/:id/restore`           | 恢复删除笔记；默认私密，不重新公开                                     |
-| GET    | `/api/catalog/:subjectId/impressions` | 作品公开感想；默认不返回含剧透正文/名场面                              |
+| GET    | `/api/catalog/:subjectId/impressions` | 本机模式作品公开感想；邀请模式返回 `403 FEATURE_DISABLED`              |
 
 创建：
 
@@ -77,17 +81,23 @@ JSON备份格式现为版本2，保存标题及评分快照；版本1旧备份�
 
 | 方法 | 路径                     | 用途                                                          |
 | ---- | ------------------------ | ------------------------------------------------------------- |
-| GET  | `/api/me/backup`         | 下载个人 JSON 备份，包含私密内容和历史                        |
-| GET  | `/api/me/backup/status`  | 自动备份状态，返回 `enabled`、`file`、`lastSuccess`、`error` |
-| POST | `/api/me/backup/restore` | `{ "backup": 备份对象, "dryRun": true }` 预检；false 实际恢复 |
+| GET  | `/api/me/backup`         | 下载当前账号的个人 JSON 备份，包含私密内容和历史              |
+| GET  | `/api/me/backup/status`  | 本机模式返回自动备份状态；邀请模式返回 `403 FEATURE_DISABLED` |
+| POST | `/api/me/backup/restore` | 本机模式预检/恢复；邀请模式返回 `403 FEATURE_DISABLED`        |
 
 ```sh
+# 本机模式（默认 local-user）
 node --env-file-if-exists=.env server/personal-cli.mjs export
 node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实际文件.json --dry-run
 node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实际文件.json
+
+# 邀请模式或维护者指定目标账号：必须显式 --user
+node --env-file-if-exists=.env server/personal-cli.mjs export --user <username|userId> data/backups/实际文件.json
+node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实际文件.json --dry-run --user <username|userId>
+node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实际文件.json --user <username|userId>
 ```
 
-备份包括收藏、进度、观看事件、笔记草稿、发布历史、软删除记录、评分历史，以及恢复引用所需的作品/章节最小元数据。不会备份整套Bangumi资料或账号令牌，也不是旧前端 localStorage 导出格式。
+备份包括收藏、进度、观看事件、笔记草稿、发布历史、软删除记录、评分历史，以及恢复引用所需的作品/章节最小元数据。不会备份整套Bangumi资料、账号凭据、Cookie 或邀请码，也不是旧前端 localStorage 导出格式。
 
 恢复规则：
 
@@ -96,7 +106,8 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 - 同内容已存在则跳过；不同内容返回409，整个事务回滚，不覆盖本地编辑。即使是同一份备份，如果本地笔记仍公开，也可能因“恢复默认私密”产生冲突，不会自动撤回本地记录。
 - 支持 dryRun，在事务中校验后回滚，确认引用、格式和冲突都可恢复。
 - HTTP恢复最大16MiB，最多100000条记录；更大文件使用CLI（记录上限仍适用）。备份是明文JSON，包含私密笔记。
-- CLI 导出默认创建新文件并拒绝覆盖已有文件。自动备份通过 `PERSONAL_BACKUP_DIR` 启用，使用同一种 JSON 格式。服务启动时检查，运行期间每 15 分钟检查一次。上次成功距今满 24 小时才更新单份备份，通过恢复预检并完成写入后才替换上一份。
+- 邀请模式的网页恢复和自动备份状态已关闭；维护者先导入资料库，再用 CLI 的显式 `--user` 将旧备份导入指定账号。验收路径见 [后端说明](README.md#旧记录迁移)。
+- CLI 导出默认创建新文件并拒绝覆盖已有文件。自动备份仅在本机模式通过 `PERSONAL_BACKUP_DIR` 启用，使用同一种 JSON 格式。服务启动时检查，运行期间每 15 分钟检查一次。上次成功距今满 24 小时才更新单份备份，通过恢复预检并完成写入后才替换上一份。
 
 ## 验证
 

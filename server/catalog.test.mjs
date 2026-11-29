@@ -67,7 +67,7 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
     db.close();
     db = openDatabase(join(dir, 'test.sqlite'));
     assert.equal(getSubject(db, id).name_cn, '葬送的芙莉莲');
-    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 12);
+    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 13);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

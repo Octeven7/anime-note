@@ -3,6 +3,7 @@ import { searchCatalog, getSubject, storeBundle, InputError } from './catalog.mj
 import { UpstreamError } from './bangumi.mjs';
 import {
   ServiceError,
+  LOCAL_USER_ID,
   object,
   createNote,
   getNote,
@@ -26,8 +27,27 @@ import { autoBackup } from './auto-backup.mjs';
 import { calendarService } from './calendar.mjs';
 import { posterService, posterTiming } from './posters.mjs';
 import { refreshDetail, refreshSections } from './detail-refresh.mjs';
+import { completeRuntimeConfig, hostIsAllowed, originIsAllowed } from './config.mjs';
+import { createAuthService, requestSessionToken } from './auth.mjs';
 
 const MAX_BODY = 4096;
+const AUTH_BODY = 16 * 1024;
+const AUTH_ERROR_CODES = new Set([
+  'VALIDATION_ERROR',
+  'INVALID_INVITE',
+  'INVALID_CREDENTIALS',
+  'AUTH_REQUIRED',
+  'EXPECTED_USER_REQUIRED',
+  'ACCOUNT_CHANGED',
+  'ORIGIN_FORBIDDEN',
+  'FORBIDDEN',
+  'FEATURE_DISABLED',
+  'NOT_FOUND',
+  'USERNAME_TAKEN',
+  'RATE_LIMITED',
+  'HOST_FORBIDDEN',
+]);
+
 async function readJson(req, limit = 512 * 1024) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json')
     throw new InputError('需要 application/json');
@@ -37,7 +57,7 @@ async function readJson(req, limit = 512 * 1024) {
     bytes += chunk.length;
     if (bytes > limit) {
       req.resume();
-      throw new ServiceError(413, '请求体过大');
+      throw new ServiceError(413, '请求体过大', 'PAYLOAD_TOO_LARGE');
     }
     chunks.push(chunk);
   }
@@ -49,12 +69,32 @@ async function readJson(req, limit = 512 * 1024) {
     throw new InputError('无效 JSON 或 UTF-8');
   }
 }
-export function createApp({ db, client, port = 3001, posterOptions, backupDirectory }) {
-  const backups = autoBackup(db, { directory: backupDirectory });
+
+function errorCode(error) {
+  if (error?.code && AUTH_ERROR_CODES.has(error.code)) return error.code;
+  if (error instanceof InputError) return 'VALIDATION_ERROR';
+  if (error instanceof ServiceError && error.status === 404) return 'NOT_FOUND';
+  return null;
+}
+
+export function createApp({
+  db,
+  client,
+  port = 3001,
+  posterOptions,
+  backupDirectory,
+  config,
+  authOptions,
+}) {
+  const runtime = completeRuntimeConfig(config);
+  const auth = createAuthService(db, { ...authOptions, config: runtime });
+  const backups = runtime.mode === 'local' ? autoBackup(db, { directory: backupDirectory }) : null;
   const inFlight = new Map();
   const calendar = calendarService(db, client);
   const poster = posterService(db, posterOptions);
-  const send = (res, status, data) => {
+  let cleanupTimer;
+  const send = (res, status, data, headers = {}) => {
+    for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -62,18 +102,127 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
     });
     res.end(JSON.stringify(data));
   };
+  const authError = (res, code) => {
+    const errors = {
+      AUTH_REQUIRED: '需要先登录',
+      EXPECTED_USER_REQUIRED: '缺少当前用户标识',
+      ACCOUNT_CHANGED: '账号已切换，请重新检查会话',
+      ORIGIN_FORBIDDEN: '不允许的请求来源',
+      FORBIDDEN: '需要管理员权限',
+      FEATURE_DISABLED: '该功能在内测期间暂不可用',
+    };
+    if (code === 'AUTH_REQUIRED' && runtime.mode === 'invite')
+      res.setHeader('Set-Cookie', auth.clearCookie());
+    send(
+      res,
+      code === 'FORBIDDEN' || code === 'ORIGIN_FORBIDDEN' || code === 'FEATURE_DISABLED'
+        ? 403
+        : code === 'ACCOUNT_CHANGED'
+          ? 409
+          : code === 'EXPECTED_USER_REQUIRED'
+            ? 400
+            : 401,
+      {
+        error: errors[code],
+        code,
+      },
+    );
+  };
+  function personalContext(req, res) {
+    if (runtime.mode === 'local') return { userId: LOCAL_USER_ID, mode: 'local', token: null };
+    const session = auth.sessionFromRequest(req);
+    if (!session) {
+      authError(res, 'AUTH_REQUIRED');
+      return null;
+    }
+    const expected = req.headers['x-expected-user-id'];
+    if (typeof expected !== 'string' || !expected)
+      throw new ServiceError(400, '缺少当前用户标识', 'EXPECTED_USER_REQUIRED');
+    if (expected !== session.user.id)
+      throw new ServiceError(409, '账号已切换，请重新检查会话', 'ACCOUNT_CHANGED');
+    return { userId: session.user.id, mode: 'invite', token: requestSessionToken(req, runtime) };
+  }
+  function revalidatePersonal(req, context) {
+    if (context.mode === 'local') return;
+    const session = auth.sessionFromRequest(req);
+    if (!session) throw new ServiceError(401, '需要先登录', 'AUTH_REQUIRED');
+    if (session.user.id !== context.userId)
+      throw new ServiceError(409, '账号已切换，请重新检查会话', 'ACCOUNT_CHANGED');
+  }
+  async function readPersonalJson(req, context, limit = 512 * 1024) {
+    const body = await readJson(req, limit);
+    revalidatePersonal(req, context);
+    return body;
+  }
+  function requireAdmin(req, res) {
+    if (runtime.mode === 'local') return { user: null };
+    try {
+      return auth.requireAdmin(req);
+    } catch (error) {
+      if (error.code === 'AUTH_REQUIRED') {
+        authError(res, 'AUTH_REQUIRED');
+        return null;
+      }
+      if (error.code === 'FORBIDDEN') {
+        authError(res, 'FORBIDDEN');
+        return null;
+      }
+      throw error;
+    }
+  }
+  function revalidateAdmin(req) {
+    if (runtime.mode === 'local') return;
+    auth.requireAdmin(req);
+  }
+  async function readAdminJson(req, res, limit = MAX_BODY) {
+    const admin = requireAdmin(req, res);
+    if (!admin) return null;
+    const body = await readJson(req, limit);
+    revalidateAdmin(req);
+    return body;
+  }
+  function calendarContext(req, url, res) {
+    if (runtime.mode === 'local') return { userId: LOCAL_USER_ID, mode: 'local' };
+    const following = url.searchParams.get('following') === 'true';
+    const refresh = url.searchParams.get('refresh') === 'true';
+    const expected = req.headers['x-expected-user-id'];
+    let session = null;
+    if (typeof expected === 'string' && expected) {
+      session = auth.sessionFromRequest(req);
+      if (!session) {
+        authError(res, 'AUTH_REQUIRED');
+        return null;
+      }
+      if (expected !== session.user.id)
+        throw new ServiceError(409, '账号已切换，请重新检查会话', 'ACCOUNT_CHANGED');
+    } else if (following) {
+      session = auth.sessionFromRequest(req);
+      if (!session) {
+        authError(res, 'AUTH_REQUIRED');
+        return null;
+      }
+      throw new ServiceError(400, '缺少当前用户标识', 'EXPECTED_USER_REQUIRED');
+    }
+    if (refresh) {
+      const admin = requireAdmin(req, res);
+      if (!admin) return null;
+    }
+    return { userId: session?.user.id ?? null, mode: 'invite' };
+  }
+
   const server = createServer(
     { requestTimeout: 15000, headersTimeout: 10000 },
     async (req, res) => {
       try {
         const host = req.headers.host;
         const localPort = req.socket.localPort;
-        if (![`127.0.0.1:${localPort}`, `localhost:${localPort}`].includes(host)) {
-          send(res, 403, { error: '仅允许本机访问' });
+        if (!hostIsAllowed(runtime, host, localPort)) {
+          send(res, 403, { error: '不允许的主机', code: 'HOST_FORBIDDEN' });
           return;
         }
         const webPort = Number(process.env.WEB_PORT || 5173);
         if (
+          runtime.mode === 'local' &&
           req.headers.origin &&
           ![
             `http://127.0.0.1:${webPort}`,
@@ -81,16 +230,79 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
             `http://127.0.0.1:${localPort}`,
           ].includes(req.headers.origin)
         ) {
-          send(res, 403, { error: '不允许的请求来源' });
+          send(res, 403, { error: '不允许的请求来源', code: 'ORIGIN_FORBIDDEN' });
+          return;
+        }
+        if (
+          runtime.mode === 'invite' &&
+          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+          !originIsAllowed(runtime, req.headers.origin)
+        ) {
+          send(res, 403, { error: '不允许的请求来源', code: 'ORIGIN_FORBIDDEN' });
           return;
         }
         const url = new URL(req.url, `http://${host}`);
+        if (url.pathname === '/api/auth/session') {
+          if (req.method !== 'GET') {
+            send(res, 405, { error: '请求方法不允许', code: 'METHOD_NOT_ALLOWED' });
+            return;
+          }
+          const existing = requestSessionToken(req, runtime);
+          const payload = auth.sessionResponse(req);
+          if (runtime.mode === 'invite' && existing && !payload.user)
+            res.setHeader('Set-Cookie', auth.clearCookie());
+          send(res, 200, payload);
+          return;
+        }
+        if (url.pathname === '/api/auth/redeem' || url.pathname === '/api/auth/login') {
+          if (req.method !== 'POST') {
+            send(res, 405, { error: '请求方法不允许', code: 'METHOD_NOT_ALLOWED' });
+            return;
+          }
+          if (runtime.mode !== 'invite') {
+            send(res, 403, { error: '本机模式不需要登录', code: 'FEATURE_DISABLED' });
+            return;
+          }
+          const body = await readJson(req, AUTH_BODY);
+          const oldToken = requestSessionToken(req, runtime);
+          const result =
+            url.pathname === '/api/auth/redeem'
+              ? await auth.redeem(body, oldToken)
+              : await auth.login(body, oldToken);
+          res.setHeader('Set-Cookie', auth.cookieFor(result.token));
+          send(res, url.pathname === '/api/auth/redeem' ? 201 : 200, {
+            mode: 'invite',
+            user: result.user,
+          });
+          return;
+        }
+        if (url.pathname === '/api/auth/logout') {
+          if (req.method !== 'POST') {
+            send(res, 405, { error: '请求方法不允许', code: 'METHOD_NOT_ALLOWED' });
+            return;
+          }
+          const body = await readJson(req, AUTH_BODY);
+          object(body, []);
+          if (runtime.mode === 'local') {
+            const payload = auth.sessionResponse(req);
+            send(res, 200, payload);
+            return;
+          }
+          const expected = req.headers['x-expected-user-id'];
+          const token = requestSessionToken(req, runtime);
+          auth.logout(typeof expected === 'string' && expected ? expected : null, token);
+          res.setHeader('Set-Cookie', auth.clearCookie());
+          send(res, 200, { mode: 'invite', user: null });
+          return;
+        }
         if (req.method === 'GET' && url.pathname === '/api/posters/diagnostics') {
+          if (!requireAdmin(req, res)) return;
           send(res, 200, poster.diagnostics());
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/posters/prefetch') {
-          const body = await readJson(req, MAX_BODY);
+          const body = await readAdminJson(req, res);
+          if (!body) return;
           object(body, ['ids']);
           if (
             !Array.isArray(body.ids) ||
@@ -113,7 +325,7 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
             });
             const image = await poster(Number(posterMatch[1]), { signal: controller.signal });
             if (!image) {
-              send(res, 404, { error: '海报不存在' });
+              send(res, 404, { error: '海报不存在', code: 'NOT_FOUND' });
               return;
             }
             res.writeHead(req.headers['if-none-match'] === image.etag ? 304 : 200, {
@@ -142,24 +354,33 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/calendar') {
-          send(res, 200, await calendar(url.searchParams));
+          const context = calendarContext(req, url, res);
+          if (!context) return;
+          send(res, 200, await calendar(url.searchParams, { userId: context.userId }));
           return;
         }
+        const meRoute = url.pathname === '/api/me' || url.pathname.startsWith('/api/me/');
+        let me = null;
+        if (meRoute) {
+          me = personalContext(req, res);
+          if (!me) return;
+        }
         if (req.method === 'GET' && url.pathname === '/api/me/collections') {
-          send(res, 200, listCollections(db, url.searchParams));
+          send(res, 200, listCollections(db, me.userId, url.searchParams));
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/me/trash') {
-          send(res, 200, listTrash(db, url.searchParams));
+          send(res, 200, listTrash(db, me.userId, url.searchParams));
           return;
         }
         if (url.pathname === '/api/me/notes') {
           if (req.method === 'GET') {
-            send(res, 200, listNotes(db, url.searchParams));
+            send(res, 200, listNotes(db, me.userId, url.searchParams));
             return;
           }
           if (req.method === 'POST') {
-            send(res, 201, createNote(db, await readJson(req)));
+            const body = await readPersonalJson(req, me);
+            send(res, 201, createNote(db, me.userId, body));
             return;
           }
         }
@@ -169,27 +390,37 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
         if (note) {
           const [, id, action] = note;
           if (req.method === 'GET' && !action) {
-            send(res, 200, getNote(db, id));
+            send(res, 200, getNote(db, me.userId, id));
             return;
           }
           if (req.method === 'GET' && action === 'history') {
-            send(res, 200, { items: noteHistory(db, id) });
+            send(res, 200, { items: noteHistory(db, me.userId, id) });
             return;
           }
           if (req.method === 'PUT' && action === 'draft') {
-            send(res, 200, saveDraft(db, id, await readJson(req)));
+            const body = await readPersonalJson(req, me);
+            send(res, 200, saveDraft(db, me.userId, id, body));
             return;
           }
           if (req.method === 'POST' && action === 'publish') {
-            send(res, 200, publishNote(db, id, await readJson(req)));
+            const body = await readPersonalJson(req, me);
+            send(
+              res,
+              200,
+              publishNote(db, me.userId, id, body, {
+                allowPublic: runtime.mode === 'local',
+              }),
+            );
             return;
           }
           if (req.method === 'POST' && ['unpublish', 'restore'].includes(action)) {
-            send(res, 200, mutateNote(db, id, action, await readJson(req)));
+            const body = await readPersonalJson(req, me);
+            send(res, 200, mutateNote(db, me.userId, id, action, body));
             return;
           }
           if (req.method === 'DELETE' && !action) {
-            send(res, 200, mutateNote(db, id, 'delete', await readJson(req)));
+            const body = await readPersonalJson(req, me);
+            send(res, 200, mutateNote(db, me.userId, id, 'delete', body));
             return;
           }
         }
@@ -199,23 +430,25 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
         if (personalSubject && !personalSubject[3]) {
           const [, id, action] = personalSubject;
           if (req.method === 'GET' && action === 'notebook') {
-            send(res, 200, notebookSummary(db, id));
+            send(res, 200, notebookSummary(db, me.userId, id));
             return;
           }
           if (req.method === 'GET' && action === 'progress') {
-            send(res, 200, progress(db, id));
+            send(res, 200, progress(db, me.userId, id));
             return;
           }
           if (req.method === 'PUT' && action === 'collection') {
-            send(res, 200, setCollection(db, id, await readJson(req)));
+            const body = await readPersonalJson(req, me);
+            send(res, 200, setCollection(db, me.userId, id, body));
             return;
           }
           if (req.method === 'GET' && action === 'ratings') {
-            send(res, 200, ratingHistory(db, id));
+            send(res, 200, ratingHistory(db, me.userId, id));
             return;
           }
           if (req.method === 'POST' && action === 'ratings') {
-            send(res, 201, addRating(db, id, await readJson(req)));
+            const body = await readPersonalJson(req, me);
+            send(res, 201, addRating(db, me.userId, id, body));
             return;
           }
         }
@@ -223,29 +456,43 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
           /^\/api\/me\/subjects\/([A-Za-z0-9_-]+)\/episodes\/([A-Za-z0-9_-]+)$/,
         );
         if (req.method === 'PUT' && watched) {
-          send(res, 200, setEpisode(db, watched[1], watched[2], await readJson(req)));
+          const body = await readPersonalJson(req, me);
+          send(res, 200, setEpisode(db, me.userId, watched[1], watched[2], body));
           return;
         }
         const impressions = url.pathname.match(/^\/api\/catalog\/([A-Za-z0-9_-]+)\/impressions$/);
         if (req.method === 'GET' && impressions) {
+          if (runtime.mode === 'invite')
+            throw new ServiceError(403, '邀请制内测暂不开放公开感想', 'FEATURE_DISABLED');
           send(res, 200, publicImpressions(db, impressions[1], url.searchParams));
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/me/backup/status') {
+          if (runtime.mode === 'invite')
+            throw new ServiceError(403, '邀请制内测暂不开放自动备份状态', 'FEATURE_DISABLED');
           send(res, 200, backups.status());
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/me/backup') {
           res.setHeader('Content-Disposition', 'attachment; filename="paper-screen-personal.json"');
-          send(res, 200, exportPersonal(db));
+          send(res, 200, exportPersonal(db, me.userId));
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/me/backup/restore') {
-          const payload = await readJson(req, 16 * 1024 * 1024);
+          if (runtime.mode === 'invite')
+            throw new ServiceError(403, '邀请制内测请由维护者导入旧记录', 'FEATURE_DISABLED');
+          const payload = await readPersonalJson(req, me, 16 * 1024 * 1024);
           object(payload, ['backup', 'dryRun']);
           if (payload.dryRun !== undefined && typeof payload.dryRun !== 'boolean')
             throw new InputError('dryRun 必须为布尔值');
-          send(res, 200, restorePersonal(db, payload.backup, { dryRun: payload.dryRun ?? false }));
+          send(
+            res,
+            200,
+            restorePersonal(db, payload.backup, {
+              dryRun: payload.dryRun ?? false,
+              userId: me.userId,
+            }),
+          );
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -275,7 +522,11 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
         const detail = url.pathname.match(/^\/api\/catalog\/(subject_[a-f0-9-]+)$/);
         if (req.method === 'GET' && detail) {
           const item = getSubject(db, detail[1]);
-          send(res, item ? 200 : 404, item || { error: '本地资料库中没有该作品' });
+          send(
+            res,
+            item ? 200 : 404,
+            item || { error: '本地资料库中没有该作品', code: 'NOT_FOUND' },
+          );
           return;
         }
         const importing = url.pathname.match(/^\/api\/integrations\/bangumi\/subjects\/(\d+)$/);
@@ -283,7 +534,8 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
           /^\/api\/integrations\/bangumi\/subjects\/(\d+)\/refresh$/,
         );
         if (req.method === 'POST' && refreshing) {
-          const payload = await readJson(req, MAX_BODY);
+          const payload = await readAdminJson(req, res);
+          if (!payload) return;
           if (
             !payload ||
             Array.isArray(payload) ||
@@ -306,7 +558,8 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
           return;
         }
         if (req.method === 'POST' && importing) {
-          const payload = await readJson(req, MAX_BODY);
+          const payload = await readAdminJson(req, res);
+          if (!payload) return;
           if (
             !payload ||
             typeof payload !== 'object' ||
@@ -354,7 +607,7 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
           }
           return;
         }
-        send(res, 404, { error: '接口不存在' });
+        send(res, 404, { error: '接口不存在', code: 'NOT_FOUND' });
       } catch (error) {
         const status =
           error instanceof ServiceError
@@ -364,17 +617,41 @@ export function createApp({ db, client, port = 3001, posterOptions, backupDirect
               : error instanceof UpstreamError
                 ? 502
                 : 500;
+        const code = errorCode(error);
         if (status === 500) console.error('API error:', error.message);
+        if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
+        if (code === 'AUTH_REQUIRED' && runtime.mode === 'invite')
+          res.setHeader('Set-Cookie', auth.clearCookie());
         send(res, status, {
           error: status === 500 ? '服务器内部错误' : error.message,
+          ...(code ? { code } : {}),
           ...(error instanceof UpstreamError ? { upstreamStatus: error.upstreamStatus } : {}),
         });
       }
     },
   );
-  server.on('listening', backups.start);
+  server.on('listening', () => {
+    try {
+      auth.cleanup();
+    } catch (error) {
+      console.error('Auth cleanup failed:', error.message);
+    }
+    cleanupTimer = setInterval(
+      () => {
+        try {
+          auth.cleanup();
+        } catch (error) {
+          console.error('Auth cleanup failed:', error.message);
+        }
+      },
+      60 * 60 * 1000,
+    );
+    cleanupTimer.unref?.();
+    backups?.start();
+  });
   server.on('close', () => {
-    backups.close();
+    clearInterval(cleanupTimer);
+    backups?.close();
     poster.close();
   });
   return server;

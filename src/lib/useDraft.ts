@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import type { Content, Note } from '../types';
+
 export const emptyContent = (): Content => ({
   title: '',
   body: '',
@@ -19,20 +20,64 @@ export const contentHash = (c: Content) =>
   JSON.stringify([c.title || '', c.body, c.feeling, c.scenes, c.isPublic]);
 export const hasNoteContent = (c: Content) =>
   !!(c.title?.trim() || c.body.trim() || c.feeling || c.scenes.some((scene) => scene.text.trim()));
-interface Recovery {
+export interface DraftRecovery {
   noteId?: string;
   key: string;
   content: Content;
   baseVersion?: number;
 }
-export function useDraft(
-  target: { subjectId: string; episodeId?: string; scope: 'episode' | 'overall'; note?: Note },
-  onSaved: () => void,
-) {
-  const recoveryKey = `paper-screen:recovery:v2:${target.note?.id || `${target.subjectId}:${target.episodeId || 'overall'}`}`;
-  const [initial] = useState<Recovery>(() => {
+export interface DraftTarget {
+  subjectId: string;
+  episodeId?: string;
+  scope: 'episode' | 'overall';
+  note?: Note;
+}
+export interface DraftAccount {
+  mode: 'local' | 'invite';
+  /** Invite accounts need a stable user id. `null` means the session is not initialized yet. */
+  userId?: string | null;
+  /** Increment this when the editor must be reset even if the same user signs back in. */
+  generation?: number;
+}
+interface NormalizedAccount {
+  mode: 'local' | 'invite';
+  userId: string | null;
+  headerId: string | null;
+  generation: number;
+}
+function normalizeAccount(account?: DraftAccount): NormalizedAccount {
+  const mode = account?.mode ?? 'local';
+  if (mode === 'local')
+    return { mode, userId: 'local-user', headerId: null, generation: account?.generation ?? 0 };
+  const userId = account?.userId ?? null;
+  return {
+    mode,
+    userId,
+    headerId: userId,
+    generation: account?.generation ?? 0,
+  };
+}
+export function draftTargetKey(target: DraftTarget) {
+  return target.note?.id || `${target.subjectId}:${target.episodeId || 'overall'}`;
+}
+export function draftRecoveryKey(userId: string, target: DraftTarget) {
+  return `paper-screen:recovery:v3:${userId}:${draftTargetKey(target)}`;
+}
+export function legacyDraftRecoveryKey(target: DraftTarget) {
+  return `paper-screen:recovery:v2:${draftTargetKey(target)}`;
+}
+type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export function loadDraftRecovery(
+  accountInput: DraftAccount | undefined,
+  target: DraftTarget,
+  storage: DraftStorage = localStorage,
+): DraftRecovery {
+  const account = normalizeAccount(accountInput);
+  if (!account.userId) return newRecovery(target);
+  const key = draftRecoveryKey(account.userId, target);
+  const read = (storageKey: string): DraftRecovery | null => {
     try {
-      const saved = JSON.parse(localStorage.getItem(recoveryKey) || 'null');
+      const saved = JSON.parse(storage.getItem(storageKey) || 'null');
       if (
         saved &&
         saved.content &&
@@ -40,182 +85,339 @@ export function useDraft(
         Array.isArray(saved.content.scenes) &&
         typeof saved.key === 'string'
       )
-        return saved;
+        return saved as DraftRecovery;
     } catch {}
+    return null;
+  };
+  const saved = read(key);
+  if (saved) return saved;
+  if (account.mode === 'local') {
+    const legacy = read(legacyDraftRecoveryKey(target));
+    if (legacy) {
+      try {
+        storage.setItem(key, JSON.stringify(legacy));
+        storage.removeItem(legacyDraftRecoveryKey(target));
+      } catch {}
+      return legacy;
+    }
+  }
+  return newRecovery(target);
+}
+function newRecovery(target: DraftTarget): DraftRecovery {
+  return {
+    key: crypto.randomUUID(),
+    noteId: target.note?.id,
+    content: target.note ? contentOf(target.note) : emptyContent(),
+    baseVersion: target.note?.version,
+  };
+}
+interface Runtime {
+  account: NormalizedAccount;
+  bindingId: string;
+  target: DraftTarget;
+  controller: AbortController;
+  recovery: DraftRecovery;
+  recoveryKey: string;
+  content: Content;
+  note: Note | null;
+  savedHash: string;
+  queue: Promise<unknown>;
+  blocked: boolean;
+  finished: boolean;
+  paused: boolean;
+  ready: boolean;
+  mounted: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  publishSignature: string;
+}
+interface Snapshot {
+  bindingId: string;
+  content: Content;
+  ready: boolean;
+  status: string;
+  error: string;
+  conflict: boolean;
+}
+function initialSnapshot(
+  bindingId: string,
+  account: NormalizedAccount,
+  target: DraftTarget,
+): Snapshot {
+  if (account.mode === 'invite' && !account.userId)
     return {
-      key: crypto.randomUUID(),
-      noteId: target.note?.id,
-      content: target.note ? contentOf(target.note) : emptyContent(),
-      baseVersion: target.note?.version,
+      bindingId,
+      content: emptyContent(),
+      ready: false,
+      status: '正在等待账号',
+      error: '',
+      conflict: false,
     };
+  const recovery = loadDraftRecovery(account, target);
+  return {
+    bindingId,
+    content: recovery.content,
+    ready: false,
+    status: '正在读取草稿',
+    error: '',
+    conflict: false,
+  };
+}
+export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?: DraftAccount) {
+  const account = normalizeAccount(accountInput);
+  const targetKey = draftTargetKey(target);
+  const bindingId = `${account.mode}:${account.userId ?? ''}:${account.generation}:${targetKey}`;
+  const [snapshot, setSnapshot] = useState<Snapshot>(() =>
+    initialSnapshot(bindingId, account, target),
+  );
+  const runtime = useRef<Runtime | null>(null);
+  const currentBinding = useRef(bindingId);
+  currentBinding.current = bindingId;
+  const noteRef = useRef<Note | null>(target.note || null);
+  const noteView = useRef({
+    get current() {
+      return runtime.current?.bindingId === currentBinding.current ? noteRef.current : null;
+    },
+    set current(value: Note | null) {
+      noteRef.current = value;
+    },
   });
-  const [content, setContent] = useState<Content>(initial.content);
-  const [ready, setReady] = useState(false);
-  const [status, setStatus] = useState('正在读取草稿');
-  const [error, setError] = useState('');
-  const [conflict, setConflict] = useState(false);
-  const note = useRef<Note | null>(target.note || null),
-    latest = useRef(content),
-    savedHash = useRef(
-      target.note ? contentHash(contentOf(target.note)) : contentHash(emptyContent()),
-    ),
-    queue = useRef<Promise<unknown>>(Promise.resolve()),
-    mounted = useRef(true),
-    blocked = useRef(false),
-    onSavedRef = useRef(onSaved),
-    publishSignature = useRef(''),
-    initialization = useRef(0),
-    finished = useRef(false);
+  const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
-  latest.current = content;
-  const keepRecovery = () => {
-    if (finished.current) return;
+  const visible =
+    snapshot.bindingId === bindingId ? snapshot : initialSnapshot(bindingId, account, target);
+
+  const isCurrent = (rt: Runtime) =>
+    runtime.current === rt &&
+    rt.mounted &&
+    !rt.controller.signal.aborted &&
+    rt.bindingId === currentBinding.current;
+  const update = (rt: Runtime, patch: Partial<Snapshot>) => {
+    if (!isCurrent(rt)) return;
+    setSnapshot((previous) =>
+      previous.bindingId === rt.bindingId ? { ...previous, ...patch } : previous,
+    );
+  };
+  const keepRecovery = (rt: Runtime) => {
+    if (rt.finished || rt.paused || !rt.account.userId) return;
     try {
-      if (!note.current && !initial.noteId && !hasNoteContent(latest.current)) {
-        localStorage.removeItem(recoveryKey);
+      if (!rt.note && !rt.recovery.noteId && !hasNoteContent(rt.content)) {
+        localStorage.removeItem(rt.recoveryKey);
         return;
       }
       localStorage.setItem(
-        recoveryKey,
+        rt.recoveryKey,
         JSON.stringify({
-          noteId: note.current?.id || initial.noteId,
-          key: initial.key,
-          content: latest.current,
-          baseVersion: note.current?.version ?? initial.baseVersion,
+          noteId: rt.note?.id || rt.recovery.noteId,
+          key: rt.recovery.key,
+          content: rt.content,
+          baseVersion: rt.note?.version ?? rt.recovery.baseVersion,
         }),
       );
     } catch {
       /* A server save can still succeed without browser storage. */
     }
   };
-  const report = (e: Error) => {
-    if (e instanceof ApiError && e.status === 409) {
-      blocked.current = true;
-      setConflict(true);
+  const report = (rt: Runtime, error: Error) => {
+    if (!isCurrent(rt)) return;
+    if (error instanceof ApiError && error.code === 'STALE_REQUEST') return;
+    if (error instanceof ApiError && (error.status === 401 || error.code === 'ACCOUNT_CHANGED')) {
+      rt.blocked = true;
+      update(rt, {
+        ready: true,
+        status: '登录已失效',
+        error: error.message,
+      });
+      keepRecovery(rt);
+      return;
     }
-    if (mounted.current) {
-      setStatus('保存失败');
-      setError(e.message);
+    if (error instanceof ApiError && error.status === 409) {
+      rt.blocked = true;
+      update(rt, { conflict: true });
     }
-    keepRecovery();
+    update(rt, { status: '保存失败', error: error.message });
+    keepRecovery(rt);
   };
-  const init = async () => {
-    const ticket = ++initialization.current;
-    setError('');
+  const ensureCurrent = (rt: Runtime) => {
+    if (!isCurrent(rt)) throw new ApiError(0, '请求已取消', 'STALE_REQUEST');
+  };
+  const accountOptions = (rt: Runtime) =>
+    rt.account.headerId ? { accountId: rt.account.headerId } : {};
+  const init = async (rt: Runtime) => {
+    if (rt.paused) return;
+    if (!rt.recovery.noteId) {
+      rt.ready = true;
+      update(rt, {
+        ready: true,
+        status: hasNoteContent(rt.content) ? '等待保存' : '尚未记录 · 输入后自动保存',
+      });
+      return;
+    }
     try {
-      if (!initial.noteId) {
-        setReady(true);
-        setStatus(hasNoteContent(latest.current) ? '等待保存' : '尚未记录 · 输入后自动保存');
-        return;
-      }
-      const n = await api<Note>(`/api/me/notes/${initial.noteId}`);
-      if (!mounted.current || ticket !== initialization.current) return;
-      note.current = n;
-      savedHash.current = contentHash(contentOf(n));
+      const n = await api<Note>(`/api/me/notes/${rt.recovery.noteId}`, {
+        signal: rt.controller.signal,
+        ...accountOptions(rt),
+      });
+      ensureCurrent(rt);
+      rt.note = n;
+      noteRef.current = n;
+      rt.savedHash = contentHash(contentOf(n));
       if (
-        initial.baseVersion !== undefined &&
-        initial.baseVersion !== n.version &&
-        contentHash(initial.content) !== savedHash.current
+        rt.recovery.baseVersion !== undefined &&
+        rt.recovery.baseVersion !== n.version &&
+        contentHash(rt.recovery.content) !== rt.savedHash
       ) {
-        blocked.current = true;
-        setConflict(true);
-        setError('服务器版本已经变化。本地恢复内容已保留，请导出后再读取服务器版本。');
-        setStatus('版本冲突');
+        rt.blocked = true;
+        update(rt, {
+          conflict: true,
+          error: '服务器版本已经变化。本地恢复内容已保留，请导出后再读取服务器版本。',
+          status: '版本冲突',
+        });
       } else {
-        if (
-          (!initial.noteId && contentHash(initial.content) === contentHash(emptyContent())) ||
-          contentHash(initial.content) === savedHash.current
-        ) {
-          latest.current = contentOf(n);
-          setContent(contentOf(n));
+        if (contentHash(rt.recovery.content) === rt.savedHash) {
+          rt.content = contentOf(n);
+          update(rt, { content: rt.content });
         }
-        setStatus('草稿已就绪');
+        update(rt, { status: '草稿已就绪' });
       }
-      setReady(true);
-      keepRecovery();
-    } catch (e) {
-      report(e as Error);
+      rt.ready = true;
+      update(rt, { ready: true });
+      keepRecovery(rt);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      report(rt, error as Error);
     }
   };
   useEffect(() => {
-    mounted.current = true;
-    void init();
-    return () => {
-      mounted.current = false;
-      initialization.current++;
-      if (!finished.current) keepRecovery();
+    const controller = new AbortController();
+    const paused = account.mode === 'invite' && !account.userId;
+    const recovery = paused ? newRecovery(target) : loadDraftRecovery(account, target);
+    const rt: Runtime = {
+      account,
+      bindingId,
+      target,
+      controller,
+      recovery,
+      recoveryKey: account.userId ? draftRecoveryKey(account.userId, target) : '',
+      content: recovery.content,
+      note: target.note || null,
+      savedHash: target.note ? contentHash(contentOf(target.note)) : contentHash(emptyContent()),
+      queue: Promise.resolve(),
+      blocked: false,
+      finished: false,
+      paused,
+      ready: false,
+      mounted: true,
+      publishSignature: '',
     };
-  }, []);
-  const flush = (allowEmpty = false) => {
-    const run = queue.current.then(async () => {
-      if (blocked.current)
-        throw new ApiError(409, '存在版本冲突，请先保留本地内容并读取服务器版本。');
-      if (!note.current) {
-        if (!hasNoteContent(latest.current) && !allowEmpty) return null;
-        // The fixed creation payload makes retries safe even if typing continues.
-        note.current = await api<Note>('/api/me/notes', {
+    runtime.current = rt;
+    noteRef.current = target.note || null;
+    setSnapshot(initialSnapshot(bindingId, account, target));
+    if (!paused) void init(rt);
+    return () => {
+      rt.mounted = false;
+      controller.abort();
+      if (rt.timer) clearTimeout(rt.timer);
+      if (runtime.current === rt) {
+        keepRecovery(rt);
+        runtime.current = null;
+      }
+    };
+    // bindingId intentionally defines the editor lifetime: account, generation,
+    // and target changes tear down timers, requests, and queued work.
+  }, [bindingId]);
+  const queueFlush = (rt: Runtime, allowEmpty: boolean) => {
+    if (!isCurrent(rt) || rt.bindingId !== currentBinding.current)
+      return Promise.reject(new ApiError(0, '请求已取消', 'STALE_REQUEST'));
+    const run = rt.queue.then(async () => {
+      if (!isCurrent(rt) || rt.bindingId !== currentBinding.current)
+        throw new ApiError(0, '请求已取消', 'STALE_REQUEST');
+      if (rt.blocked) throw new ApiError(409, '存在版本冲突或登录失效，请先读取服务器版本。');
+      if (!rt.note) {
+        if (!hasNoteContent(rt.content) && !allowEmpty) return null;
+        ensureCurrent(rt);
+        rt.note = await api<Note>('/api/me/notes', {
           method: 'POST',
           body: {
-            subjectId: target.subjectId,
-            episodeId: target.episodeId,
-            scope: target.scope,
-            idempotencyKey: initial.key,
+            subjectId: rt.target.subjectId,
+            episodeId: rt.target.episodeId,
+            scope: rt.target.scope,
+            idempotencyKey: rt.recovery.key,
           },
+          signal: rt.controller.signal,
+          ...accountOptions(rt),
         });
-        savedHash.current = contentHash(contentOf(note.current));
-        keepRecovery();
+        ensureCurrent(rt);
+        if (rt.note) noteRef.current = rt.note;
+        rt.savedHash = contentHash(contentOf(rt.note));
+        keepRecovery(rt);
       }
-      const snapshot = structuredClone(latest.current),
-        hash = contentHash(snapshot);
-      if (hash === savedHash.current) return note.current;
-      if (mounted.current) {
-        setStatus('保存中');
-        setError('');
-      }
-      const updated = await api<Note>(`/api/me/notes/${note.current.id}/draft`, {
+      const snapshotContent = structuredClone(rt.content),
+        hash = contentHash(snapshotContent);
+      if (hash === rt.savedHash) return rt.note;
+      update(rt, { status: '保存中', error: '' });
+      ensureCurrent(rt);
+      const updated = await api<Note>(`/api/me/notes/${rt.note.id}/draft`, {
         method: 'PUT',
-        body: { ...snapshot, expectedVersion: note.current.version },
+        body: { ...snapshotContent, expectedVersion: rt.note.version },
+        signal: rt.controller.signal,
+        ...accountOptions(rt),
       });
-      note.current = updated;
-      savedHash.current = hash;
-      keepRecovery();
-      if (mounted.current) {
-        setStatus(contentHash(latest.current) === hash ? '草稿已保存' : '等待保存');
-        setError('');
-        onSavedRef.current();
-      }
+      ensureCurrent(rt);
+      rt.note = updated;
+      noteRef.current = updated;
+      rt.savedHash = hash;
+      keepRecovery(rt);
+      update(rt, {
+        status: contentHash(rt.content) === hash ? '草稿已保存' : '等待保存',
+        error: '',
+      });
+      onSavedRef.current();
       return updated;
     });
-    queue.current = run.catch(() => {});
-    return run.catch((e) => {
-      report(e);
-      throw e;
+    rt.queue = run.catch(() => {});
+    return run.catch((error) => {
+      report(rt, error);
+      throw error;
     });
   };
-  const flushRef = useRef(flush);
-  flushRef.current = flush;
+  const flush = (allowEmpty = false) => {
+    const rt = runtime.current;
+    if (!rt || rt.paused || rt.bindingId !== bindingId)
+      return Promise.reject(new ApiError(0, '账号尚未初始化，暂不能保存', 'DRAFT_PAUSED'));
+    return queueFlush(rt, allowEmpty);
+  };
+  const flushRuntimeRef = useRef(queueFlush);
+  flushRuntimeRef.current = queueFlush;
   useEffect(() => {
-    keepRecovery();
-    if (!ready || conflict) return;
-    if (!note.current && !hasNoteContent(content)) {
-      setStatus('尚未记录 · 输入后自动保存');
+    const rt = runtime.current;
+    if (!rt || rt.bindingId !== bindingId || rt.paused) return;
+    keepRecovery(rt);
+    if (!visible.ready || visible.conflict || rt.blocked) return;
+    if (!rt.note && !hasNoteContent(visible.content)) {
+      update(rt, { status: '尚未记录 · 输入后自动保存' });
       return;
     }
-    if (contentHash(content) === savedHash.current) {
-      setStatus('草稿已保存');
+    if (contentHash(visible.content) === rt.savedHash) {
+      update(rt, { status: '草稿已保存' });
       return;
     }
-    setStatus('等待保存');
+    update(rt, { status: '等待保存' });
     const timer = setTimeout(() => {
-      void flushRef.current().catch(() => {});
+      void flushRuntimeRef.current(rt, false).catch(() => {});
     }, 700);
-    return () => clearTimeout(timer);
-  }, [content, ready, conflict]);
+    rt.timer = timer;
+    return () => {
+      clearTimeout(timer);
+      if (rt.timer === timer) rt.timer = undefined;
+    };
+  }, [visible.content, visible.ready, visible.conflict, bindingId]);
   useEffect(() => {
     const before = (e: BeforeUnloadEvent) => {
+      const rt = runtime.current;
       if (
-        (note.current || hasNoteContent(latest.current)) &&
-        contentHash(latest.current) !== savedHash.current
+        rt &&
+        ((rt.note && contentHash(rt.content) !== rt.savedHash) ||
+          (!rt.note && hasNoteContent(rt.content)))
       ) {
         e.preventDefault();
         e.returnValue = '';
@@ -224,104 +426,138 @@ export function useDraft(
     window.addEventListener('beforeunload', before);
     return () => window.removeEventListener('beforeunload', before);
   }, []);
+  const setContent = (value: Content | ((previous: Content) => Content)) => {
+    const rt = runtime.current;
+    if (!rt || rt.bindingId !== bindingId || rt.paused) return;
+    const next = typeof value === 'function' ? value(rt.content) : value;
+    rt.content = next;
+    setSnapshot((previous) =>
+      previous.bindingId === rt.bindingId ? { ...previous, content: next } : previous,
+    );
+  };
   const publish = async (spoiler: boolean | null, score?: number, ratingSnapshot?: number) => {
+    const rt = runtime.current;
+    if (!rt || rt.bindingId !== bindingId) throw new Error('编辑器尚未初始化');
     try {
       const n = await flush(score !== undefined);
       if (!n) throw new Error('还没有记录内容，写下感想或选择一个观感后再保存。');
-      if (latest.current.isPublic && spoiler === null)
+      ensureCurrent(rt);
+      if (rt.content.isPublic && spoiler === null)
         throw new Error('公开发布前请选择含剧透或不含剧透。');
-      const signature =
-        contentHash(latest.current) + JSON.stringify([spoiler, score, ratingSnapshot]);
-      if (publishSignature.current === signature) return n;
-      setStatus('发布中');
+      const signature = contentHash(rt.content) + JSON.stringify([spoiler, score, ratingSnapshot]);
+      if (rt.publishSignature === signature) return n;
+      update(rt, { status: '发布中' });
       const result = await api<Note>(`/api/me/notes/${n.id}/publish`, {
         method: 'POST',
         body: {
           expectedVersion: n.version,
-          ...(latest.current.isPublic ? { spoiler } : {}),
+          ...(rt.content.isPublic ? { spoiler } : {}),
           ...(score === undefined ? {} : { score }),
           ...(ratingSnapshot === undefined ? {} : { ratingSnapshot }),
         },
+        signal: rt.controller.signal,
+        ...accountOptions(rt),
       });
-      note.current = result;
-      publishSignature.current = signature;
-      keepRecovery();
-      setStatus('已保存');
-      setError('');
+      ensureCurrent(rt);
+      rt.note = result;
+      noteRef.current = result;
+      rt.publishSignature = signature;
+      keepRecovery(rt);
+      update(rt, { status: '已保存', error: '' });
       onSavedRef.current();
       return result;
-    } catch (e) {
-      report(e as Error);
-      throw e;
+    } catch (error) {
+      report(rt, error as Error);
+      throw error;
     }
   };
   const loadServer = async () => {
-    if (!note.current) {
-      void init();
+    const rt = runtime.current;
+    if (!rt || rt.bindingId !== bindingId) return;
+    if (!rt.note) {
+      void init(rt);
       return;
     }
     try {
-      const n = await api<Note>(`/api/me/notes/${note.current.id}`);
-      note.current = n;
-      latest.current = contentOf(n);
-      setContent(contentOf(n));
-      savedHash.current = contentHash(contentOf(n));
-      publishSignature.current = '';
-      blocked.current = false;
-      setConflict(false);
-      setError('');
-      setStatus('已读取服务器版本');
-      keepRecovery();
-    } catch (e) {
-      report(e as Error);
+      const n = await api<Note>(`/api/me/notes/${rt.note.id}`, {
+        signal: rt.controller.signal,
+        ...accountOptions(rt),
+      });
+      ensureCurrent(rt);
+      rt.note = n;
+      noteRef.current = n;
+      rt.content = contentOf(n);
+      rt.savedHash = contentHash(rt.content);
+      rt.publishSignature = '';
+      rt.blocked = false;
+      update(rt, {
+        content: rt.content,
+        conflict: false,
+        error: '',
+        status: '已读取服务器版本',
+      });
+      keepRecovery(rt);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      report(rt, error as Error);
     }
   };
   return {
-    content,
+    content: visible.content,
     setContent,
-    ready,
-    status,
-    error,
-    conflict,
+    ready: visible.ready,
+    status: visible.status,
+    error: visible.error,
+    conflict: visible.conflict,
     flush,
     publish,
-    retry: () => (ready ? flush() : init()),
+    retry: async () => {
+      const rt = runtime.current;
+      if (!rt || rt.bindingId !== bindingId) return;
+      if (rt.ready && !rt.blocked) return flush();
+      rt.blocked = false;
+      await init(rt);
+    },
     loadServer,
-    note,
+    note: noteView.current,
     close: async () => {
-      keepRecovery();
-      if (!blocked.current) {
+      const rt = runtime.current;
+      if (!rt || rt.bindingId !== bindingId) return;
+      keepRecovery(rt);
+      if (!rt.blocked) {
         await flush();
-        if (!note.current || (!hasNoteContent(latest.current) && !note.current.published)) {
-          if (note.current) {
-            await api(`/api/me/notes/${note.current.id}`, {
+        if (!rt.note || (!hasNoteContent(rt.content) && !rt.note.published)) {
+          if (rt.note) {
+            await api(`/api/me/notes/${rt.note.id}`, {
               method: 'DELETE',
-              body: { expectedVersion: note.current.version },
+              body: { expectedVersion: rt.note.version },
+              signal: rt.controller.signal,
+              ...accountOptions(rt),
             });
+            noteRef.current = null;
           }
-          finished.current = true;
+          rt.finished = true;
           try {
-            localStorage.removeItem(recoveryKey);
+            localStorage.removeItem(rt.recoveryKey);
           } catch {}
           return;
         }
-        if (
-          note.current.published &&
-          contentHash(note.current.published) === contentHash(latest.current)
-        ) {
-          finished.current = true;
+        if (rt.note.published && contentHash(rt.note.published) === contentHash(rt.content)) {
+          rt.finished = true;
           try {
-            localStorage.removeItem(recoveryKey);
+            localStorage.removeItem(rt.recoveryKey);
           } catch {}
         }
       }
     },
-    recoveryKey,
+    recoveryKey: account.userId ? draftRecoveryKey(account.userId, target) : '',
     discardRecovery: () => {
-      finished.current = true;
-      blocked.current = true;
+      const rt = runtime.current;
+      if (!rt || rt.bindingId !== bindingId) return;
+      rt.finished = true;
+      rt.blocked = true;
       try {
-        localStorage.removeItem(recoveryKey);
+        localStorage.removeItem(rt.recoveryKey);
       } catch {}
     },
   };

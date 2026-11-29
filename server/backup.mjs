@@ -1,5 +1,5 @@
 import { upsertSubject, InputError } from './catalog.mjs';
-import { ACTOR, object, string, validateContent, ServiceError } from './personal.mjs';
+import { LOCAL_USER_ID, object, string, validateContent, ServiceError } from './personal.mjs';
 
 const names = [
   'subjects',
@@ -12,26 +12,26 @@ const names = [
   'watches',
   'ratings',
 ];
-export function exportPersonal(db) {
+export function exportPersonal(db, userId) {
   db.exec('BEGIN');
   try {
-    const notes = db.prepare('SELECT * FROM notes WHERE user_id=? ORDER BY id').all(ACTOR);
+    const notes = db.prepare('SELECT * FROM notes WHERE user_id=? ORDER BY id').all(userId);
     const revisions = db
       .prepare(
         'SELECT r.* FROM note_revisions r JOIN notes n ON n.id=r.note_id WHERE n.user_id=? ORDER BY r.note_id,r.version',
       )
-      .all(ACTOR);
+      .all(userId);
     const drafts = db
       .prepare(
         'SELECT d.* FROM note_drafts d JOIN notes n ON n.id=d.note_id WHERE n.user_id=? ORDER BY d.note_id',
       )
-      .all(ACTOR);
-    const collections = db.prepare('SELECT * FROM collections WHERE user_id=?').all(ACTOR),
-      progress = db.prepare('SELECT * FROM episode_progress WHERE user_id=?').all(ACTOR),
-      watches = db.prepare('SELECT * FROM watch_events WHERE user_id=? ORDER BY rowid').all(ACTOR),
+      .all(userId);
+    const collections = db.prepare('SELECT * FROM collections WHERE user_id=?').all(userId),
+      progress = db.prepare('SELECT * FROM episode_progress WHERE user_id=?').all(userId),
+      watches = db.prepare('SELECT * FROM watch_events WHERE user_id=? ORDER BY rowid').all(userId),
       ratings = db
         .prepare('SELECT * FROM overall_ratings WHERE user_id=? ORDER BY rated_at,rowid')
-        .all(ACTOR);
+        .all(userId);
     const subjectIds = new Set(
       [...notes, ...collections, ...progress, ...watches, ...ratings].map((r) => r.subject_id),
     );
@@ -54,7 +54,7 @@ export function exportPersonal(db) {
       format: 'paper-screen-personal',
       version: 2,
       exportedAt: new Date().toISOString(),
-      owner: ACTOR,
+      owner: userId,
       data: {
         subjects,
         episodes,
@@ -100,7 +100,9 @@ function sameRow(a, b) {
   return Object.keys(b).every((k) => a[k] === b[k]);
 }
 
-export function restorePersonal(db, backup, { dryRun = false } = {}) {
+export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USER_ID } = {}) {
+  if (!db.prepare('SELECT 1 FROM users WHERE id=?').get(userId))
+    throw new InputError('目标用户不存在');
   object(backup, ['format', 'version', 'exportedAt', 'owner', 'data']);
   check(
     backup.format === 'paper-screen-personal' && [1, 2].includes(backup.version),
@@ -258,7 +260,7 @@ export function restorePersonal(db, backup, { dryRun = false } = {}) {
       const ep = n.scope === 'episode' ? mappedEpisode(n.episode_id, sid) : null;
       const row = {
         ...n,
-        user_id: ACTOR,
+        user_id: userId,
         subject_id: sid,
         episode_id: ep,
         published_revision_id: null,
@@ -345,7 +347,7 @@ export function restorePersonal(db, backup, { dryRun = false } = {}) {
         '收藏状态或用户',
       );
       date(c.updated_at);
-      merge('collections', { ...c, user_id: ACTOR, subject_id: mappedSubject(c.subject_id) }, [
+      merge('collections', { ...c, user_id: userId, subject_id: mappedSubject(c.subject_id) }, [
         'user_id',
         'subject_id',
       ]);
@@ -357,7 +359,7 @@ export function restorePersonal(db, backup, { dryRun = false } = {}) {
       const sid = mappedSubject(p.subject_id);
       merge(
         'episode_progress',
-        { ...p, user_id: ACTOR, subject_id: sid, episode_id: mappedEpisode(p.episode_id, sid) },
+        { ...p, user_id: userId, subject_id: sid, episode_id: mappedEpisode(p.episode_id, sid) },
         ['user_id', 'episode_id'],
       );
     }
@@ -369,7 +371,7 @@ export function restorePersonal(db, backup, { dryRun = false } = {}) {
       const sid = mappedSubject(w.subject_id);
       merge(
         'watch_events',
-        { ...w, user_id: ACTOR, subject_id: sid, episode_id: mappedEpisode(w.episode_id, sid) },
+        { ...w, user_id: userId, subject_id: sid, episode_id: mappedEpisode(w.episode_id, sid) },
         ['id'],
       );
     }
@@ -392,7 +394,9 @@ export function restorePersonal(db, backup, { dryRun = false } = {}) {
           .prepare(
             'SELECT n.subject_id,n.scope FROM note_revisions r JOIN notes n ON n.id=r.note_id WHERE r.id=? AND n.user_id=?',
           )
-          .get(r.revision_id, ACTOR);
+          .get(r.revision_id, userId);
+        if (!reference && db.prepare('SELECT 1 FROM note_revisions WHERE id=?').get(r.revision_id))
+          throw new ServiceError(409, '恢复冲突：评分版本属于其他账号，未覆盖任何数据');
         check(
           reference?.subject_id === sid && reference.scope === 'overall',
           '评分对应的总评版本无效',
@@ -400,7 +404,7 @@ export function restorePersonal(db, backup, { dryRun = false } = {}) {
       }
       merge(
         'overall_ratings',
-        { ...r, user_id: ACTOR, subject_id: sid, revision_id: r.revision_id ?? null },
+        { ...r, user_id: userId, subject_id: sid, revision_id: r.revision_id ?? null },
         ['id'],
       );
     }

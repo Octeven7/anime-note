@@ -13,6 +13,7 @@ import {
   publicImpressions,
   setCollection,
 } from './personal.mjs';
+import { LOCAL_USER_ID } from './personal.mjs';
 import { exportPersonal, restorePersonal } from './backup.mjs';
 test('真实放送接口缓存、跨季项目、未提供时刻和在追筛选', async () => {
   const db = openDatabase(':memory:');
@@ -59,16 +60,16 @@ test('真实放送接口缓存、跨季项目、未提供时刻和在追筛选',
     await service(params);
     assert.equal(calls, 1);
     params.set('following', 'true');
-    assert.equal((await service(params)).items.length, 0);
-    setCollection(db, result.items[0].id, { status: 'doing' });
-    assert.equal((await service(params)).items.length, 1);
+    assert.equal((await service(params, { userId: LOCAL_USER_ID })).items.length, 0);
+    setCollection(db, LOCAL_USER_ID, result.items[0].id, { status: 'doing' });
+    assert.equal((await service(params, { userId: LOCAL_USER_ID })).items.length, 1);
     const failed = calendarService(db, {
       calendar: async () => {
         throw new Error('offline');
       },
     });
     params.set('refresh', 'true');
-    result = await failed(params);
+    result = await failed(params, { userId: LOCAL_USER_ID });
     assert.equal(result.mode, 'calendar');
     assert.ok(result.warning);
     const historical = await failed(new URLSearchParams({ year: '2020', quarter: '1' }));
@@ -158,11 +159,13 @@ test('集中上线、跨季度分批、分段复播和剧场版按日期列入�
       summer.items.map((item) => item.bangumiId),
       [4],
     );
-    setCollection(db, summer.otherReleases[0].id, { status: 'doing' });
+    setCollection(db, LOCAL_USER_ID, summer.otherReleases[0].id, { status: 'doing' });
     const params = quarter(3);
     params.set('following', 'true');
     assert.deepEqual(
-      (await service(params)).otherReleases.map((item) => item.bangumiId),
+      (await service(params, { userId: LOCAL_USER_ID })).otherReleases.map(
+        (item) => item.bangumiId,
+      ),
       [2],
     );
   } finally {
@@ -178,13 +181,15 @@ test('总评文字与评分原子提交，校验失败不留下半条评分', ()
       characters: [],
       persons: [],
     });
-    let n = createNote(db, { subjectId: sid, scope: 'overall' });
-    assert.throws(() => publishNote(db, n.id, { expectedVersion: n.version, score: 11 }));
-    assert.equal(ratingHistory(db, sid).current, null);
-    n = publishNote(db, n.id, { expectedVersion: n.version, score: 9 });
-    assert.equal(ratingHistory(db, sid).current.score, 9);
-    assert.throws(() => publishNote(db, n.id, { expectedVersion: 1, score: 7 }));
-    assert.equal(ratingHistory(db, sid).items.length, 1);
+    let n = createNote(db, LOCAL_USER_ID, { subjectId: sid, scope: 'overall' });
+    assert.throws(() =>
+      publishNote(db, LOCAL_USER_ID, n.id, { expectedVersion: n.version, score: 11 }),
+    );
+    assert.equal(ratingHistory(db, LOCAL_USER_ID, sid).current, null);
+    n = publishNote(db, LOCAL_USER_ID, n.id, { expectedVersion: n.version, score: 9 });
+    assert.equal(ratingHistory(db, LOCAL_USER_ID, sid).current.score, 9);
+    assert.throws(() => publishNote(db, LOCAL_USER_ID, n.id, { expectedVersion: 1, score: 7 }));
+    assert.equal(ratingHistory(db, LOCAL_USER_ID, sid).items.length, 1);
   } finally {
     db.close();
   }
@@ -199,15 +204,25 @@ test('公开评分关联版本，编辑旧总评不改变后续评分，备份�
       characters: [],
       persons: [],
     });
-    let note = createNote(db, { subjectId: sid, scope: 'overall', isPublic: true });
-    note = publishNote(db, note.id, { expectedVersion: note.version, spoiler: false, score: 9 });
+    let note = createNote(db, LOCAL_USER_ID, { subjectId: sid, scope: 'overall', isPublic: true });
+    note = publishNote(db, LOCAL_USER_ID, note.id, {
+      expectedVersion: note.version,
+      spoiler: false,
+      score: 9,
+    });
     assert.equal(publicImpressions(db, sid, new URLSearchParams()).items[0].score, 9);
-    addRating(db, sid, { score: 7 });
-    note = saveDraft(db, note.id, { expectedVersion: note.version, body: '只改文字' });
-    note = publishNote(db, note.id, { expectedVersion: note.version, spoiler: false });
-    assert.equal(ratingHistory(db, sid).current.score, 7);
-    assert.equal(getNote(db, note.id).published.score, 9);
-    restorePersonal(target, exportPersonal(db));
+    addRating(db, LOCAL_USER_ID, sid, { score: 7 });
+    note = saveDraft(db, LOCAL_USER_ID, note.id, {
+      expectedVersion: note.version,
+      body: '只改文字',
+    });
+    note = publishNote(db, LOCAL_USER_ID, note.id, {
+      expectedVersion: note.version,
+      spoiler: false,
+    });
+    assert.equal(ratingHistory(db, LOCAL_USER_ID, sid).current.score, 7);
+    assert.equal(getNote(db, LOCAL_USER_ID, note.id).published.score, 9);
+    restorePersonal(target, exportPersonal(db, LOCAL_USER_ID));
     assert.equal(
       target.prepare('SELECT count(*) n FROM overall_ratings WHERE revision_id IS NOT NULL').get()
         .n,

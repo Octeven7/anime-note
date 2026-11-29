@@ -2,6 +2,8 @@ import { openDatabase } from './database.mjs';
 import { BangumiClient } from './bangumi.mjs';
 import { createApp } from './app.mjs';
 import { configureNetworkProxy } from './network-proxy.mjs';
+import { loadRuntimeConfig } from './config.mjs';
+const config = loadRuntimeConfig(process.env);
 const port = Number(process.env.API_PORT || 3001);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid API_PORT');
 configureNetworkProxy();
@@ -11,6 +13,7 @@ const server = createApp({
   client: new BangumiClient(),
   port,
   backupDirectory: process.env.PERSONAL_BACKUP_DIR,
+  config,
 });
 server.on('error', (error) => {
   console.error(`API startup failed: ${error.message}`);

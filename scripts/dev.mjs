@@ -7,6 +7,7 @@ import { openDatabase } from '../server/database.mjs';
 import { createApp } from '../server/app.mjs';
 import { BangumiClient } from '../server/bangumi.mjs';
 import { configureNetworkProxy } from '../server/network-proxy.mjs';
+import { loadRuntimeConfig } from '../server/config.mjs';
 
 // Explicit port: never silently move the page to a different URL.
 export async function startDev() {
@@ -35,6 +36,8 @@ export async function startDev() {
   try {
     if (existsSync('.env')) loadEnvFile('.env');
     restoreProxy = configureNetworkProxy();
+    step = 'loading auth configuration';
+    const config = loadRuntimeConfig(process.env);
     const port = Number(process.env.API_PORT || 3001);
     const webPort = Number(process.env.WEB_PORT || 5173);
     if (!Number.isInteger(webPort) || webPort < 1024 || webPort > 65535)
@@ -47,7 +50,11 @@ export async function startDev() {
     db = openDatabase();
     step = `starting the API on 127.0.0.1:${port}`;
     api = createApp({
-      db, client: new BangumiClient(), port, backupDirectory: process.env.PERSONAL_BACKUP_DIR,
+      db,
+      client: new BangumiClient(),
+      port,
+      backupDirectory: process.env.PERSONAL_BACKUP_DIR,
+      config,
     });
     await new Promise((resolve, reject) => {
       api.once('error', reject);

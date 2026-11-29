@@ -60,8 +60,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     pending.current = null;
     const id = next.mode === 'invite' ? (next.user?.id ?? null) : 'local';
     if (lastId.current !== id) {
+      // The initial view already uses local mode, with personal requests paused.
+      const needsReset = lastId.current !== undefined || next.mode === 'invite';
       lastId.current = id;
-      setGeneration((n) => n + 1);
+      if (needsReset) setGeneration((n) => n + 1);
     }
     setSession(next);
     setStatus('ready');

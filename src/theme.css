@@ -377,8 +377,11 @@ textarea::placeholder {
   animation: bubble-sway var(--sway, 4s) ease-in-out infinite alternate;
   transition: transform 0.15s;
 }
+.bubble {
+  opacity: 0.72;
+}
 [data-theme='dark'] .bubble {
-  opacity: 0.75;
+  opacity: 0.55;
 }
 .bubble:hover {
   scale: 1.08;

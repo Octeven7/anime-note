@@ -12,6 +12,7 @@ import { ErrorNotice } from './components/common';
 import { Bubbles, CatLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
+import { isNoiseTag } from './components/tags';
 import type { Subject, Episode, Note, Progress, Page } from './types';
 
 const NAV = [
@@ -121,7 +122,7 @@ export default function App() {
     const counts = new Map<string, number>();
     for (const item of collectionTags.data?.items || [])
       for (const tag of item.tags || [])
-        if (!/^\d{4}(年|年\d{1,2}月)?$/.test(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
+        if (!isNoiseTag(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
   })();
   const bubbleCount = path === '/catalog' ? 10 : subjectId ? 4 : 6;

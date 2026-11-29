@@ -394,14 +394,24 @@ export function listCatalogTags(db, params) {
   const limit = Number(params.get('limit') ?? 20);
   if (q.length > 50 || !Number.isInteger(limit) || limit < 1 || limit > 50)
     throw new InputError('标签检索词最多 50 字，返回数量须为 1 至 50');
-  const items = db
-    .prepare(
-      `SELECT t.tag, count(*) AS count
-       FROM subject_tags t JOIN subjects s ON s.id=t.subject_id
-      WHERE s.nsfw=0 AND instr(t.tag, ?) > 0
-      GROUP BY t.tag ORDER BY count DESC, t.tag LIMIT ?`,
-    )
-    .all(q, limit);
+  // For the unfiltered ranking, read the visible subjects once and join via
+  // the subject/tag index. Selective queries benefit from filtering tags first.
+  const items = q
+    ? db
+        .prepare(
+          `SELECT t.tag, count(*) AS count
+           FROM subject_tags t JOIN subjects s ON s.id=t.subject_id
+          WHERE s.nsfw=0 AND instr(t.tag, ?) > 0
+          GROUP BY t.tag ORDER BY count DESC, t.tag LIMIT ?`,
+        )
+        .all(q, limit)
+    : db
+        .prepare(
+          `SELECT t.tag, count(*) AS count FROM subject_tags t
+          WHERE t.subject_id IN (SELECT id FROM subjects WHERE nsfw=0)
+          GROUP BY t.tag ORDER BY count DESC, t.tag LIMIT ?`,
+        )
+        .all(limit);
   return { items };
 }
 export function serialize(db, s) {

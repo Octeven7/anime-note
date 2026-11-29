@@ -139,6 +139,7 @@
   height: 40px;
   display: grid;
   grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-template-rows: 40px;
   gap: 3px;
   align-items: end;
 }
@@ -732,6 +733,7 @@
     grid-column: 1 / -1;
     flex-direction: row;
     flex-wrap: wrap;
+    align-items: flex-start;
   }
   .detail-side > * {
     flex: 1 1 280px;

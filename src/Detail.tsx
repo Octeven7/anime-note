@@ -20,6 +20,7 @@ import { SubjectRating } from './components/SubjectRating';
 import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
 import { useAccount, usePersonalScope } from './components/Account';
 import { useSubject } from './lib/useSubject';
+import { cleanTags } from './components/tags';
 import type { Subject, Episode, Note, Progress, Impression, Page } from './types';
 
 const refreshLabels = {
@@ -52,19 +53,15 @@ const TAG_COLORS = [
   'var(--purple-soft)',
 ];
 
-/** 标签里去掉年份、季度和与平台、制作公司重复的项，并按繁简/大小写去重。 */
-function cleanTags(s: Subject, studio: string) {
-  const noise = new Set(
-    [s.platform, 'tv', 'TV', '动画', 'TV动画', ...studio.split(' / ')].map((x) => x?.toLowerCase()),
-  );
-  const seen = new Set<string>();
-  return s.tags.filter((t) => {
-    const key = t.trim().toLowerCase();
-    if (!key || noise.has(key) || /^\d{4}(年(\d{1,2}月)?)?$/.test(key)) return false;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+/** 详情页标签：在通用去噪之外，再去掉与作品名、别名、平台和制作公司重复的项。 */
+function subjectTags(s: Subject, studio: string) {
+  return cleanTags(s.tags, [
+    s.platform,
+    s.name,
+    s.name_cn,
+    ...(s.aliases || []),
+    ...studio.split(' / '),
+  ]);
 }
 
 export default function Detail({
@@ -111,7 +108,12 @@ export default function Detail({
     count: number | null;
     score: number | null;
     minimum: number;
-  }>(`community:${id}`, (signal) => api(`/api/catalog/${id}/community-rating`, { signal }));
+  }>(
+    `community:${id}`,
+    (signal) => api(`/api/catalog/${id}/community-rating`, { signal }),
+    // 站内评分只在邀请制且开启社区时提供；本机模式不请求，避免无意义的 403。
+    { accountId: null, generation: 0, enabled: account.mode === 'invite' },
+  );
   const s = detail.data;
   const progress = personal.data?.progress;
   const collectionStatus = progress?.collection?.status;
@@ -207,7 +209,7 @@ export default function Detail({
   const season = s.air_date
     ? `${s.air_date.slice(0, 4)} · ${['冬', '春', '夏', '秋'][Math.floor((Number(s.air_date.slice(5, 7)) - 1) / 3)]}季`
     : '播出日期待定';
-  const tags = cleanTags(s, studio).slice(0, 12);
+  const tags = subjectTags(s, studio).slice(0, 12);
   const dist = s.rating_distribution
     ? Array.from({ length: 10 }, (_, i) => Number(s.rating_distribution?.[String(i + 1)] || 0))
     : null;

@@ -5,6 +5,8 @@ import type { Page, Subject } from './types';
 import { Button } from './components/ui/button';
 import { Poster, Empty, ErrorNotice, Skeleton } from './components/common';
 import { stepYear, scoreRangeError } from './lib/catalogFilters';
+import { isNoiseTag } from './components/tags';
+import { readCatalogPreview, saveCatalogPreview } from './lib/catalogPreview';
 
 const STATUS_LABEL: Record<string, string> = {
   wish: '想看',
@@ -24,7 +26,21 @@ const SORTS: [string, string][] = [
 const RECENT_KEY = 'paper-screen:recent-searches';
 const MAX_TAGS = 10;
 
-export function SubjectGrid({ items }: { items: Subject[] }) {
+type GridSubject = Pick<
+  Subject,
+  | 'id'
+  | 'bangumi_id'
+  | 'name'
+  | 'name_cn'
+  | 'air_date'
+  | 'image_url'
+  | 'score'
+  | 'rating_count'
+  | 'status'
+  | 'watched'
+  | 'myScore'
+>;
+export function SubjectGrid({ items }: { items: GridSubject[] }) {
   return (
     <div className="catalog-grid">
       {items.map((s, index) => (
@@ -130,9 +146,17 @@ export default function Catalog({
 
   const effective = new URLSearchParams(query);
   effective.set('limit', '25');
-  const result = useRemote<Page<Subject>>(effective.toString(), (signal) =>
-    api(`/api/catalog?${effective}`, { signal }),
-  );
+  const isHome = effective.toString() === 'limit=25';
+  const [preview] = useState(() => (isHome ? readCatalogPreview() : null));
+  const result = useRemote<Page<Subject>>(effective.toString(), async (signal) => {
+    // StrictMode discards its first mount before this microtask runs.
+    await Promise.resolve();
+    signal.throwIfAborted();
+    const data = await api<Page<Subject>>(`/api/catalog?${effective}`, { signal });
+    if (isHome && !signal.aborted) saveCatalogPreview(data);
+    return data;
+  });
+  const visiblePage = result.data ?? (result.loading && isHome ? preview : null);
   const page = result.data?.page || Number(p.get('page') || 1);
 
   const selectedQuarters = year && quarters.length < 4 ? quarters : [];
@@ -205,21 +229,41 @@ export default function Catalog({
     ['score', '评分', scoreLabel, !!(score || maxScore || votes !== '')],
   ];
   const tagQuery = tagDraft.trim().replace(/^#/, '').slice(0, 50);
-  const tagSuggestions = useRemote<{ items: { tag: string; count: number }[] }>(
-    tagQuery,
-    (signal) => api(`/api/catalog/tags?${new URLSearchParams({ q: tagQuery })}`, { signal }),
-  );
-  const suggestions = tagSuggestions.data?.items
-    .map(({ tag }) => tag)
-    .filter((tag) => !tags.includes(tag))
-    .slice(0, 6);
+  const [matchedTags, setMatchedTags] = useState<{ query: string; tags: string[] } | null>(null);
+  const canLookupTags = !!result.data && tags.length < MAX_TAGS;
+  useEffect(() => {
+    if (!canLookupTags) return;
+    const controller = new AbortController();
+    // Show the catalog first and avoid a request for each keystroke.
+    const timer = setTimeout(() => {
+      void api<{ items: { tag: string }[] }>(
+        `/api/catalog/tags?${new URLSearchParams({ q: tagQuery })}`,
+        { signal: controller.signal },
+      )
+        .then(({ items }) => {
+          if (!controller.signal.aborted)
+            setMatchedTags({ query: tagQuery, tags: items.map(({ tag }) => tag) });
+        })
+        .catch(() => {
+          // Keep the current-page suggestions available if the lookup fails.
+        });
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [canLookupTags, tagQuery]);
+  const suggestions =
+    canLookupTags && matchedTags?.query === tagQuery
+      ? matchedTags.tags.filter((tag) => !tags.includes(tag) && !isNoiseTag(tag)).slice(0, 6)
+      : undefined;
   const suggestedTags =
     suggestions ??
     (() => {
       const counts = new Map<string, number>();
       for (const s of result.data?.items || [])
         for (const t of s.tags || [])
-          if (!tags.includes(t) && !/^\d{4}/.test(t) && t.length <= 8)
+          if (!tags.includes(t) && !isNoiseTag(t) && t.length <= 8)
             counts.set(t, (counts.get(t) || 0) + 1);
       return [...counts]
         .sort((a, b) => b[1] - a[1])
@@ -598,7 +642,7 @@ export default function Catalog({
 
       <div className="results-heading">
         <h2 className="font-display">
-          {result.data ? `找到 ${result.data.total.toLocaleString()} 部动画` : '正在检索资料库……'}
+          {visiblePage ? `找到 ${visiblePage.total.toLocaleString()} 部动画` : '正在检索资料库……'}
         </h2>
         <span>
           {q.trim() || query.includes('minVotes')
@@ -608,11 +652,11 @@ export default function Catalog({
       </div>
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
-      ) : result.loading && !result.data ? (
+      ) : result.loading && !visiblePage ? (
         <Skeleton />
-      ) : result.data?.items.length ? (
+      ) : visiblePage?.items.length ? (
         <>
-          <SubjectGrid items={result.data.items} />
+          <SubjectGrid items={visiblePage.items} />
           <div className="pagination">
             <Button
               variant="outline"
@@ -626,11 +670,11 @@ export default function Catalog({
               上一页
             </Button>
             <span>
-              第 {page} / {Math.max(1, Math.ceil(result.data.total / 25))} 页
+              第 {page} / {Math.max(1, Math.ceil(visiblePage.total / 25))} 页
             </span>
             <Button
               variant="outline"
-              disabled={page * 25 >= result.data.total}
+              disabled={page * 25 >= visiblePage.total}
               onClick={() => {
                 const next = new URLSearchParams(query);
                 next.set('page', String(page + 1));

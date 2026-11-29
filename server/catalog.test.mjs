@@ -53,8 +53,11 @@ test('多个季度使用同一分页，热门标签与联想仅统计公开目�
       [3, '2024-09-30'],
       [4, '2024-10-01'],
       [5, '2025-01-01'],
-    ])
-      upsertSubject(db, { ...raw(id), date, nsfw: id === 5 });
+    ]) {
+      const subject = raw(id);
+      if (id === 5) subject.tags.push({ name: '限制条目专用标签' });
+      upsertSubject(db, { ...subject, date, nsfw: id === 5 });
+    }
     const first = search(db, 'year=2024&quarter=1&quarter=3&sort=date&limit=1');
     const second = search(db, 'year=2024&quarter=1&quarter=3&sort=date&limit=1&page=2');
     assert.equal(first.total, 2);
@@ -66,6 +69,13 @@ test('多个季度使用同一分页，热门标签与联想仅统计公开目�
     assert.deepEqual(
       listCatalogTags(db, new URLSearchParams('q=奇')).items.map((row) => ({ ...row })),
       [{ tag: '奇幻', count: 4 }],
+    );
+    assert.deepEqual(
+      listCatalogTags(db, new URLSearchParams()).items.map((row) => ({ ...row })),
+      [
+        { tag: '冒险', count: 4 },
+        { tag: '奇幻', count: 4 },
+      ],
     );
     assert.equal(listCatalogTags(db, new URLSearchParams('limit=1')).items.length, 1);
     const one = db.prepare('SELECT id FROM subjects WHERE bangumi_id=1').get().id;

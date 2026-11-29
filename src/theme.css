@@ -568,3 +568,6 @@ textarea::placeholder {
 .skip-link:focus {
   top: 12px;
 }
+a.avatar {
+  text-decoration: none;
+}

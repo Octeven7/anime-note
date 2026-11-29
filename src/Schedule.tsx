@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { CalendarDays, Check, RefreshCw } from 'lucide-react';
+import { Check, RefreshCw } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { slotInZone } from './lib/calendar';
 import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
 import { Button } from './components/ui/button';
+import { useAccount } from './components/Account';
 import type { CalendarData, CalendarItem } from './types';
+
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const scheduleTabs = [...days, '其他放送'];
 const otherTab = days.length;
@@ -14,6 +16,13 @@ const releaseLabels = {
   batchPart: '分批上线',
   resumption: '分段复播',
 };
+const zones: [string, string][] = [
+  ['Asia/Shanghai', '北京时间 UTC+8'],
+  ['Asia/Tokyo', '日本时间 UTC+9'],
+  ['America/Chicago', '美国中部时间'],
+  ['UTC', '协调世界时 UTC'],
+];
+
 export default function Schedule({
   revision,
   onChanged,
@@ -21,6 +30,7 @@ export default function Schedule({
   revision: number;
   onChanged: () => void;
 }) {
+  const account = useAccount();
   const date = new Date();
   const [year, setYear] = useState(date.getFullYear()),
     [quarter, setQuarter] = useState(Math.floor(date.getMonth() / 3) + 1),
@@ -36,10 +46,11 @@ export default function Schedule({
   const params = new URLSearchParams({
     year: String(year),
     quarter: String(quarter),
-    following: String(only),
+    following: String(only && account.canPersonal),
   });
-  const remote = useRemote<CalendarData>(`${params}:${revision}`, (signal) =>
-    api(`/api/calendar?${params}`, { signal }),
+  // 登录后带账号头，补充自己的收藏和已看状态；访客拿到公共放送表。
+  const remote = useRemote<CalendarData>(`${params}:${revision}:${account.accountId}`, (signal) =>
+    api(`/api/calendar?${params}`, { signal, accountId: account.accountId }),
   );
   const slots =
     remote.data?.items.map((item) => ({ ...item, ...slotInZone(item.weekday, item.time, zone) })) ||
@@ -50,6 +61,9 @@ export default function Schedule({
     if (releases) releases.push(release);
     else releasesBySubject.set(release.id, [release]);
   }
+  const countFor = (i: number) =>
+    i === otherTab ? releasesBySubject.size : slots.filter((a) => a.day === i).length;
+
   async function mark(item: CalendarItem) {
     if (!item.latestEpisode) return;
     setBusy(item.id);
@@ -57,6 +71,7 @@ export default function Schedule({
       await api(`/api/me/subjects/${item.id}/episodes/${item.latestEpisode.id}`, {
         method: 'PUT',
         body: { watched: !item.watched },
+        accountId: account.accountId,
       });
       onChanged();
     } catch (e) {
@@ -69,7 +84,11 @@ export default function Schedule({
     setBusy('refresh');
     setError('');
     try {
-      await api(`/api/calendar?${params}&refresh=true`);
+      await api('/api/calendar/refresh', {
+        method: 'POST',
+        body: {},
+        accountId: account.accountId,
+      });
       remote.reload();
     } catch (e) {
       setError((e as Error).message);
@@ -77,77 +96,84 @@ export default function Schedule({
       setBusy('');
     }
   }
+  const dayItems = slots
+    .filter((a) => a.day === selected)
+    .sort(
+      (a, b) =>
+        (a.time || '99:99').localeCompare(b.time || '99:99') || a.title.localeCompare(b.title),
+    );
+
   return (
-    <section className="schedule">
-      <div className="schedule-heading">
-        <div>
-          <p className="eyebrow text-brand">THE WEEKLY SCREENING</p>
-          <h1 className="font-editorial text-4xl mt-3">这一周，故事继续。</h1>
-          <p className="text-muted mt-3">给期待留一个位置，也给生活留一点空白。</p>
-        </div>
-        <CalendarDays size={38} strokeWidth={1} />
+    <section className="schedule-page">
+      <div className="pass">
+        <h1 className="page-title">这一周的放送</h1>
+        <p className="page-lead">按星期看本季新番。看完一集，直接在这里盖个“已看”章。</p>
       </div>
-      <div className="schedule-controls">
-        <div className="season-picker">
-          <label className="sr-only" htmlFor="schedule-year">
-            放送年份
-          </label>
-          <select id="schedule-year" value={year} onChange={(e) => setYear(Number(e.target.value))}>
+
+      <div className="card schedule-controls">
+        <label className="control-field">
+          <span className="sr-only">放送年份</span>
+          <select value={year} onChange={(e) => setYear(Number(e.target.value))}>
             {Array.from({ length: 12 }, (_, i) => date.getFullYear() + 1 - i).map((y) => (
               <option value={y} key={y}>
                 {y}
               </option>
             ))}
           </select>
+        </label>
+        <span className="choice-row" role="group" aria-label="季度">
           {['冬', '春', '夏', '秋'].map((s, i) => (
             <button
+              type="button"
               aria-pressed={quarter === i + 1}
-              className={quarter === i + 1 ? 'selected' : ''}
               key={s}
               onClick={() => setQuarter(i + 1)}
             >
               {s}
             </button>
           ))}
-        </div>
-        <label className="timezone">
-          显示时区
+        </span>
+        <label className="control-field">
+          <span className="control-label">时区</span>
           <select value={zone} onChange={(e) => setZone(e.target.value)}>
-            <option value="Asia/Shanghai">北京时间 UTC+8</option>
-            <option value="Asia/Tokyo">日本时间 UTC+9</option>
-            <option value="America/Chicago">美国中部时间</option>
-            <option value="UTC">协调世界时 UTC</option>
+            {zones.map(([value, label]) => (
+              <option value={value} key={value}>
+                {label}
+              </option>
+            ))}
           </select>
         </label>
-        <div className="filter-toggle" aria-label="番剧范围">
-          <button
-            className={!only ? 'selected' : ''}
-            aria-pressed={!only}
-            onClick={() => setOnly(false)}
-          >
-            全部
-          </button>
-          <button
-            className={only ? 'selected' : ''}
-            aria-pressed={only}
-            onClick={() => setOnly(true)}
-          >
-            只看在追
-          </button>
-        </div>
-        <Button variant="ghost" disabled={!!busy} onClick={() => void refresh()}>
-          <RefreshCw size={14} />
+        {account.canPersonal && (
+          <span className="toggle-group" role="group" aria-label="番剧范围">
+            <button type="button" aria-pressed={!only} onClick={() => setOnly(false)}>
+              全部
+            </button>
+            <button type="button" aria-pressed={only} onClick={() => setOnly(true)}>
+              只看在追
+            </button>
+          </span>
+        )}
+        <span className="filter-spacer" />
+        <button
+          type="button"
+          className="filter-chip"
+          disabled={!!busy}
+          onClick={() => void refresh()}
+        >
+          <RefreshCw size={15} className={busy === 'refresh' ? 'spin' : ''} aria-hidden="true" />
           刷新
-        </Button>
+        </button>
+        <p className="schedule-notice">
+          {selected === otherTab
+            ? '本季集中上线、分批上线、分段复播及上映的作品。'
+            : `${remote.data?.notice || '正在读取放送资料……'} 未提供时刻的条目保留日本播出星期。放送日不等于平台上线日。`}
+          {remote.data?.fetchedAt && ` 数据获取：${formatDate(remote.data.fetchedAt)}`}
+        </p>
       </div>
-      <p className="schedule-notice">
-        {selected === otherTab
-          ? '本季集中上线、分批上线、分段复播及上映的作品。'
-          : `${remote.data?.notice || '正在读取放送资料……'} 未提供时刻的条目保留日本播出星期。`}
-        {remote.data?.fetchedAt && ` 数据获取：${formatDate(remote.data.fetchedAt)}`}
-      </p>
+
       {remote.data?.warning && <ErrorNotice message={remote.data.warning} />}
       {error && <ErrorNotice message={error} />}
+
       <div className="day-tabs" role="tablist" aria-label="选择放送分类">
         {scheduleTabs.map((d, i) => (
           <button
@@ -155,11 +181,8 @@ export default function Schedule({
             id={`weekday-${i}`}
             aria-selected={selected === i}
             aria-controls="schedule-day"
-            className={selected === i ? 'selected' : ''}
             key={d}
-            onClick={() => {
-              setSelected(i);
-            }}
+            onClick={() => setSelected(i)}
             onKeyDown={(event) => {
               const next =
                 event.key === 'ArrowRight'
@@ -179,51 +202,48 @@ export default function Schedule({
             }}
             tabIndex={selected === i ? 0 : -1}
           >
-            {d}
-            {i === today && <small>今天</small>}
+            <strong>{d}</strong>
+            <small>{remote.data ? `${countFor(i)} 部` : ' '}</small>
+            {i === today && <span className="today-badge">今天</span>}
           </button>
         ))}
       </div>
+
       {remote.error ? (
         <ErrorNotice message={remote.error} retry={remote.reload} />
       ) : remote.loading ? (
         <Skeleton />
       ) : selected === otherTab ? (
-        <section
-          id="schedule-day"
-          role="tabpanel"
-          aria-labelledby={`weekday-${otherTab}`}
-          className={`schedule-day-layout season-${quarter}`}
-        >
+        <section id="schedule-day" role="tabpanel" aria-labelledby={`weekday-${otherTab}`}>
           {releasesBySubject.size ? (
-            <div className="day-items">
-              {[...releasesBySubject.values()].map((releases) => {
+            <div className="release-list">
+              {[...releasesBySubject.values()].map((releases, index) => {
                 const [item] = releases;
                 const lastDate = releases[releases.length - 1].date;
                 const kinds = [...new Set(releases.map(({ kind }) => releaseLabels[kind]))];
                 return (
-                  <article className="airing-card" key={item.id}>
-                    <a href={`#/subject/${item.id}`} className="airing-poster">
+                  <article
+                    className="release-row card"
+                    key={item.id}
+                    style={{ animationDelay: `${index * 0.04}s` }}
+                  >
+                    <a href={`#/subject/${item.id}`} className="release-poster">
                       <Poster url={item.image} bangumiId={item.bangumiId} title={item.title} />
                     </a>
-                    <div className="airing-info">
-                      <h3>
-                        <a href={`#/subject/${item.id}`}>{item.title}</a>
-                      </h3>
-                      <p>
-                        {kinds.join('、')}
-                        {item.kind === 'batch' && item.episodes && ` · ${item.episodes} 话`}
-                      </p>
-                      <p>
-                        <time dateTime={item.date}>{item.date}</time>
-                        {lastDate !== item.date && (
-                          <>
-                            {' '}
-                            至 <time dateTime={lastDate}>{lastDate}</time>
-                          </>
-                        )}
-                      </p>
-                    </div>
+                    <span className={`release-kind kind-${item.kind}`}>{kinds.join('、')}</span>
+                    <a className="release-title" href={`#/subject/${item.id}`}>
+                      {item.title}
+                      {item.kind === 'batch' && item.episodes && ` · ${item.episodes} 话`}
+                    </a>
+                    <span className="release-date">
+                      <time dateTime={item.date}>{item.date}</time>
+                      {lastDate !== item.date && (
+                        <>
+                          {' 至 '}
+                          <time dateTime={lastDate}>{lastDate}</time>
+                        </>
+                      )}
+                    </span>
                   </article>
                 );
               })}
@@ -238,88 +258,78 @@ export default function Schedule({
           description={only ? '在作品详情中将收藏状态设为“在看”。' : '可以切换季度，或稍后刷新。'}
         />
       ) : (
-        <div className={`schedule-day-layout season-${quarter}`}>
-          {days.map(
-            (day, i) =>
-              i === selected && (
-                <section
-                  key={day}
-                  id="schedule-day"
-                  role="tabpanel"
-                  aria-labelledby={`weekday-${i}`}
-                  className={`day-column ${i === today ? 'today' : ''}`}
-                >
-                  <header>
-                    <h2>{day}</h2>
-                    <span>{i === today ? '今天' : String(i + 1).padStart(2, '0')}</span>
-                  </header>
-                  <div className="day-items">
-                    {slots
-                      .filter((a) => a.day === i)
-                      .sort(
-                        (a, b) =>
-                          (a.time || '99:99').localeCompare(b.time || '99:99') ||
-                          a.title.localeCompare(b.title),
-                      )
-                      .map((item) => (
-                        <article className="airing-card" key={item.id}>
-                          <a href={`#/subject/${item.id}`} className="airing-poster">
-                            <Poster
-                              url={item.image}
-                              bangumiId={item.bangumiId}
-                              title={item.title}
-                            />
-                          </a>
-                          <div className="airing-info">
-                            <time className="font-mono">{item.time || '时刻未提供'}</time>
-                            <h3>
-                              <a href={`#/subject/${item.id}`}>{item.title}</a>
-                            </h3>
-                            <p>
-                              {item.latestEpisode
-                                ? `最近有播出日期的章节 · 第 ${item.latestEpisode.sort} 话（${item.latestEpisode.air_date}）`
-                                : '暂无带播出日期的正篇章节'}
-                            </p>
-                            {item.totalEpisodes && <p>全季共 {item.totalEpisodes} 话</p>}
-                            <div className="flex flex-wrap items-center gap-2">
-                              {item.latestEpisode ? (
-                                <button
-                                  disabled={!!busy}
-                                  className={item.watched ? 'seen' : 'watch-status'}
-                                  onClick={() => void mark(item)}
-                                  aria-label={`${item.title}，${item.watched ? '已看，点击标为未看' : '标为已看'}`}
-                                >
-                                  {item.watched ? (
-                                    <>
-                                      <Check size={12} />
-                                      已看
-                                    </>
-                                  ) : item.collection === 'doing' ? (
-                                    '在看 · 标记已看'
-                                  ) : (
-                                    '未看 · 标记已看'
-                                  )}
-                                </button>
-                              ) : (
-                                <a className="text-xs underline" href={`#/subject/${item.id}`}>
-                                  查看章节
-                                </a>
-                              )}
-                              <Feel value={item.feeling} />
-                            </div>
-                          </div>
-                        </article>
-                      ))}
-                    {!slots.some((a) => a.day === i) && (
-                      <p className="day-empty">{day}暂无放送动画，留一点空白。</p>
-                    )}
-                  </div>
-                </section>
-              ),
+        <section
+          id="schedule-day"
+          role="tabpanel"
+          aria-labelledby={`weekday-${selected}`}
+          className="airing-grid"
+          key={`${selected}:${zone}`}
+        >
+          {dayItems.map((item, index) => (
+            <article
+              className="airing-card card card-shadow"
+              key={item.id}
+              style={{ animationDelay: `${index * 0.05}s` }}
+            >
+              <a
+                href={`#/subject/${item.id}`}
+                className="airing-poster"
+                aria-label={`打开 ${item.title}`}
+              >
+                <Poster url={item.image} bangumiId={item.bangumiId} title={item.title} />
+              </a>
+              <div className="airing-info">
+                <div className="airing-top">
+                  <time className={`airing-time${item.time ? '' : ' is-unknown'}`}>
+                    {item.time || '时刻未提供'}
+                  </time>
+                  {item.collection === 'doing' && (
+                    <span className="status-sticker status-doing static">在看</span>
+                  )}
+                </div>
+                <h3>
+                  <a href={`#/subject/${item.id}`}>{item.title}</a>
+                </h3>
+                <p>
+                  {item.latestEpisode
+                    ? `第 ${item.latestEpisode.sort} 话 · ${item.latestEpisode.air_date}`
+                    : '暂无带播出日期的正篇章节'}
+                  {item.totalEpisodes ? ` · 全 ${item.totalEpisodes} 话` : ''}
+                </p>
+                <div className="airing-actions">
+                  {item.latestEpisode && account.canPersonal ? (
+                    <button
+                      type="button"
+                      disabled={!!busy}
+                      className={item.watched ? 'seen-stamp' : 'watch-button'}
+                      onClick={() => void mark(item)}
+                      aria-label={`${item.title}，${item.watched ? '已看，点击标为未看' : '标为已看'}`}
+                    >
+                      {item.watched ? (
+                        <>
+                          <Check size={14} strokeWidth={3} />
+                          已看
+                        </>
+                      ) : item.collection === 'doing' ? (
+                        '在看 · 标记已看'
+                      ) : (
+                        '未看 · 标记已看'
+                      )}
+                    </button>
+                  ) : null}
+                  <Feel value={item.feeling} />
+                  <a className="link-button airing-link" href={`#/subject/${item.id}`}>
+                    查看章节
+                  </a>
+                </div>
+              </div>
+            </article>
+          ))}
+          {!dayItems.length && (
+            <Empty title={`${days[selected]}暂无放送`} description="留一点空白也很好。" />
           )}
-        </div>
+        </section>
       )}
-      <p className="footnote">放送日不等于平台上线日；节目延期与资源更新时间需以官方消息为准。</p>
     </section>
   );
 }

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Star } from 'lucide-react';
-import { api, useRemote } from '../lib/api';
+import { api, useRemote, formatDate } from '../lib/api';
+import { useAccount, usePersonalScope } from './Account';
 import type { Ratings } from '../types';
 
 export function StarRating({
@@ -33,11 +34,7 @@ export function StarRating({
           onClick={() => onChange(score)}
           className={(hover ?? value ?? 0) >= score ? 'lit' : ''}
         >
-          <Star
-            size={22}
-            fill={(hover ?? value ?? 0) >= score ? 'currentColor' : 'none'}
-            strokeWidth={1.5}
-          />
+          <Star size={22} strokeWidth={2} aria-hidden="true" />
         </button>
       ))}
     </div>
@@ -50,25 +47,32 @@ export function SubjectRating({
   onChanged,
   onRated,
   onBusyChange,
+  showHistory = true,
 }: {
   subjectId: string;
   revision: number;
   onChanged: () => void;
   onRated?: (score: number) => void;
   onBusyChange?: (busy: boolean) => void;
+  showHistory?: boolean;
 }) {
-  const state = useRemote<Ratings>(`${subjectId}:${revision}`, (signal) =>
-    api(`/api/me/subjects/${subjectId}/ratings`, { signal }),
+  const account = useAccount();
+  const state = useRemote<Ratings>(
+    `${subjectId}:${revision}`,
+    (signal, ctx) =>
+      api(`/api/me/subjects/${subjectId}/ratings`, { signal, accountId: ctx.accountId }),
+    usePersonalScope(),
   );
   const [saved, setSaved] = useState<Ratings | null>(null),
     [busy, setBusy] = useState(false),
+    [open, setOpen] = useState(false),
     [error, setError] = useState('');
   const lock = useRef(false);
-  const score =
-    (saved && (!state.data?.current || saved.current!.rated_at >= state.data.current.rated_at)
+  const latest =
+    saved && (!state.data?.current || saved.current!.rated_at >= state.data.current.rated_at)
       ? saved
-      : state.data
-    )?.current?.score ?? null;
+      : state.data;
+  const score = latest?.current?.score ?? null;
   async function rate(value: number) {
     if (lock.current) return;
     lock.current = true;
@@ -79,6 +83,7 @@ export function SubjectRating({
       const result = await api<Ratings>(`/api/me/subjects/${subjectId}/ratings`, {
         method: 'POST',
         body: { score: value },
+        accountId: account.accountId,
       });
       setSaved(result);
       onRated?.(value);
@@ -91,22 +96,45 @@ export function SubjectRating({
       onBusyChange?.(false);
     }
   }
+  const history = latest?.items || [];
   return (
     <section className="my-rating">
-      <div className="flex items-baseline justify-between gap-2">
-        <strong>我的评分</strong>
-        <span className="font-mono">{score ?? '—'} / 10</span>
+      <div className="side-row">
+        <span className="side-label">我的评分</span>
+        <span className="my-score">{score ?? '—'} / 10</span>
       </div>
       <StarRating
         value={score}
         disabled={busy || (state.loading && !state.data && !saved)}
         onChange={(value) => void rate(value)}
       />
-      <p className="text-xs text-muted" role="status">
-        {busy ? '正在保存分数…' : '点击第几颗星即打几分，独立于文字总评。'}
+      <p className="side-sub" role="status">
+        {busy ? '正在保存分数…' : '点第几颗星就是几分，独立于文字总评。'}
       </p>
+      {showHistory && history.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="link-button"
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+          >
+            {open ? '▾' : '▸'} 评分历史（{history.length}）
+          </button>
+          {open && (
+            <ul className="rating-history drop-in">
+              {history.map((item) => (
+                <li key={item.id}>
+                  <span>{formatDate(item.rated_at)}</span>
+                  <strong>{item.score} 分</strong>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
       {(error || state.error) && (
-        <p role="alert" className="error text-sm">
+        <p role="alert" className="error side-sub">
           {error || state.error}
         </p>
       )}

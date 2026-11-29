@@ -1,0 +1,268 @@
+/* ===== 追番：书架、笔记、总评 ===== */
+.library-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.library-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.library-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.status-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 0 16px;
+}
+.count-badge {
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgb(var(--surface-2));
+  border: 2px solid rgb(var(--outline));
+  font-size: 12px;
+  line-height: 18px;
+  color: rgb(var(--ink));
+}
+.status-row button[aria-pressed='true'] .count-badge {
+  background: #fff;
+  color: #1f2340;
+}
+.shelf-progress {
+  display: block;
+  height: 8px;
+  margin: 4px 0 2px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgb(var(--surface));
+}
+.shelf-progress span {
+  display: block;
+  height: 100%;
+  background: rgb(var(--brand));
+}
+.shelf-next {
+  font-weight: 700;
+  color: rgb(var(--brand));
+}
+
+/* 笔记与总评：按番剧分组 */
+.note-search {
+  display: flex;
+  gap: 10px;
+  max-width: 640px;
+  margin-bottom: 20px;
+}
+.search-box {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 14px;
+  background: rgb(var(--surface));
+}
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  padding: 10px 0;
+}
+.note-subject-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 18px;
+}
+.note-subject-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  text-align: left;
+  color: rgb(var(--ink));
+  background: rgb(var(--surface));
+  border: 2px solid rgb(var(--outline));
+  border-radius: 18px;
+  box-shadow: 4px 4px 0 var(--shadow);
+  transition:
+    transform 0.25s var(--ease-spring),
+    box-shadow 0.25s;
+}
+.note-subject-card:hover {
+  transform: rotate(-1deg) translateY(-5px);
+  box-shadow: 7px 9px 0 var(--shadow);
+}
+.note-subject-card .poster {
+  width: 64px;
+  flex: none;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 10px;
+}
+.note-subject-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.note-subject-info strong {
+  font-size: 17px;
+}
+.note-subject-info small {
+  color: rgb(var(--muted));
+}
+.note-subject-link {
+  font-size: 13px;
+  font-weight: 700;
+  color: rgb(var(--brand));
+}
+.notes-subject-title {
+  margin: 16px 0;
+}
+
+/* 紧凑的笔记索引（详情页、抽屉里） */
+.note-index-row {
+  border-bottom: 2px dashed rgb(var(--line));
+}
+.note-index-row summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px;
+  list-style: none;
+}
+.note-index-row summary::-webkit-details-marker {
+  display: none;
+}
+.note-index-row summary::before {
+  content: '▸';
+  transition: transform 0.2s;
+}
+.note-index-row[open] summary::before {
+  transform: rotate(90deg);
+}
+.note-episode-label {
+  flex: none;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 8px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 900;
+  background: var(--blue-soft);
+  color: var(--on-sticker);
+}
+.empty-index {
+  margin: 0;
+  color: rgb(var(--muted));
+  font-size: 14px;
+}
+
+/* 笔记卡片 */
+.note-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 16px 20px;
+  background: rgb(var(--surface));
+  border: 2px solid rgb(var(--outline));
+  border-radius: 18px;
+  animation: pop-in 0.3s var(--ease-out) both;
+}
+.note-card-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 900;
+}
+.note-metadata {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: rgb(var(--muted));
+}
+.note-subject {
+  font-weight: 700;
+  color: rgb(var(--brand));
+}
+.note-state {
+  border: 2px solid rgb(var(--outline));
+  border-radius: 8px;
+  padding: 0 8px;
+  font-weight: 700;
+  color: var(--on-sticker);
+  background: #f2f4fa;
+}
+.state-public {
+  background: var(--green-soft);
+}
+.state-followers {
+  background: var(--blue-soft);
+}
+.state-draft {
+  background: #fff;
+}
+.state-dirty {
+  background: var(--yellow-soft);
+}
+.note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 2px dashed rgb(var(--line));
+}
+.note-actions .button-ghost {
+  min-height: 36px;
+  font-size: 14px;
+}
+.note-actions .button-ghost:last-child {
+  margin-left: auto;
+  color: var(--danger);
+}
+.revision-list {
+  padding: 10px 14px;
+  border: 2px dashed rgb(var(--line));
+  border-radius: 12px;
+}
+.revision-list > div {
+  padding: 8px 0;
+  border-bottom: 1px solid rgb(var(--line));
+}
+.spoiler-block summary {
+  font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  .library-head .segmented {
+    align-self: stretch;
+  }
+  .status-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .status-row button {
+    flex: none;
+  }
+  .note-subject-grid {
+    grid-template-columns: 1fr;
+  }
+  .note-actions .button-ghost:last-child {
+    margin-left: 0;
+  }
+}

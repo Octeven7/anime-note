@@ -6,6 +6,7 @@ import { NoteBody } from '../Markdown';
 import { api, download, formatDate } from '../lib/api';
 import type { Note } from '../types';
 import { noteTitle } from '../lib/noteTitle';
+import { useAccount } from './Account';
 export function meaningful(n: Note) {
   return !!(
     n.draft.title?.trim() ||
@@ -28,6 +29,7 @@ export function NoteCard({
   onDeleted?: () => void;
   hideTitle?: boolean;
 }) {
+  const account = useAccount();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
@@ -51,16 +53,19 @@ export function NoteCard({
         await api(`/api/me/notes/${note.id}`, {
           method: 'DELETE',
           body: { expectedVersion: note.version },
+          accountId: account.accountId,
         });
         onDeleted?.();
       } else if (name === 'unpublish')
         await api(`/api/me/notes/${note.id}/unpublish`, {
           method: 'POST',
           body: { expectedVersion: note.version },
+          accountId: account.accountId,
         });
       else {
         const result = await api<{ items: NonNullable<typeof history> }>(
           `/api/me/notes/${note.id}/history`,
+          { accountId: account.accountId },
         );
         setHistory(result.items);
         return;
@@ -79,9 +84,19 @@ export function NoteCard({
       note.draft.feeling !== note.published.feeling ||
       JSON.stringify(note.draft.scenes) !== JSON.stringify(note.published.scenes) ||
       note.draft.isPublic !== note.published.isPublic);
+  const audience =
+    note.published?.visibility ??
+    (note.published?.isPublic ? 'public' : note.published ? 'private' : null);
+  const state = !note.published
+    ? { key: 'draft', label: '草稿' }
+    : audience === 'public'
+      ? { key: 'public', label: '已公开' }
+      : audience === 'followers'
+        ? { key: 'followers', label: '仅关注者可见' }
+        : { key: 'private', label: '仅自己可见' };
   return (
     <article className="history-item note-card">
-      {!hideTitle && <h3 className="font-editorial text-xl mb-3">{noteTitle(note)}</h3>}
+      {!hideTitle && <h3 className="note-card-title">{noteTitle(note)}</h3>}
       <NoteBody
         body={
           note.draft.body ||
@@ -94,11 +109,11 @@ export function NoteCard({
       />
       {note.draft.scenes.map((s, i) => (
         <p key={i} className="scene-line">
-          {s.time ? `${s.time} · ` : ''}
+          <span className="timestamp">{s.time || '--:--'}</span>
           {s.text}
         </p>
       ))}
-      <div className="note-metadata flex flex-wrap items-center gap-2 text-sm text-muted">
+      <div className="note-metadata">
         <a href={`#/subject/${note.subjectId}`} className="note-subject">
           {note.subjectTitle}
         </a>
@@ -106,17 +121,11 @@ export function NoteCard({
         <Feel value={note.draft.feeling} />
         {note.published?.score !== null && note.published?.score !== undefined && (
           <span>
-            整体评分 <strong className="font-mono">{note.published.score} / 10</strong>
+            整体评分 <strong>{note.published.score} / 10</strong>
           </span>
         )}
-        <span>
-          {dirty || !note.published
-            ? '草稿'
-            : note.published.isPublic
-              ? '已发表到本机感想区'
-              : '私密记录'}
-        </span>
-        {dirty && <span className="text-brand">有未发布修改</span>}
+        <span className={`note-state state-${state.key}`}>{state.label}</span>
+        {dirty && <span className="note-state state-dirty">有未发布修改</span>}
         <time>{formatDate(note.updatedAt)}</time>
       </div>
       <div className="note-actions">
@@ -128,7 +137,7 @@ export function NoteCard({
           <History size={14} />
           历史
         </Button>
-        {note.published?.isPublic && (
+        {(audience === 'public' || audience === 'followers') && (
           <Button variant="ghost" disabled={busy} onClick={() => void action('unpublish')}>
             <EyeOff size={14} />
             撤回公开

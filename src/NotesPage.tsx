@@ -4,9 +4,9 @@ import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
 import { Empty, ErrorNotice, Skeleton, Poster } from './components/common';
 import { NoteCard } from './components/NoteCard';
-import { SubjectGrid } from './Catalog';
 import type { Page, Subject, Note } from './types';
 import { noteTitle } from './lib/noteTitle';
+import { useAccount, usePersonalScope } from './components/Account';
 
 function NoteIndexRow({
   note,
@@ -22,8 +22,13 @@ function NoteIndexRow({
   onDeleted?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const full = useRemote<Note | null>(`${note.id}:${open}:${revision}`, (signal) =>
-    open ? api(`/api/me/notes/${note.id}`, { signal }) : Promise.resolve(null),
+  const full = useRemote<Note | null>(
+    `${note.id}:${open}:${revision}`,
+    (signal, ctx) =>
+      open
+        ? api(`/api/me/notes/${note.id}`, { signal, accountId: ctx.accountId })
+        : Promise.resolve(null),
+    usePersonalScope(),
   );
   return (
     <details className="note-index-row" onToggle={(event) => setOpen(event.currentTarget.open)}>
@@ -85,8 +90,10 @@ export function NoteList({
   if (active) params.set('q', active);
   if (meaningfulOnly) params.set('meaningful', 'true');
   if (compact) params.set('view', 'index');
-  const result = useRemote<Page<Note>>(`${params}:${revision}`, (signal) =>
-    api(`/api/me/notes?${params}`, { signal }),
+  const result = useRemote<Page<Note>>(
+    `${params}:${revision}`,
+    (signal, ctx) => api(`/api/me/notes?${params}`, { signal, accountId: ctx.accountId }),
+    usePersonalScope(),
   );
   return (
     <>
@@ -207,16 +214,18 @@ function SubjectNotes({
     limit: '24',
   });
   if (active) params.set('q', active);
-  const result = useRemote<Page<NoteSubject>>(`${params}:${revision}`, (signal) =>
-    api(`/api/me/notes?${params}`, { signal }),
+  const result = useRemote<Page<NoteSubject>>(
+    `${params}:${revision}`,
+    (signal, ctx) => api(`/api/me/notes?${params}`, { signal, accountId: ctx.accountId }),
+    usePersonalScope(),
   );
   if (selected)
     return (
       <>
-        <Button variant="ghost" onClick={() => setSelected(null)}>
-          返回番剧{contentName}
+        <Button variant="outline" className="small" onClick={() => setSelected(null)}>
+          ← 返回番剧{contentName}
         </Button>
-        <h2 className="font-editorial text-2xl my-6">{selected.name_cn || selected.name}</h2>
+        <h2 className="section-heading notes-subject-title">{selected.name_cn || selected.name}</h2>
         <NoteList
           key={selected.id}
           subjectId={selected.id}
@@ -309,6 +318,76 @@ function SubjectNotes({
   );
 }
 
+type Shelf = Page<
+  Subject & {
+    totalEpisodes?: number | null;
+    nextEpisode?: { id: string; sort: number; name: string; name_cn: string } | null;
+  }
+> & { counts?: Record<string, number> };
+const STATUSES: [string, string][] = [
+  ['', '全部'],
+  ['doing', '在看'],
+  ['wish', '想看'],
+  ['done', '看完'],
+  ['hold', '搁置'],
+  ['dropped', '弃番'],
+];
+const STATUS_LABEL = Object.fromEntries(STATUSES.slice(1)) as Record<string, string>;
+
+function ShelfGrid({ items }: { items: Shelf['items'] }) {
+  return (
+    <div className="catalog-grid shelf-grid">
+      {items.map((s, index) => {
+        const total = s.totalEpisodes || null;
+        const watched = s.watched || 0;
+        return (
+          <a className="catalog-card shelf-card" href={`#/subject/${s.id}`} key={s.id}>
+            <div className="catalog-poster">
+              <Poster
+                url={s.image_url}
+                bangumiId={s.bangumi_id}
+                title={s.name_cn || s.name}
+                priority={index < 5}
+              />
+              {s.status && (
+                <span className={`status-sticker status-${s.status}`}>
+                  {STATUS_LABEL[s.status]}
+                </span>
+              )}
+            </div>
+            <div className="catalog-card-body">
+              <h2 className="line-clamp-2" title={s.name_cn || s.name}>
+                {s.name_cn || s.name}
+              </h2>
+              {(s.status === 'doing' || s.status === 'hold') && (
+                <>
+                  <span className="shelf-progress" aria-hidden="true">
+                    <span
+                      style={{ width: `${total ? Math.min(100, (watched / total) * 100) : 0}%` }}
+                    />
+                  </span>
+                  <span className="catalog-card-meta">
+                    <span>
+                      已看 {watched}
+                      {total ? ` / ${total}` : ''} 集
+                    </span>
+                    {s.nextEpisode && (
+                      <span className="shelf-next">下一话 {s.nextEpisode.sort}</span>
+                    )}
+                  </span>
+                </>
+              )}
+              {s.myScore !== null && s.myScore !== undefined && (
+                <span className="catalog-card-mine">我的评分 {s.myScore}</span>
+              )}
+            </div>
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function NotesPage({
   mode,
   revision,
@@ -320,75 +399,63 @@ export default function NotesPage({
   onChanged: () => void;
   onEdit: (n: Note) => void;
 }) {
+  const account = useAccount();
   const [status, setStatus] = useState(''),
     [page, setPage] = useState(1);
-  const result = useRemote<Page<Subject>>(`${mode}:${status}:${page}:${revision}`, (signal) =>
-    mode === 'library'
-      ? api(`/api/me/collections?status=${status}&page=${page}&limit=24`, { signal })
-      : Promise.resolve({ items: [], total: 0, page: 1, limit: 24 }),
+  const result = useRemote<Shelf>(
+    `${mode}:${status}:${page}:${revision}`,
+    (signal, ctx) =>
+      mode === 'library'
+        ? api(`/api/me/collections?status=${status}&page=${page}&limit=24`, {
+            signal,
+            accountId: ctx.accountId,
+          })
+        : Promise.resolve({ items: [], total: 0, page: 1, limit: 24 }),
+    usePersonalScope(),
   );
+  const counts = result.data?.counts;
+  const all = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : null;
   return (
-    <section>
-      <div className="page-heading">
-        <p className="eyebrow text-brand">
-          {mode === 'library'
-            ? 'MY WATCHLIST'
-            : mode === 'reviews'
-              ? 'MY REVIEWS'
-              : 'MY MARGINAL NOTES'}
-        </p>
-        <h1>
-          {mode === 'library'
-            ? '留给自己的放映清单。'
-            : mode === 'reviews'
-              ? '旅途之后，回望整个故事。'
-              : '故事之外，我的碎片。'}
-        </h1>
-        <p>
-          {mode === 'library'
-            ? '想看的、正在看的，以及那些看完仍难忘的。'
-            : mode === 'notes'
-              ? '按番剧整理笔记，最近记录的故事排在前面。'
-              : '按番剧整理总评，最近记录的故事排在前面。'}
-        </p>
+    <section className="library-page">
+      <div className="library-head pass">
+        <div>
+          <h1 className="page-title">我的追番</h1>
+          <p className="page-lead">想看的、正在看的、看完仍难忘的，还有一路写下的笔记和总评。</p>
+        </div>
+        <nav className="segmented" aria-label="我的追番内容">
+          {[
+            ['library', '番剧'],
+            ['notes', '笔记'],
+            ['reviews', '总评'],
+          ].map(([value, label]) => (
+            <a
+              key={value}
+              href={value === 'library' ? '#/library' : `#/library/${value}`}
+              aria-current={mode === value ? 'page' : undefined}
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
       </div>
-      <nav className="library-sections" aria-label="我的追番内容">
-        {[
-          ['library', '番剧'],
-          ['notes', '笔记'],
-          ['reviews', '总评'],
-        ].map(([value, label]) => (
-          <a
-            key={value}
-            href={value === 'library' ? '#/library' : `#/library/${value}`}
-            aria-current={mode === value ? 'page' : undefined}
-          >
-            {label}
-          </a>
-        ))}
-      </nav>
-      {mode !== 'library' ? (
-        <SubjectNotes
-          key={mode}
-          scope={mode === 'reviews' ? 'overall' : 'episode'}
-          revision={revision}
-          onChanged={onChanged}
-          onEdit={onEdit}
-        />
+      {!account.canPersonal ? (
+        <Empty title="登录后查看自己的追番" description="番剧、笔记和总评都跟随账号保存。" />
+      ) : mode !== 'library' ? (
+        <div className="enter" key={mode}>
+          <SubjectNotes
+            scope={mode === 'reviews' ? 'overall' : 'episode'}
+            revision={revision}
+            onChanged={onChanged}
+            onEdit={onEdit}
+          />
+        </div>
       ) : (
-        <>
-          <div className="library-filters">
-            {[
-              ['', '全部'],
-              ['doing', '在看'],
-              ['wish', '想看'],
-              ['done', '看完'],
-              ['hold', '搁置'],
-              ['dropped', '弃番'],
-            ].map(([value, label]) => (
+        <div className="enter library-body" key="library">
+          <div className="choice-row status-row" role="group" aria-label="按状态筛选">
+            {STATUSES.map(([value, label]) => (
               <button
+                type="button"
                 aria-pressed={status === value}
-                className={status === value ? 'selected' : ''}
                 key={value}
                 onClick={() => {
                   setStatus(value);
@@ -396,6 +463,9 @@ export default function NotesPage({
                 }}
               >
                 {label}
+                {(value ? counts?.[value] : all) != null && (
+                  <span className="count-badge">{value ? counts?.[value] : all}</span>
+                )}
               </button>
             ))}
           </div>
@@ -404,7 +474,7 @@ export default function NotesPage({
           ) : result.loading ? (
             <Skeleton />
           ) : result.data?.items.length ? (
-            <SubjectGrid items={result.data.items} />
+            <ShelfGrid items={result.data.items} />
           ) : (
             <Empty title="清单里还没有番剧" description="从资料库找到一部作品，在详情页加入追番。">
               <a className="button button-outline" href="#/catalog">
@@ -412,20 +482,22 @@ export default function NotesPage({
               </a>
             </Empty>
           )}
-          <div className="pagination">
-            <Button variant="outline" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>
-              上一页
-            </Button>
-            <span>{result.data?.total || 0} 部</span>
-            <Button
-              variant="outline"
-              disabled={page * 24 >= (result.data?.total || 0)}
-              onClick={() => setPage((n) => n + 1)}
-            >
-              下一页
-            </Button>
-          </div>
-        </>
+          {(result.data?.total || 0) > 24 && (
+            <div className="pagination">
+              <Button variant="outline" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>
+                上一页
+              </Button>
+              <span>共 {result.data?.total || 0} 部</span>
+              <Button
+                variant="outline"
+                disabled={page * 24 >= (result.data?.total || 0)}
+                onClick={() => setPage((n) => n + 1)}
+              >
+                下一页
+              </Button>
+            </div>
+          )}
+        </div>
       )}
     </section>
   );

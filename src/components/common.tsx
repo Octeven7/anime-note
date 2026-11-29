@@ -189,8 +189,22 @@ export function FeelFace({ value, size = 20 }: { value: Feeling; size?: number }
   const [eyes, mouth] = FACES[index];
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="feel-face">
-      <circle cx="12" cy="12" r="10" className={`feel-${index}`} stroke="#1F2340" strokeWidth="1.8" />
-      <path d={eyes} fill="none" stroke="#1F2340" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <circle
+        cx="12"
+        cy="12"
+        r="10"
+        className={`feel-${index}`}
+        stroke="#1F2340"
+        strokeWidth="1.8"
+      />
+      <path
+        d={eyes}
+        fill="none"
+        stroke="#1F2340"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
       <path d={mouth} fill="none" stroke="#1F2340" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );

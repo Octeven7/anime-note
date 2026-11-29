@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Download, Upload, RotateCcw, Database } from 'lucide-react';
-import { api, useRemote, download, formatDate } from './lib/api';
+import { Download, Upload, RotateCcw, Check, LogOut } from 'lucide-react';
+import { api, useRemote, download, formatDate, logout } from './lib/api';
 import { legacyBackup, readLegacyBrowser, validateLegacyFile } from './lib/legacy';
-import type { Page, Subject } from './types';
+import { feelings, type Feeling, type Page, type Subject } from './types';
 import { Button } from './components/ui/button';
-import { ErrorNotice, Empty } from './components/common';
+import { ErrorNotice, Empty, FeelFace } from './components/common';
+import { useAccount, usePersonalScope } from './components/Account';
+
 interface Trash {
   id: string;
   subjectId: string;
@@ -16,6 +18,13 @@ interface Trash {
   deletedAt: string;
   version: number;
 }
+interface Stats {
+  year: number;
+  total: number;
+  distribution: Record<Feeling, number>;
+  masterpieceRanking: { subjectId: string; title: string; count: number }[];
+}
+
 export default function DataSettings({
   revision,
   onChanged,
@@ -23,7 +32,11 @@ export default function DataSettings({
   revision: number;
   onChanged: () => void;
 }) {
+  const account = useAccount();
+  const scope = usePersonalScope();
+  const local = account.mode === 'local';
   const [page, setPage] = useState(1),
+    [statsYear, setStatsYear] = useState(new Date().getFullYear()),
     [backup, setBackup] = useState<unknown>(null),
     [plan, setPlan] = useState<{
       message: string;
@@ -39,23 +52,38 @@ export default function DataSettings({
     searchableCount: number;
     schemaVersion: number;
   }>(String(revision), (signal) => api('/api/health', { signal }));
-  const trash = useRemote<Page<Trash>>(`${revision}:${page}`, (signal) =>
-    api(`/api/me/trash?page=${page}`, { signal }),
+  const trash = useRemote<Page<Trash>>(
+    `${revision}:${page}`,
+    (signal, ctx) => api(`/api/me/trash?page=${page}`, { signal, accountId: ctx.accountId }),
+    scope,
   );
+  const stats = useRemote<Stats>(
+    `${revision}:${statsYear}`,
+    (signal, ctx) => api(`/api/me/stats?year=${statsYear}`, { signal, accountId: ctx.accountId }),
+    scope,
+  );
+  // 自动备份状态只在本机模式提供；邀请制返回 FEATURE_DISABLED，不请求。
   const { data: automaticBackup, reload: reloadAutomaticBackup } = useRemote<{
     enabled: boolean;
     file: string | null;
     lastSuccess: string | null;
     error: string | null;
-  }>(String(revision), (signal) => api('/api/me/backup/status', { signal }));
+  }>(
+    String(revision),
+    (signal, ctx) => api('/api/me/backup/status', { signal, accountId: ctx.accountId }),
+    { ...scope, enabled: local && account.canPersonal },
+  );
   useEffect(() => {
+    if (!local) return;
     const timer = setInterval(reloadAutomaticBackup, 30000);
     return () => clearInterval(timer);
-  }, [reloadAutomaticBackup]);
+  }, [reloadAutomaticBackup, local]);
   let hasLegacy = false;
   try {
-    hasLegacy = readLegacyBrowser().hasData;
+    hasLegacy = local && readLegacyBrowser().hasData;
   } catch {}
+  const personal = { accountId: account.accountId };
+
   async function action(work: () => Promise<void>) {
     setBusy(true);
     setMessage('');
@@ -84,6 +112,7 @@ export default function DataSettings({
       const result = await api<{ item: Subject }>('/api/integrations/bangumi/subjects/400602', {
         method: 'POST',
         body: {},
+        ...personal,
       });
       selected = await legacyBackup(old, result.item, old.legacyDrafts);
     }
@@ -95,7 +124,7 @@ export default function DataSettings({
   const restore = async (dryRun: boolean) => {
     const result = await api<{ message: string; notes: number; inserted: Record<string, number> }>(
       '/api/me/backup/restore',
-      { method: 'POST', body: { backup, dryRun } },
+      { method: 'POST', body: { backup, dryRun }, ...personal },
     );
     if (dryRun) setPlan(result);
     else {
@@ -110,12 +139,15 @@ export default function DataSettings({
       trash.reload();
     }
   };
+  const step = !backup ? 1 : !plan ? 2 : 3;
+  const total = stats.data?.total || 0;
+  const maxFeel = Math.max(1, ...Object.values(stats.data?.distribution || { x: 0 }));
+
   return (
-    <section>
-      <div className="page-heading">
-        <p className="eyebrow text-brand">KEEP YOUR STORIES</p>
-        <h1>把手账好好留下。</h1>
-        <p>导出、恢复、回收站和旧版记录迁移，都在这里。</p>
+    <section className="data-page">
+      <div className="pass">
+        <h1 className="page-title">把手账好好留下</h1>
+        <p className="page-lead">资料库状态、观看统计、备份与恢复和回收站，都在这里。</p>
       </div>
       {error && <ErrorNotice message={error} />}
       {message && (
@@ -123,140 +155,270 @@ export default function DataSettings({
           {message}
         </p>
       )}
-      <section className="settings-section">
-        <h2>
-          <Database size={19} />
-          本机资料库
-        </h2>
-        {health.error ? (
-          <ErrorNotice message={health.error} retry={health.reload} />
-        ) : (
-          <p>
-            已收录 {health.data?.catalogCount.toLocaleString() || '…'} 部动画，默认可检索{' '}
-            {health.data?.searchableCount.toLocaleString() || '…'} 部。数据库结构 v
-            {health.data?.schemaVersion || '…'}。
-          </p>
-        )}
-        <p className="text-sm text-muted">
-          个人记录保存在当前电脑的 SQLite
-          数据库；切换浏览器仍可读取同一数据库。跨设备访问与账号登录尚未开放。
-        </p>
-      </section>
-      <section className="settings-section">
-        <h2>
-          <Download size={19} />
-          备份与恢复
-        </h2>
-        <p className="text-sm text-muted">
-          JSON
-          备份包含私密正文、草稿和历史，不包含账号令牌或整套番剧资料。恢复不会覆盖已有不同内容。
-        </p>
-        {automaticBackup && (
-          <div className="text-sm text-muted">
-            {automaticBackup.enabled ? (
-              <>
-                {automaticBackup.file && (
-                  <p className="break-all">自动备份位置 · {automaticBackup.file}</p>
-                )}
-                <p>
-                  上次成功备份 ·{' '}
-                  {automaticBackup.lastSuccess
-                    ? formatDate(automaticBackup.lastSuccess)
-                    : '尚未成功'}
-                </p>
-                {automaticBackup.error && <ErrorNotice message={automaticBackup.error} />}
-              </>
-            ) : (
-              <p>
-                自动备份未启用。在 .env 中将 PERSONAL_BACKUP_DIR
-                设为独立存储上的目录，然后重启服务。
-              </p>
-            )}
-          </div>
-        )}
-        <div className="settings-actions">
+
+      <div className="stat-tiles">
+        <div className="card card-shadow stat-tile">
+          <span className="side-label">已收录动画</span>
+          <strong>{health.data?.catalogCount.toLocaleString() ?? '…'}</strong>
+          <span className="side-sub">资料来自 Bangumi 归档与接口</span>
+        </div>
+        <div className="card card-shadow stat-tile">
+          <span className="side-label">可检索作品</span>
+          <strong>{health.data?.searchableCount.toLocaleString() ?? '…'}</strong>
+          <span className="side-sub">不含 R18 条目</span>
+        </div>
+        <div className="card card-shadow stat-tile tile-yellow">
+          <span className="side-label">数据库结构</span>
+          <strong>v{health.data?.schemaVersion ?? '…'}</strong>
+          <span className="side-sub">{local ? '个人记录保存在本机 SQLite' : '邀请制站点'}</span>
+        </div>
+      </div>
+      {health.error && <ErrorNotice message={health.error} retry={health.reload} />}
+
+      {account.mode === 'invite' && account.user && (
+        <section className="card data-section account-card">
+          <span className="avatar">{account.user.displayName[0]}</span>
+          <span className="account-text">
+            <strong>{account.user.displayName}</strong>
+            <span className="side-sub">
+              @{account.user.username}
+              {account.user.role === 'admin' ? ' · 管理员' : ''}
+            </span>
+          </span>
           <Button
+            variant="outline"
             disabled={busy}
             onClick={() =>
               void action(async () => {
-                download(
-                  `纸间放映-个人备份-${new Date().toISOString().slice(0, 10)}.json`,
-                  await api('/api/me/backup'),
-                );
-                setMessage('备份已生成，请妥善保管下载文件。');
+                account.apply(await logout(account.accountId));
               })
             }
           >
-            <Download size={16} />
-            下载个人备份
+            <LogOut size={16} />
+            退出登录
           </Button>
-          <label className="button button-outline">
-            <Upload size={16} />
-            选择备份文件
-            <input
-              className="sr-only"
-              aria-label="选择备份文件"
-              type="file"
-              accept=".json,application/json"
-              disabled={busy}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                setBackup(null);
-                setPlan(null);
-                if (file)
-                  void action(async () => {
-                    if (file.size > 16 * 1024 * 1024)
-                      throw new Error('网页恢复最多16MiB，更大的文件请使用命令行。');
-                    await prepare(JSON.parse(await file.text()), file.name);
-                  });
-              }}
-            />
-          </label>
-        </div>
-        {backup !== null && (
-          <div className="restore-plan">
-            <p>待恢复：{filename}</p>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => void action(() => restore(true))}
+        </section>
+      )}
+
+      {account.canPersonal && (
+        <section className="card data-section">
+          <div className="section-top">
+            <h2 className="section-heading">{statsYear} 年观感</h2>
+            <span className="stepper small">
+              <button type="button" aria-label="上一年" onClick={() => setStatsYear((y) => y - 1)}>
+                −
+              </button>
+              <span>{statsYear}</span>
+              <button
+                type="button"
+                aria-label="下一年"
+                disabled={statsYear >= new Date().getFullYear()}
+                onClick={() => setStatsYear((y) => y + 1)}
+              >
+                +
+              </button>
+            </span>
+          </div>
+          {stats.error ? (
+            <ErrorNotice message={stats.error} retry={stats.reload} />
+          ) : !total ? (
+            <p className="muted-line">这一年还没有标过观感的单集。</p>
+          ) : (
+            <div className="stats-layout">
+              <div
+                className="feel-bars"
+                role="img"
+                aria-label={`${statsYear} 年共 ${total} 集有观感`}
+              >
+                {[...feelings].reverse().map((f, i) => {
+                  const n = stats.data?.distribution[f.value] || 0;
+                  return (
+                    <div className="feel-bar-row" key={f.value}>
+                      <span className="feel-bar-label">
+                        <FeelFace value={f.value} size={20} />
+                        {f.label}
+                      </span>
+                      <span className="feel-bar-track">
+                        <span
+                          className={`feel-${feelings.length - 1 - i}`}
+                          style={{
+                            width: `${(n / maxFeel) * 100}%`,
+                            animationDelay: `${i * 0.06}s`,
+                          }}
+                        />
+                      </span>
+                      <span className="feel-bar-count">{n}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="ranking">
+                <h3>神回榜</h3>
+                {stats.data?.masterpieceRanking.length ? (
+                  <ol>
+                    {stats.data.masterpieceRanking.slice(0, 5).map((r) => (
+                      <li key={r.subjectId}>
+                        <a href={`#/subject/${r.subjectId}`}>{r.title}</a>
+                        <span>{r.count} 集</span>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="muted-line">还没有神回。</p>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {account.canPersonal && (
+        <section className="card data-section">
+          <h2 className="section-heading">备份与恢复</h2>
+          <p className="side-sub">
+            JSON
+            备份包含私密正文、草稿和发布历史，不包含账号令牌或整套番剧资料。恢复不会覆盖已有的不同内容。
+          </p>
+          {local && automaticBackup && (
+            <div
+              className={`backup-status${automaticBackup.enabled && !automaticBackup.error ? ' is-ok' : ''}`}
             >
-              预检恢复
+              <span className="backup-icon" aria-hidden="true">
+                {automaticBackup.enabled && !automaticBackup.error ? (
+                  <Check size={18} strokeWidth={3} />
+                ) : (
+                  '!'
+                )}
+              </span>
+              <span>
+                {automaticBackup.enabled ? (
+                  <>
+                    <strong>自动备份已开启 · 每 24 小时更新</strong>
+                    {automaticBackup.file && (
+                      <span className="break-all">{automaticBackup.file}</span>
+                    )}
+                    <span className="side-sub">
+                      上次成功：
+                      {automaticBackup.lastSuccess
+                        ? formatDate(automaticBackup.lastSuccess)
+                        : '尚未成功'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <strong>自动备份未启用</strong>
+                    <span className="side-sub">
+                      在 .env 中把 PERSONAL_BACKUP_DIR 设为另一块硬盘上的目录，然后重启服务。
+                    </span>
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+          {local && automaticBackup?.error && <ErrorNotice message={automaticBackup.error} />}
+          <div className="data-actions">
+            <Button
+              className="button-blue"
+              disabled={busy}
+              onClick={() =>
+                void action(async () => {
+                  download(
+                    `纸间放映-个人备份-${new Date().toISOString().slice(0, 10)}.json`,
+                    await api('/api/me/backup', personal),
+                  );
+                  setMessage('备份已生成，请妥善保管下载文件。');
+                })
+              }
+            >
+              <Download size={16} />
+              下载个人备份
             </Button>
-            {plan && (
-              <>
-                <p>
+            {local && (
+              <label className="button button-outline file-button">
+                <Upload size={16} />
+                选择备份文件恢复
+                <input
+                  aria-label="选择备份文件"
+                  type="file"
+                  accept=".json,application/json"
+                  disabled={busy}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    setBackup(null);
+                    setPlan(null);
+                    if (file)
+                      void action(async () => {
+                        if (file.size > 16 * 1024 * 1024)
+                          throw new Error('网页恢复最多16MiB，更大的文件请使用命令行。');
+                        await prepare(JSON.parse(await file.text()), file.name);
+                      });
+                  }}
+                />
+              </label>
+            )}
+          </div>
+          {!local && <p className="side-sub">邀请制站点不提供网页恢复，旧记录由维护者导入。</p>}
+          {backup !== null && (
+            <div className="restore-plan drop-in">
+              <ol className="steps">
+                {['选择文件', '预检', '写入'].map((label, i) => (
+                  <li
+                    key={label}
+                    className={step > i ? 'is-done' : step === i + 1 ? 'is-current' : ''}
+                  >
+                    <span>{step > i + 1 ? '✓' : i + 1}</span>
+                    {label}
+                  </li>
+                ))}
+              </ol>
+              <p>待恢复：{filename}</p>
+              {plan && (
+                <p className="plan-result">
                   预检通过：{plan.notes} 条笔记；新增记录{' '}
                   {Object.values(plan.inserted).reduce((a, b) => a + b, 0)} 条。尚未写入。
                 </p>
-                <Button disabled={busy} onClick={() => void action(() => restore(false))}>
-                  确认恢复为私密记录
+              )}
+              <div className="data-actions">
+                {!plan ? (
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void action(() => restore(true))}
+                  >
+                    预检恢复
+                  </Button>
+                ) : (
+                  <Button disabled={busy} onClick={() => void action(() => restore(false))}>
+                    确认恢复为私密记录
+                  </Button>
+                )}
+                <Button variant="ghost" onClick={() => setBackup(null)}>
+                  取消
                 </Button>
-              </>
-            )}
-          </div>
-        )}
-      </section>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {hasLegacy && (
-        <section className="settings-section">
-          <h2>检测到这个浏览器的旧版手账</h2>
-          <p>
+        <section className="card data-section paper">
+          <h2 className="section-heading">检测到这个浏览器的旧版手账</h2>
+          <p className="side-sub">
             旧版演示记录对应《葬送的芙莉莲》。迁移会按真实正篇集数匹配，保留原始浏览器数据，且不会自动公开；演示放送表的虚构“已看”状态不会迁移。
           </p>
-          <div className="settings-actions">
+          <div className="data-actions">
             <Button
               disabled={busy}
               onClick={() =>
                 void action(async () => {
                   const legacy = readLegacyBrowser();
-                  const value = legacy.library;
                   const result = await api<{ item: Subject }>(
                     '/api/integrations/bangumi/subjects/400602',
-                    { method: 'POST', body: {} },
+                    { method: 'POST', body: {}, ...personal },
                   );
-                  const drafts = legacy.drafts;
-                  const converted = await legacyBackup(value, result.item, drafts);
+                  const converted = await legacyBackup(legacy.library, result.item, legacy.drafts);
                   setBackup(converted);
                   setFilename('当前浏览器旧版手账');
                   setPlan(null);
@@ -280,59 +442,74 @@ export default function DataSettings({
           </div>
         </section>
       )}
-      <section className="settings-section">
-        <h2>
-          <RotateCcw size={19} />
-          回收站
-        </h2>
-        <p className="text-sm text-muted">删除的记录保留在这里。恢复后为私密状态，不会重新公开。</p>
-        {trash.error ? (
-          <ErrorNotice message={trash.error} retry={trash.reload} />
-        ) : trash.data?.items.length ? (
-          trash.data.items.map((row) => (
-            <div className="trash-row" key={row.id}>
-              <div>
-                <a href={`#/subject/${row.subjectId}`}>
-                  {row.subjectTitle} ·{' '}
-                  {row.scope === 'overall' ? '整体感想' : `第 ${row.episodeSort ?? '?'} 话`}
-                </a>
-                <p className="text-sm text-muted">删除于 {formatDate(row.deletedAt)}</p>
-              </div>
+
+      {account.canPersonal && (
+        <section className="card data-section">
+          <div className="section-top">
+            <h2 className="section-heading">
+              <RotateCcw size={20} aria-hidden="true" /> 回收站
+            </h2>
+            <span className="side-sub">恢复后为私密状态，不会重新公开</span>
+          </div>
+          {trash.error ? (
+            <ErrorNotice message={trash.error} retry={trash.reload} />
+          ) : trash.data?.items.length ? (
+            <div className="trash-list">
+              {trash.data.items.map((row) => (
+                <div className="trash-row" key={row.id}>
+                  <span className="sticker sticker-square">
+                    {row.scope === 'overall' ? '总评' : `第 ${row.episodeSort ?? '?'} 话`}
+                  </span>
+                  <span className="trash-text">
+                    <a href={`#/subject/${row.subjectId}`}>{row.subjectTitle}</a>
+                    {row.preview && <span className="side-sub line-clamp-1">{row.preview}</span>}
+                  </span>
+                  <span className="side-sub">删除于 {formatDate(row.deletedAt)}</span>
+                  <Button
+                    variant="outline"
+                    className="small"
+                    disabled={busy}
+                    onClick={() =>
+                      void action(async () => {
+                        await api(`/api/me/notes/${row.id}/restore`, {
+                          method: 'POST',
+                          body: { expectedVersion: row.version },
+                          ...personal,
+                        });
+                        setMessage('记录已恢复为私密。');
+                        onChanged();
+                      })
+                    }
+                  >
+                    恢复
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted-line">回收站空空的。</p>
+          )}
+          {(trash.data?.total || 0) > 20 && (
+            <div className="pagination">
+              <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>
+                上一页
+              </Button>
+              <span>{trash.data?.total || 0} 条</span>
               <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void action(async () => {
-                    await api(`/api/me/notes/${row.id}/restore`, {
-                      method: 'POST',
-                      body: { expectedVersion: row.version },
-                    });
-                    setMessage('记录已恢复为私密。');
-                    onChanged();
-                  })
-                }
+                variant="ghost"
+                disabled={page * 20 >= (trash.data?.total || 0)}
+                onClick={() => setPage((n) => n + 1)}
               >
-                恢复
+                下一页
               </Button>
             </div>
-          ))
-        ) : (
-          <Empty title="回收站是空的" />
-        )}
-        <div className="pagination">
-          <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>
-            上一页
-          </Button>
-          <span>{trash.data?.total || 0} 条</span>
-          <Button
-            variant="ghost"
-            disabled={page * 20 >= (trash.data?.total || 0)}
-            onClick={() => setPage((n) => n + 1)}
-          >
-            下一页
-          </Button>
-        </div>
-      </section>
+          )}
+        </section>
+      )}
+
+      {!account.canPersonal && (
+        <Empty title="登录后管理自己的记录" description="统计、备份和回收站都跟随账号。" />
+      )}
     </section>
   );
 }

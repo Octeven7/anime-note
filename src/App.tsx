@@ -1,5 +1,5 @@
 import { Component, useEffect, useState, type ReactNode } from 'react';
-import { BookOpen, CalendarDays, Sun, Moon, Search, Settings } from 'lucide-react';
+import { BookOpen, CalendarDays, Sun, Moon, Search, Database } from 'lucide-react';
 import Catalog from './Catalog';
 import Detail from './Detail';
 import NotesPage from './NotesPage';
@@ -9,7 +9,15 @@ import Recorder from './Recorder';
 import { api, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
-import type { Subject, Episode, Note, Progress } from './types';
+import { Bubbles, CatLogo } from './components/Brand';
+import type { Subject, Episode, Note, Progress, Page } from './types';
+
+const NAV = [
+  { url: '/catalog', label: '找番', icon: Search },
+  { url: '/library', label: '追番', icon: BookOpen },
+  { url: '/schedule', label: '放送表', icon: CalendarDays },
+  { url: '/settings', label: '数据', icon: Database },
+];
 interface Editor {
   subject: Subject;
   episode?: Episode;
@@ -94,6 +102,22 @@ export default function App() {
     }
   }
   const subjectId = path.startsWith('/subject/') ? path.slice(9) : null;
+  const isActive = (url: string) =>
+    path === url ||
+    (url === '/library' && (path.startsWith('/library/') || path === '/notes')) ||
+    (url === '/catalog' && !!subjectId);
+  // 气泡里的标签取自自己追番作品的标签；读取失败或数量不够时使用默认标签。
+  const collectionTags = useRemote<Page<Subject>>('bubble-tags', (signal) =>
+    api('/api/me/collections?page=1&limit=24', { signal }),
+  );
+  const bubbleTags = (() => {
+    const counts = new Map<string, number>();
+    for (const item of collectionTags.data?.items || [])
+      for (const tag of item.tags || [])
+        if (!/^\d{4}(年|年\d{1,2}月)?$/.test(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
+  })();
+  const bubbleCount = path === '/catalog' ? 10 : subjectId ? 4 : 6;
   let legacyNotice = false;
   try {
     legacyNotice =
@@ -113,54 +137,29 @@ export default function App() {
       </a>
       <header className="site-header">
         <div className="header-inner">
-          <button
-            className="wordmark"
-            onClick={() => navigate('/catalog')}
-            aria-label="纸间放映首页"
-          >
-            <span className="logo-mark">
-              <BookOpen size={21} />
-            </span>
-            <span>
-              纸间放映<small>AN ANIME JOURNAL</small>
-            </span>
+          <button className="wordmark" onClick={() => navigate('/catalog')} aria-label="纸间放映首页">
+            <CatLogo sleepy={dark} />
+            <span>纸间放映</span>
           </button>
-          <nav aria-label="主导航">
-            {[
-              { url: '/catalog', label: '找番', icon: Search },
-              { url: '/library', label: '追番', icon: BookOpen },
-              { url: '/schedule', label: '放送表', icon: CalendarDays },
-              { url: '/settings', label: '数据', icon: Settings },
-            ].map((n) => (
+          <nav className="main-nav" aria-label="主导航">
+            {NAV.map((n) => (
               <button
                 key={n.url}
-                className={
-                  path === n.url ||
-                  (n.url === '/library' && (path.startsWith('/library/') || path === '/notes')) ||
-                  (n.url === '/catalog' && !!subjectId)
-                    ? 'active'
-                    : ''
-                }
-                aria-label={n.label}
-                aria-current={
-                  path === n.url ||
-                  (n.url === '/library' && (path.startsWith('/library/') || path === '/notes'))
-                    ? 'page'
-                    : undefined
-                }
+                aria-current={isActive(n.url) ? 'page' : undefined}
                 onClick={() => navigate(n.url)}
               >
-                <n.icon size={17} />
+                <n.icon size={17} aria-hidden="true" />
                 <span>{n.label}</span>
               </button>
             ))}
           </nav>
           <div className="header-tools">
             <button
+              className="icon-button"
               aria-label={dark ? '切换亮色模式' : '切换暗色模式'}
               onClick={() => setDark(!dark)}
             >
-              {dark ? <Sun size={19} /> : <Moon size={19} />}
+              {dark ? <Sun size={20} /> : <Moon size={20} />}
             </button>
             <span className="avatar" title="本机个人模式">
               我
@@ -168,6 +167,7 @@ export default function App() {
           </div>
         </div>
       </header>
+      <Bubbles tags={bubbleTags} count={bubbleCount} />
       <main id="main" tabIndex={-1} className="page-shell">
         {error && <ErrorNotice message={error} />}
         {legacyNotice && (
@@ -179,20 +179,6 @@ export default function App() {
             ，原始数据会保留。
           </p>
         )}
-        <div className="breadcrumb">
-          我的手账 /{' '}
-          {subjectId
-            ? '作品详情'
-            : path === '/catalog'
-              ? '番剧资料库'
-              : path.startsWith('/library')
-                ? '我的追番'
-                : path === '/notes'
-                  ? '观看笔记'
-                  : path === '/schedule'
-                    ? '放送表'
-                    : '数据管理'}
-        </div>
         {subjectId ? (
           <Detail
             key={subjectId}
@@ -230,6 +216,18 @@ export default function App() {
           </span>
         </footer>
       </main>
+      <nav className="tab-bar" aria-label="主导航（手机）">
+        {NAV.map((n) => (
+          <button
+            key={n.url}
+            aria-current={isActive(n.url) ? 'page' : undefined}
+            onClick={() => navigate(n.url)}
+          >
+            <n.icon size={22} aria-hidden="true" />
+            {n.label}
+          </button>
+        ))}
+      </nav>
       {editor && (
         <EditorSurface
           key={editor.key}

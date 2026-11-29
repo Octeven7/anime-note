@@ -1,62 +1,95 @@
-import { useState } from 'react';
-import { Search, SlidersHorizontal, ChevronUp, ChevronDown } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Search, ChevronDown, X, Plus, Minus, Tag, SlidersHorizontal } from 'lucide-react';
 import { api, useRemote } from './lib/api';
 import type { Page, Subject } from './types';
 import { Button } from './components/ui/button';
 import { Poster, Empty, ErrorNotice, Skeleton } from './components/common';
 import { stepYear, scoreRangeError } from './lib/catalogFilters';
+
+const STATUS_LABEL: Record<string, string> = {
+  wish: '想看',
+  doing: '在看',
+  done: '看完',
+  hold: '搁置',
+  dropped: '弃番',
+};
+const QUARTERS = ['冬', '春', '夏', '秋'];
+const CATEGORIES = ['TV', 'OVA', '剧场版', '短片', 'WEB', '动态漫画'];
+const SORTS: [string, string][] = [
+  ['score', '评分'],
+  ['votes', '评分人数'],
+  ['date', '首播日期'],
+  ['name', '名称'],
+];
+const RECENT_KEY = 'paper-screen:recent-searches';
+const MAX_TAGS = 10;
+
 export function SubjectGrid({ items }: { items: Subject[] }) {
   return (
     <div className="catalog-grid">
       {items.map((s, index) => (
         <a className="catalog-card" href={`#/subject/${s.id}`} key={s.id}>
-          <Poster
-            url={s.image_url}
-            bangumiId={s.bangumi_id}
-            title={s.name_cn || s.name}
-            priority={index < 5}
-          />
-          <div className="catalog-card-meta">
-            <span>{s.air_date?.slice(0, 4) || '年份待定'}</span>
-            <span>
-              {s.score === null || s.score === 0 ? (
-                '暂无评分'
-              ) : (
-                <>
-                  <strong>{s.score.toFixed(1)}</strong>{' '}
-                  <small>
-                    {s.rating_count === null ? '' : `${s.rating_count.toLocaleString()} 人`}
-                  </small>
-                </>
-              )}
-            </span>
+          <div className="catalog-poster">
+            <Poster
+              url={s.image_url}
+              bangumiId={s.bangumi_id}
+              title={s.name_cn || s.name}
+              priority={index < 5}
+            />
+            {s.status && (
+              <span className={`status-sticker status-${s.status}`}>
+                {STATUS_LABEL[s.status]}
+              </span>
+            )}
           </div>
-          <h2 className="line-clamp-2" title={s.name_cn || s.name}>
-            {s.name_cn || s.name}
-          </h2>
-          {s.status && (
-            <p className="text-sm text-muted">
-              {
-                (
-                  {
-                    wish: '想看',
-                    doing: '在看',
-                    done: '看完',
-                    hold: '搁置',
-                    dropped: '弃番',
-                  } as Record<string, string>
-                )[s.status]
-              }{' '}
-              {(s.status === 'doing' || s.status === 'hold') && ` · 已看 ${s.watched || 0} 集`}
-              {s.myScore !== null && s.myScore !== undefined ? ` · 我的评分 ${s.myScore}` : ''}
+          <div className="catalog-card-body">
+            <h2 className="line-clamp-2" title={s.name_cn || s.name}>
+              {s.name_cn || s.name}
+            </h2>
+            <p className="catalog-card-meta">
+              <span>{s.air_date?.slice(0, 4) || '年份待定'}</span>
+              <span>
+                {s.score === null || s.score === 0 ? (
+                  '暂无评分'
+                ) : (
+                  <>
+                    <strong>{s.score.toFixed(1)}</strong>
+                    {s.rating_count === null ? '' : ` · ${s.rating_count.toLocaleString()} 人`}
+                  </>
+                )}
+              </span>
             </p>
-          )}
-          <p className="catalog-original line-clamp-1">{s.name_cn ? s.name : ' '}</p>
+            {s.status && (
+              <p className="catalog-card-mine">
+                {STATUS_LABEL[s.status]}
+                {(s.status === 'doing' || s.status === 'hold') && ` · 已看 ${s.watched || 0} 集`}
+                {s.myScore !== null && s.myScore !== undefined ? ` · 我的评分 ${s.myScore}` : ''}
+              </p>
+            )}
+          </div>
         </a>
       ))}
     </div>
   );
 }
+
+function readRecent(): string[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string').slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+function rememberSearch(text: string) {
+  try {
+    const next = [text, ...readRecent().filter((x) => x !== text)].slice(0, 6);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+type Panel = 'year' | 'quarter' | 'category' | 'score' | 'sort' | null;
+
 export default function Catalog({
   query,
   navigate,
@@ -65,88 +98,145 @@ export default function Catalog({
   navigate: (url: string) => void;
 }) {
   const p = new URLSearchParams(query);
+  const initialQuarter = Number(p.get('quarter') || 0);
   const [q, setQ] = useState(p.get('q') || ''),
     [year, setYear] = useState(p.get('year') || ''),
-    [quarter, setQuarter] = useState(p.get('quarter') || ''),
+    [quarters, setQuarters] = useState<number[]>(initialQuarter ? [initialQuarter] : []),
+    [category, setCategory] = useState(p.get('category') || ''),
     [score, setScore] = useState(p.get('minScore') || ''),
     [maxScore, setMaxScore] = useState(p.get('maxScore') || ''),
-    [filterError, setFilterError] = useState(''),
     [votes, setVotes] = useState(p.get('minVotes') ?? ''),
-    [tag, setTag] = useState(p.getAll('tag').join('，')),
-    [sort, setSort] = useState(p.get('sort') || 'score');
+    [tags, setTags] = useState<string[]>(p.getAll('tag')),
+    [tagDraft, setTagDraft] = useState(''),
+    [sort, setSort] = useState(p.get('sort') || 'score'),
+    [panel, setPanel] = useState<Panel>(null),
+    [sheetOpen, setSheetOpen] = useState(false),
+    [filterError, setFilterError] = useState(''),
+    [suggestOpen, setSuggestOpen] = useState(false),
+    [recent, setRecent] = useState(readRecent);
+  const searchRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!suggestOpen) return;
+    const close = (e: MouseEvent) => {
+      if (!searchRef.current?.contains(e.target as Node)) setSuggestOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [suggestOpen]);
+
   const effective = new URLSearchParams(query);
   effective.set('limit', '25');
   const result = useRemote<Page<Subject>>(effective.toString(), (signal) =>
     api(`/api/catalog?${effective}`, { signal }),
   );
   const page = result.data?.page || Number(p.get('page') || 1);
-  const apply = () => {
-    const error = scoreRangeError(score, maxScore);
+
+  // 后端目前只接受一个季度。全选或都不选等于全年；选两到三个只提示，不发请求、不合并结果。
+  const partialQuarters = quarters.length > 1 && quarters.length < 4;
+  const quarterParam = year && quarters.length === 1 ? String(quarters[0]) : '';
+
+  function apply(next: { tags?: string[]; q?: string } = {}) {
+    const error = partialQuarters
+      ? '暂时只能选一个季度，或者四季全选（等于全年）。多季度合并检索还需要后端支持。'
+      : scoreRangeError(score, maxScore);
     setFilterError(error);
-    if (error) return;
-    const next = new URLSearchParams();
-    if (q.trim()) next.set('q', q.trim());
-    if (year) next.set('year', year);
-    if (year && quarter) next.set('quarter', quarter);
-    if (score) next.set('minScore', score);
-    if (maxScore) next.set('maxScore', maxScore);
-    if (votes !== '') next.set('minVotes', votes);
-    for (const t of tag
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean))
-      next.append('tag', t);
-    next.set('sort', sort);
-    navigate(`/catalog?${next}`);
+    if (error) return false;
+    const text = (next.q ?? q).trim();
+    const params = new URLSearchParams();
+    if (text) params.set('q', text);
+    if (year) params.set('year', year);
+    if (quarterParam) params.set('quarter', quarterParam);
+    if (category) params.set('category', category);
+    if (score) params.set('minScore', score);
+    if (maxScore) params.set('maxScore', maxScore);
+    if (votes !== '') params.set('minVotes', votes);
+    for (const t of next.tags ?? tags) params.append('tag', t);
+    params.set('sort', sort);
+    if (text) {
+      rememberSearch(text);
+      setRecent(readRecent());
+    }
+    navigate(`/catalog?${params}`);
+    return true;
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setSuggestOpen(false);
+    apply();
+  }
+  function addTag(raw: string) {
+    const t = raw.replace(/^#/, '').trim();
+    if (!t || t.length > 50 || tags.includes(t) || tags.length >= MAX_TAGS) return;
+    const next = [...tags, t];
+    setTags(next);
+    setTagDraft('');
+    apply({ tags: next });
+  }
+  function removeTag(t: string) {
+    const next = tags.filter((x) => x !== t);
+    setTags(next);
+    apply({ tags: next });
+  }
+  function closePanel() {
+    if (apply()) setPanel(null);
+  }
+  const toggle = (name: Exclude<Panel, null>) => {
+    if (name === 'quarter' && !year) {
+      setPanel('year');
+      return;
+    }
+    setPanel((cur) => (cur === name ? null : name));
   };
-  const turn = (n: number) => {
-    const next = new URLSearchParams(query);
-    next.set('page', String(n));
-    navigate(`/catalog?${next}`);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-  return (
-    <section>
-      <div className="page-heading">
-        <p className="eyebrow text-brand">THE ANIME INDEX</p>
-        <h1>下一段故事，从这里开始。</h1>
-        <p>翻一翻资料库，找到值得留在手账里的作品。</p>
-      </div>
-      <form
-        className="catalog-search"
-        onSubmit={(e) => {
-          e.preventDefault();
-          apply();
-        }}
-      >
-        <label className="search-box">
-          <Search size={19} />
-          <input
-            aria-label="搜索番剧"
-            placeholder="中文名、原名或别名……"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-        </label>
-        <Button type="submit">搜索番剧</Button>
-      </form>
-      <details className="filters">
-        <summary>
-          <SlidersHorizontal size={15} />
-          筛选与排序
-        </summary>
-        <div className="filter-fields">
-          <label>
-            首播年份
-            <span className="year-stepper">
+  const quarterLabel = !year
+    ? '先选年份'
+    : quarters.length === 0 || quarters.length === 4
+      ? '全年'
+      : quarters
+          .slice()
+          .sort()
+          .map((n) => QUARTERS[n - 1])
+          .join('·');
+  const scoreLabel =
+    score || maxScore ? `${score || 0} – ${maxScore || 10}` : votes !== '' ? '不限' : '不限';
+  const chips: [Exclude<Panel, null | 'sort'>, string, string, boolean][] = [
+    ['year', '年份', year || '不限', !!year],
+    ['quarter', '季度', quarterLabel, !!quarterParam || partialQuarters],
+    ['category', '类型', category || '全部', !!category],
+    ['score', '评分', scoreLabel, !!(score || maxScore || votes !== '')],
+  ];
+  // 推荐标签：从当前这页结果里统计出现最多、还没选中的标签（后端没有热门标签接口）。
+  const suggestedTags = (() => {
+    const counts = new Map<string, number>();
+    for (const s of result.data?.items || [])
+      for (const t of s.tags || [])
+        if (!tags.includes(t) && !/^\d{4}/.test(t) && t.length <= 8)
+          counts.set(t, (counts.get(t) || 0) + 1);
+    return [...counts]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([t]) => t);
+  })();
+  const typed = q.trim().replace(/^#/, '');
+  function renderPanel(name: Exclude<Panel, null>) {
+    switch (name) {
+      case 'year':
+        return (
+          <>
+            <span className="filter-panel-label">首播年份</span>
+            <span className="stepper">
+              <button
+                type="button"
+                aria-label="减少首播年份"
+                onClick={() => setYear(stepYear(year, -1))}
+              >
+                <Minus size={16} />
+              </button>
               <input
                 aria-label="首播年份"
-                type="number"
-                min="1900"
-                max="2200"
-                placeholder="全部年份"
+                inputMode="numeric"
+                placeholder="不限"
                 value={year}
-                onChange={(e) => setYear(e.target.value)}
+                onChange={(e) => setYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
                 onKeyDown={(event) => {
                   if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
                     event.preventDefault();
@@ -154,124 +244,353 @@ export default function Catalog({
                   }
                 }}
               />
-              <span className="year-stepper-buttons">
-                <button
-                  type="button"
-                  aria-label="增加首播年份"
-                  onClick={() => setYear(stepYear(year, 1))}
-                >
-                  <ChevronUp size={13} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="减少首播年份"
-                  onClick={() => setYear(stepYear(year, -1))}
-                >
-                  <ChevronDown size={13} />
-                </button>
-              </span>
+              <button
+                type="button"
+                aria-label="增加首播年份"
+                onClick={() => setYear(stepYear(year, 1))}
+              >
+                <Plus size={16} />
+              </button>
             </span>
-          </label>
-          <label>
-            季度
-            <select
-              aria-label="季度"
-              value={quarter}
-              onChange={(e) => setQuarter(e.target.value)}
-              disabled={!year}
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setYear('');
+                setQuarters([]);
+              }}
             >
-              <option value="">全年</option>
-              {['冬 · 1—3 月', '春 · 4—6 月', '夏 · 7—9 月', '秋 · 10—12 月'].map((s, i) => (
-                <option value={i + 1} key={s}>
-                  {s}
-                </option>
+              不限年份
+            </button>
+          </>
+        );
+      case 'quarter':
+        return (
+          <>
+            <span className="filter-panel-label">季度</span>
+            <span className="choice-row">
+              {QUARTERS.map((label, i) => (
+                <button
+                  type="button"
+                  key={label}
+                  aria-pressed={quarters.includes(i + 1)}
+                  onClick={() =>
+                    setQuarters((list) =>
+                      list.includes(i + 1) ? list.filter((n) => n !== i + 1) : [...list, i + 1],
+                    )
+                  }
+                >
+                  {label}
+                </button>
               ))}
-            </select>
-          </label>
-          <fieldset className="score-range-field">
-            <legend>评分范围（含两端）</legend>
-            <div className="score-range-inputs">
+            </span>
+            <span className="filter-hint">可多选，再点一次取消；全选或都不选即全年</span>
+          </>
+        );
+      case 'category':
+        return (
+          <>
+            <span className="filter-panel-label">类型</span>
+            <span className="choice-row">
+              {['', ...CATEGORIES].map((c) => (
+                <button
+                  type="button"
+                  key={c || 'all'}
+                  aria-pressed={category === c}
+                  onClick={() => setCategory(c)}
+                >
+                  {c || '全部'}
+                </button>
+              ))}
+            </span>
+          </>
+        );
+      case 'score':
+        return (
+          <>
+            <span className="filter-panel-label">Bangumi 评分</span>
+            <span className="range-inputs">
               <input
                 aria-label="最低评分"
-                type="number"
                 inputMode="decimal"
-                min="0"
-                max="10"
-                step="0.1"
-                placeholder="最低分"
+                placeholder="0"
                 value={score}
-                onChange={(event) => {
-                  setScore(event.target.value);
+                onChange={(e) => {
+                  setScore(e.target.value);
                   setFilterError('');
                 }}
               />
-              <span aria-hidden="true">—</span>
+              <span aria-hidden="true">–</span>
               <input
                 aria-label="最高评分"
-                type="number"
                 inputMode="decimal"
-                min="0"
-                max="10"
-                step="0.1"
-                placeholder="最高分"
+                placeholder="10"
                 value={maxScore}
-                onChange={(event) => {
-                  setMaxScore(event.target.value);
+                onChange={(e) => {
+                  setMaxScore(e.target.value);
                   setFilterError('');
                 }}
               />
+            </span>
+            <label className="votes-field">
+              至少评分人数
+              <input
+                inputMode="numeric"
+                placeholder={q.trim() ? '不限' : '默认 100'}
+                value={votes}
+                onChange={(e) => setVotes(e.target.value.replace(/\D/g, ''))}
+              />
+            </label>
+            <span className="filter-hint">0–10，可带一位小数，含两端</span>
+          </>
+        );
+      case 'sort':
+        return (
+          <>
+            <span className="filter-panel-label">排序</span>
+            <span className="choice-row">
+              {SORTS.map(([value, label]) => (
+                <button
+                  type="button"
+                  key={value}
+                  aria-pressed={sort === value}
+                  onClick={() => setSort(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </span>
+          </>
+        );
+    }
+  }
+
+
+  return (
+    <section className="catalog-page pass">
+      <div className="catalog-hero pass">
+        <h1 className="page-title">今天想看点什么？</h1>
+        <p className="page-lead">
+          一个搜索框同时匹配番名、别名和标签文字；想精确按标签筛选，在下方添加标签。
+        </p>
+        <div className="catalog-search-wrap" ref={searchRef}>
+          <form className="catalog-search" onSubmit={submit} role="search">
+            <Search size={22} aria-hidden="true" />
+            <input
+              aria-label="搜索番剧"
+              placeholder="番名、别名或标签文字…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onFocus={() => setSuggestOpen(true)}
+              onKeyDown={(e) => e.key === 'Escape' && setSuggestOpen(false)}
+            />
+            <Button type="submit" className="button-blue">
+              搜索
+            </Button>
+          </form>
+          {suggestOpen && (recent.length > 0 || typed) && (
+            <div className="search-suggest drop-in">
+              {typed && (
+                <div className="suggest-group">
+                  <button type="button" className="suggest-row" onClick={() => apply()}>
+                    <Search size={16} aria-hidden="true" />
+                    搜索包含「{typed}」的番名、别名或标签
+                  </button>
+                  <button
+                    type="button"
+                    className="suggest-row suggest-tag"
+                    disabled={tags.includes(typed) || tags.length >= MAX_TAGS}
+                    onClick={() => {
+                      setQ('');
+                      setSuggestOpen(false);
+                      addTag(typed);
+                    }}
+                  >
+                    <Tag size={16} aria-hidden="true" />按标签 #{typed} 精确筛选
+                  </button>
+                </div>
+              )}
+              {recent.length > 0 && (
+                <div className="suggest-group">
+                  <span className="suggest-label">最近搜索</span>
+                  <div className="suggest-chips">
+                    {recent.map((r) => (
+                      <button
+                        type="button"
+                        key={r}
+                        onClick={() => {
+                          setQ(r);
+                          setSuggestOpen(false);
+                          apply({ q: r });
+                        }}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          </fieldset>
-          <label>
-            至少评分人数
-            <input
-              aria-label="至少评分人数"
-              placeholder={q.trim() ? '不限人数' : '默认100人'}
-              type="number"
-              min="0"
-              max="1000000000"
-              value={votes}
-              onChange={(e) => setVotes(e.target.value)}
-            />
-          </label>
-          <label className="tag-field">
-            标签（同时满足）
-            <input
-              aria-label="标签"
-              placeholder="奇幻，冒险"
-              value={tag}
-              onChange={(e) => setTag(e.target.value)}
-            />
-          </label>
-          <label>
-            排序
-            <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value)}>
-              <option value="score">社区评分（精确均分）</option>
-              <option value="votes">评分人数</option>
-              <option value="date">首播时间</option>
-              <option value="name">名称</option>
-            </select>
-          </label>
+          )}
         </div>
-        {filterError && (
-          <p role="alert" className="error text-sm mt-3">
+      </div>
+
+      <div className="filter-card card">
+        <button
+          type="button"
+          className="filter-summary"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
+        >
+          <SlidersHorizontal size={20} aria-hidden="true" />
+          <span className="filter-summary-text">
+            <strong>筛选与排序</strong>
+            <span>
+              {chips
+                .filter(([, , , on]) => on)
+                .map(([, label, value]) => `${label} ${value}`)
+                .concat(`按${SORTS.find(([v]) => v === sort)?.[1] || '评分'}`)
+                .join(' · ')}
+            </span>
+          </span>
+          {chips.some(([, , , on]) => on) && (
+            <span className="filter-count">{chips.filter(([, , , on]) => on).length}</span>
+          )}
+        </button>
+        <div className="filter-row filter-chips-row">
+          <span className="filter-title">筛选</span>
+          {chips.map(([name, label, value, on]) => (
+            <button
+              type="button"
+              key={name}
+              className={`filter-chip${on ? ' is-set' : ''}${panel === name ? ' is-open' : ''}`}
+              aria-expanded={panel === name}
+              onClick={() => toggle(name)}
+            >
+              <span className="filter-chip-key">{label}</span>
+              {value}
+              <ChevronDown size={14} aria-hidden="true" />
+            </button>
+          ))}
+          <span className="filter-spacer" />
+          <button
+            type="button"
+            className={`filter-chip${panel === 'sort' ? ' is-open' : ''}`}
+            aria-expanded={panel === 'sort'}
+            onClick={() => toggle('sort')}
+          >
+            <span className="filter-chip-key">排序</span>
+            {SORTS.find(([v]) => v === sort)?.[1] || '评分'}
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+        </div>
+
+        {panel && (
+          <div className="filter-panel filter-popover drop-in" key={panel}>
+            {renderPanel(panel)}
+            <span className="filter-spacer" />
+            <Button type="button" className="button-blue" onClick={closePanel}>
+              完成
+            </Button>
+          </div>
+        )}
+        {sheetOpen && (
+          <div className="sheet-backdrop" onClick={() => setSheetOpen(false)}>
+            <div
+              className="filter-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="筛选与排序"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="sheet-handle" aria-hidden="true" />
+              <div className="sheet-head">
+                <h2 className="font-display">筛选与排序</h2>
+                <button type="button" className="link-button" onClick={() => navigate('/catalog')}>
+                  全部重置
+                </button>
+              </div>
+              {(['year', 'quarter', 'category', 'score', 'sort'] as const).map((name) => (
+                <div className="sheet-section" key={name}>
+                  {renderPanel(name)}
+                </div>
+              ))}
+              {filterError && (
+                <p role="alert" className="filter-error">
+                  {filterError}
+                </p>
+              )}
+              <Button
+                type="button"
+                className="button-blue"
+                onClick={() => {
+                  if (apply()) setSheetOpen(false);
+                }}
+              >
+                查看结果
+              </Button>
+            </div>
+          </div>
+        )}
+        {filterError && !sheetOpen && (
+          <p role="alert" className="filter-error">
             {filterError}
           </p>
         )}
-        <div className="flex gap-2 mt-3">
-          <Button variant="outline" onClick={apply}>
-            应用筛选
-          </Button>
-          <Button variant="ghost" onClick={() => navigate('/catalog')}>
-            清除筛选
-          </Button>
+
+        <div className="filter-row tag-row">
+          <span className="filter-title">标签</span>
+          {tags.map((t) => (
+            <button
+              type="button"
+              key={t}
+              className="sticker tag-chip"
+              aria-label={`移除标签 ${t}`}
+              onClick={() => removeTag(t)}
+            >
+              #{t}
+              <X size={14} aria-hidden="true" />
+            </button>
+          ))}
+          {tags.length < MAX_TAGS && (
+            <form
+              className="tag-add"
+              onSubmit={(e) => {
+                e.preventDefault();
+                addTag(tagDraft);
+              }}
+            >
+              <input
+                aria-label="添加标签"
+                placeholder="+ 添加标签"
+                value={tagDraft}
+                onChange={(e) => setTagDraft(e.target.value)}
+              />
+            </form>
+          )}
+          {suggestedTags.length > 0 && <span className="filter-hint">当前结果里常见：</span>}
+          {suggestedTags.map((t) => (
+            <button type="button" key={t} className="tag-suggest" onClick={() => addTag(t)}>
+              + {t}
+            </button>
+          ))}
+          {(tags.length > 0 || query) && (
+            <button type="button" className="link-button" onClick={() => navigate('/catalog')}>
+              清除全部条件
+            </button>
+          )}
         </div>
-      </details>
+      </div>
+
       <div className="results-heading">
-        <span>
+        <h2 className="font-display">
           {result.data ? `找到 ${result.data.total.toLocaleString()} 部动画` : '正在检索资料库……'}
+        </h2>
+        <span>
+          {q.trim() || query.includes('minVotes')
+            ? '本地检索 · 资料来自 Bangumi'
+            : '未输入关键词时只列出评分人数 ≥ 100 的作品 · 资料来自 Bangumi'}
         </span>
-        <span>本地检索 · 资料来自 Bangumi</span>
       </div>
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
@@ -281,7 +600,15 @@ export default function Catalog({
         <>
           <SubjectGrid items={result.data.items} />
           <div className="pagination">
-            <Button variant="outline" disabled={page <= 1} onClick={() => turn(page - 1)}>
+            <Button
+              variant="outline"
+              disabled={page <= 1}
+              onClick={() => {
+                const next = new URLSearchParams(query);
+                next.set('page', String(page - 1));
+                navigate(`/catalog?${next}`);
+              }}
+            >
               上一页
             </Button>
             <span>
@@ -290,7 +617,11 @@ export default function Catalog({
             <Button
               variant="outline"
               disabled={page * 25 >= result.data.total}
-              onClick={() => turn(page + 1)}
+              onClick={() => {
+                const next = new URLSearchParams(query);
+                next.set('page', String(page + 1));
+                navigate(`/catalog?${next}`);
+              }}
             >
               下一页
             </Button>

@@ -37,9 +37,7 @@ export function SubjectGrid({ items }: { items: Subject[] }) {
               priority={index < 5}
             />
             {s.status && (
-              <span className={`status-sticker status-${s.status}`}>
-                {STATUS_LABEL[s.status]}
-              </span>
+              <span className={`status-sticker status-${s.status}`}>{STATUS_LABEL[s.status]}</span>
             )}
           </div>
           <div className="catalog-card-body">
@@ -100,9 +98,14 @@ export default function Catalog({
   const p = new URLSearchParams(query);
   const [q, setQ] = useState(p.get('q') || ''),
     [year, setYear] = useState(p.get('year') || ''),
-    [quarters, setQuarters] = useState<number[]>(
-      [...new Set(p.getAll('quarter').map(Number).filter((n) => [1, 2, 3, 4].includes(n)))],
-    ),
+    [quarters, setQuarters] = useState<number[]>([
+      ...new Set(
+        p
+          .getAll('quarter')
+          .map(Number)
+          .filter((n) => [1, 2, 3, 4].includes(n)),
+      ),
+    ]),
     [category, setCategory] = useState(p.get('category') || ''),
     [score, setScore] = useState(p.get('minScore') || ''),
     [maxScore, setMaxScore] = useState(p.get('maxScore') || ''),
@@ -210,17 +213,19 @@ export default function Catalog({
     .map(({ tag }) => tag)
     .filter((tag) => !tags.includes(tag))
     .slice(0, 6);
-  const suggestedTags = suggestions ?? (() => {
-    const counts = new Map<string, number>();
-    for (const s of result.data?.items || [])
-      for (const t of s.tags || [])
-        if (!tags.includes(t) && !/^\d{4}/.test(t) && t.length <= 8)
-          counts.set(t, (counts.get(t) || 0) + 1);
-    return [...counts]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([t]) => t);
-  })();
+  const suggestedTags =
+    suggestions ??
+    (() => {
+      const counts = new Map<string, number>();
+      for (const s of result.data?.items || [])
+        for (const t of s.tags || [])
+          if (!tags.includes(t) && !/^\d{4}/.test(t) && t.length <= 8)
+            counts.set(t, (counts.get(t) || 0) + 1);
+      return [...counts]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([t]) => t);
+    })();
   const typed = q.trim().replace(/^#/, '');
   function renderPanel(name: Exclude<Panel, null>) {
     switch (name) {
@@ -370,7 +375,6 @@ export default function Catalog({
     }
   }
 
-
   return (
     <section className="catalog-page pass">
       <div className="catalog-hero pass">
@@ -411,7 +415,8 @@ export default function Catalog({
                       addTag(typed);
                     }}
                   >
-                    <Tag size={16} aria-hidden="true" />按标签 #{typed} 精确筛选
+                    <Tag size={16} aria-hidden="true" />
+                    按标签 #{typed} 精确筛选
                   </button>
                 </div>
               )}

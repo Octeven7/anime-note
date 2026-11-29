@@ -1,14 +1,27 @@
 import { useState } from 'react';
-import { PenLine, Check, Bookmark, RefreshCw, ShieldAlert, ExternalLink } from 'lucide-react';
+import {
+  PenLine,
+  Check,
+  Bookmark,
+  RefreshCw,
+  ShieldAlert,
+  ExternalLink,
+  ArrowLeft,
+  Heart,
+  MessageCircle,
+  ChevronDown,
+} from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from './components/ui/tabs';
-import { Poster, Feel, Empty, ErrorNotice, Skeleton, SectionTitle } from './components/common';
+import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
+import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
+import { useAccount, usePersonalScope } from './components/Account';
 import { useSubject } from './lib/useSubject';
-import type { Subject, Episode, Note, Progress, Ratings, Feeling, Impression, Page } from './types';
+import type { Subject, Episode, Note, Progress, Impression, Page } from './types';
+
 const refreshLabels = {
   all: '全部资料',
   ratings: '评分人数与分布',
@@ -17,6 +30,42 @@ const refreshLabels = {
   staff: '制作人员',
   metadata: '简介与基础资料',
 };
+const STATUS: [string, string][] = [
+  ['wish', '想看'],
+  ['doing', '在看'],
+  ['done', '看完'],
+  ['hold', '搁置'],
+  ['dropped', '弃番'],
+];
+const TABS: [Tab, string][] = [
+  ['summary', '概览'],
+  ['episodes', '章节'],
+  ['cast', '角色与声优'],
+  ['notes', '我的笔记'],
+];
+type Tab = 'summary' | 'episodes' | 'cast' | 'notes';
+const TAG_COLORS = [
+  'var(--pink-soft)',
+  'var(--green-soft)',
+  'var(--yellow-soft)',
+  'var(--blue-soft)',
+  'var(--purple-soft)',
+];
+
+/** 标签里去掉年份、季度和与平台、制作公司重复的项，并按繁简/大小写去重。 */
+function cleanTags(s: Subject, studio: string) {
+  const noise = new Set(
+    [s.platform, 'tv', 'TV', '动画', 'TV动画', ...studio.split(' / ')].map((x) => x?.toLowerCase()),
+  );
+  const seen = new Set<string>();
+  return s.tags.filter((t) => {
+    const key = t.trim().toLowerCase();
+    if (!key || noise.has(key) || /^\d{4}(年(\d{1,2}月)?)?$/.test(key)) return false;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 export default function Detail({
   id,
@@ -31,55 +80,59 @@ export default function Detail({
   onRecord: (s: Subject, e?: Episode, n?: Note) => void;
   onEdit: (n: Note) => void;
 }) {
-  const [refreshSection, setRefreshSection] = useState<keyof typeof refreshLabels>('all');
-  const [tab, setTab] = useState('summary'),
+  const account = useAccount();
+  const scope = usePersonalScope();
+  const [tab, setTab] = useState<Tab>('summary'),
     [extras, setExtras] = useState(false),
     [visible, setVisible] = useState(50),
     [castLimit, setCastLimit] = useState(12),
     [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false),
+    [refreshOpen, setRefreshOpen] = useState(false),
+    [selectedId, setSelectedId] = useState<string | undefined>(),
     [watchBusy, setWatchBusy] = useState<string | null>(null);
   const detail = useSubject(id);
-  const personal = useRemote<{
-    progress: Progress;
-    ratings: Ratings;
-    summary: {
-      episodes: {
-        episodeId: string;
-        noteCount: number;
-        feeling: Feeling | null;
-        spoiler: boolean;
-      }[];
-    };
-  }>(`${id}:${revision}`, async (signal) => {
-    const [progress, ratings, summary] = await Promise.all([
-      api<Progress>(`/api/me/subjects/${id}/progress`, { signal }),
-      api<Ratings>(`/api/me/subjects/${id}/ratings`, { signal }),
-      api<{
-        episodes: {
-          episodeId: string;
-          noteCount: number;
-          feeling: Feeling | null;
-          spoiler: boolean;
-        }[];
-      }>(`/api/me/subjects/${id}/notebook`, { signal }),
-    ]);
-    return { progress, ratings, summary };
-  });
+  const personal = useRemote<{ progress: Progress; summary: { episodes: EpisodeSummary[] } }>(
+    `${id}:${revision}`,
+    async (signal, ctx) => {
+      const [progress, summary] = await Promise.all([
+        api<Progress>(`/api/me/subjects/${id}/progress`, { signal, accountId: ctx.accountId }),
+        api<{ episodes: EpisodeSummary[] }>(`/api/me/subjects/${id}/notebook`, {
+          signal,
+          accountId: ctx.accountId,
+        }),
+      ]);
+      return { progress, summary };
+    },
+    scope,
+  );
+  const community = useRemote<{
+    available: boolean;
+    count: number | null;
+    score: number | null;
+    minimum: number;
+  }>(`community:${id}`, (signal) => api(`/api/catalog/${id}/community-rating`, { signal }));
   const s = detail.data;
   const progress = personal.data?.progress;
   const collectionStatus = progress?.collection?.status;
-  const showProgress = collectionStatus === 'doing' || collectionStatus === 'hold';
   const mainEpisodes = s?.episodes?.filter((e) => e.type === 0) || [],
     episodes = extras ? s?.episodes || [] : mainEpisodes;
   const watched = new Set(progress?.episodes.filter((e) => e.watched).map((e) => e.episode_id));
-  const next =
-    mainEpisodes.find((e) => !watched.has(e.id)) || mainEpisodes[mainEpisodes.length - 1];
+  const watchedCount = mainEpisodes.filter((e) => watched.has(e.id)).length;
+  const next = mainEpisodes.find((e) => !watched.has(e.id));
+  const summary = new Map((personal.data?.summary.episodes || []).map((e) => [e.episodeId, e]));
+  const selected = mainEpisodes.find((e) => e.id === selectedId);
+  const personalWrite = { accountId: account.accountId };
+
   async function setStatus(status: string | null) {
     setBusy(true);
     setMessage('');
     try {
-      await api(`/api/me/subjects/${id}/collection`, { method: 'PUT', body: { status } });
+      await api(`/api/me/subjects/${id}/collection`, {
+        method: 'PUT',
+        body: { status },
+        ...personalWrite,
+      });
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);
@@ -94,6 +147,7 @@ export default function Detail({
       await api(`/api/me/subjects/${id}/episodes/${ep.id}`, {
         method: 'PUT',
         body: { watched: !watched.has(ep.id) },
+        ...personalWrite,
       });
       onChanged();
     } catch (e) {
@@ -102,14 +156,15 @@ export default function Detail({
       setWatchBusy(null);
     }
   }
-  async function refresh() {
+  async function refresh(section: keyof typeof refreshLabels = 'all') {
     if (!s) return;
     setBusy(true);
+    setRefreshOpen(false);
     setMessage('');
     try {
       const result = await api<{ results: { section: keyof typeof refreshLabels; ok: boolean }[] }>(
         `/api/integrations/bangumi/subjects/${s.bangumi_id}/refresh`,
-        { method: 'POST', body: { section: refreshSection } },
+        { method: 'POST', body: { section }, ...personalWrite },
       );
       setMessage(
         result.results
@@ -126,15 +181,16 @@ export default function Detail({
       setBusy(false);
     }
   }
+
   if (detail.loading) return <Skeleton />;
   if (detail.error) return <ErrorNotice message={detail.error} retry={detail.reload} />;
   if (!s) return null;
   if (s.restricted)
     return (
-      <div className="restricted">
+      <div className="restricted empty">
         <ShieldAlert size={40} />
-        <h1 className="font-editorial text-3xl">此条目包含成人内容</h1>
-        <p>当前个人版不展示 R18 资料与海报。</p>
+        <h3>此条目包含成人内容</h3>
+        <p>当前版本不展示 R18 资料与海报。</p>
         <a href="#/catalog">返回资料库</a>
       </div>
     );
@@ -147,177 +203,221 @@ export default function Detail({
       ?.filter((i) => ['动画制作', '制作'].includes(i.key))
       .map((i) => (typeof i.value === 'string' ? i.value : i.value.map((v) => v.v).join(' / ')))
       .join(' / ') ||
-    '制作信息待补充';
+    '';
+  const season = s.air_date
+    ? `${s.air_date.slice(0, 4)} · ${['冬', '春', '夏', '秋'][Math.floor((Number(s.air_date.slice(5, 7)) - 1) / 3)]}季`
+    : '播出日期待定';
+  const tags = cleanTags(s, studio).slice(0, 12);
+  const dist = s.rating_distribution
+    ? Array.from({ length: 10 }, (_, i) => Number(s.rating_distribution?.[String(i + 1)] || 0))
+    : null;
+  const distMax = dist ? Math.max(1, ...dist) : 1;
+  const signedOut = !account.canPersonal;
+
   return (
-    <>
-      <div className="detail-layout">
-        <aside className="sidebar">
+    <div className="detail-page pass">
+      <a className="back-link" href="#/catalog">
+        <ArrowLeft size={16} aria-hidden="true" />
+        返回资料库
+      </a>
+      <section className="detail-hero pass">
+        <div className="detail-poster">
+          <span className="tape" aria-hidden="true" />
           <Poster url={s.image_url} bangumiId={s.bangumi_id} title={s.name_cn || s.name} priority />
-          <div className="rating">
-            <div>
-              <span className="eyebrow">BANGUMI SCORE</span>
-              <div className="flex items-baseline gap-2">
-                <strong>{s.score ? s.score.toFixed(1) : '—'}</strong>
-              </div>
-            </div>
-            <span className="text-sm text-muted">
-              {s.rating_count === null
-                ? '评分人数待补充'
-                : `${s.rating_count.toLocaleString()} 人评分`}
-              <br />
-              <small>社区评分</small>
-              {s.rating_updated_at && (
-                <>
-                  <br />
-                  <small title="评分与人数最近同步时间">
-                    {'更新于 '}
-                    {formatDate(s.rating_updated_at)}
-                  </small>
-                </>
-              )}
-            </span>
+        </div>
+        <div className="detail-info">
+          <div className="detail-chips">
+            <span className="sticker sticker-square chip-yellow">{season}</span>
+            <span className="sticker sticker-square chip-plain">{s.platform || '动画'}</span>
+            {studio && <span className="sticker sticker-square chip-plain">{studio}</span>}
           </div>
-          <div className="progress-section">
-            <div className="flex justify-between">
-              <span>我的进度</span>
-              <span className="font-mono text-muted">
-                {showProgress
-                  ? `${mainEpisodes.filter((e) => watched.has(e.id)).length} / ${mainEpisodes.length || '?'}`
-                  : ({ wish: '想看', done: '看完', dropped: '弃番' } as Record<string, string>)[
-                      collectionStatus || ''
-                    ] || '未收藏'}
-              </span>
-            </div>
-            {showProgress && (
-              <progress
-                max={mainEpisodes.length || 1}
-                value={mainEpisodes.filter((e) => watched.has(e.id)).length}
-                aria-label="观看进度"
-              />
-            )}
-            <p className="text-sm text-muted">
-              {progress?.collection
-                ? showProgress
-                  ? '正在旅途之中，慢慢看就好。'
-                  : '每段旅途，都有自己的节奏。'
-                : '尚未收藏，把这段旅途放进手账。'}
-            </p>
-          </div>
-          <SubjectRating subjectId={id} revision={revision} onChanged={onChanged} />
-          <Button className="w-full" onClick={() => onRecord(s)}>
-            <PenLine size={17} />
-            写整体评价
-          </Button>
-          {!progress?.collection && !personal.loading && (
-            <Button
-              variant="outline"
-              className="w-full mt-2"
-              disabled={busy || personal.loading || !!personal.error}
-              onClick={() => void setStatus('doing')}
-            >
-              <Bookmark size={16} />
-              加入我的追番
-            </Button>
-          )}
-          {progress?.collection && (
-            <label className="collection-select">
-              追番状态
-              <select
-                aria-label="追番状态"
-                value={progress.collection.status}
-                disabled={busy}
-                onChange={(e) => void setStatus(e.target.value)}
-              >
-                {[
-                  ['wish', '想看'],
-                  ['doing', '在看'],
-                  ['done', '看完'],
-                  ['hold', '搁置'],
-                  ['dropped', '弃番'],
-                ].map(([value, label]) => (
-                  <option value={value} key={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <p className="sidebar-foot">每一集，都值得留下一点什么。</p>
-        </aside>
-        <div className="detail-main">
-          <div className="subject-heading">
-            <div className="flex items-center gap-3">
-              <span className="subject-season text-brand">
-                {s.air_date
-                  ? `${s.air_date.slice(0, 4)} · ${['冬', '春', '夏', '秋'][Math.floor((Number(s.air_date.slice(5, 7)) - 1) / 3)]}季`
-                  : '播出日期待定'}
-              </span>
-              <span className="tiny-label">{s.platform || '动画'}</span>
-            </div>
-            <h1 className="subject-title line-clamp-2" title={s.name_cn || s.name}>
-              {s.name_cn || s.name}
-            </h1>
-            {s.name_cn && (
-              <p className="japanese">
-                {s.name}
-                <span className="title-rule" />
-              </p>
-            )}
-            <div className="metadata">
-              <span>{s.air_date || '日期待定'} 首播</span>
-              <span>{s.totalEpisodes ? `共 ${s.totalEpisodes} 话` : '总话数未公布或未收录'}</span>
-              <span>{`已收录正篇 ${mainEpisodes.length} 话`}</span>
-              <span>{studio}</span>
-            </div>
-            <div className="tags">
-              {s.tags.slice(0, 20).map((t) => (
-                <a className="tag" key={t} href={`#/catalog?tag=${encodeURIComponent(t)}`}>
-                  {t}
+          <h1 className="detail-title" title={s.name_cn || s.name}>
+            {s.name_cn || s.name}
+          </h1>
+          {s.name_cn && <p className="detail-original">{s.name}</p>}
+          <p className="detail-meta">
+            {s.air_date || '日期待定'} 首播 ·{' '}
+            {s.totalEpisodes ? `正篇 ${s.totalEpisodes} 话` : '总话数未公布'} · 已收录{' '}
+            {mainEpisodes.length} 话
+          </p>
+          {tags.length > 0 && (
+            <div className="detail-tags">
+              {tags.map((t, i) => (
+                <a
+                  key={t}
+                  className="sticker sticker-tilt"
+                  style={{
+                    background: TAG_COLORS[i % TAG_COLORS.length],
+                    rotate: `${((i * 7) % 5) - 2}deg`,
+                  }}
+                  href={`#/catalog?tag=${encodeURIComponent(t)}`}
+                >
+                  # {t}
                 </a>
               ))}
             </div>
-          </div>
-          {message && (
-            <p className="text-sm text-muted" role="alert">
-              {message}
-            </p>
           )}
-          {personal.error && <ErrorNotice message={personal.error} retry={personal.reload} />}
-          <Tabs value={tab} onValueChange={setTab}>
-            <TabsList className="tabs" aria-label="作品内容">
-              {[
-                ['summary', '概览'],
-                ['episodes', '章节'],
-                ['cast', '角色与声优'],
-                ['notes', '我的笔记'],
-              ].map(([key, label]) => (
-                <TabsTrigger key={key} value={key}>
-                  {label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-            <TabsContent value="summary" className="tab-content">
-              <section className="overview-reviews">
-                <div className="section-top">
-                  <SectionTitle title="我的整体评价" en="AFTER THE JOURNEY" />
-                  <Button variant="outline" onClick={() => onRecord(s)}>
-                    <PenLine size={16} />
-                    写总评
-                  </Button>
+          <div className="detail-actions">
+            <Button
+              disabled={signedOut || !mainEpisodes.length}
+              onClick={() => onRecord(s, next || mainEpisodes[mainEpisodes.length - 1])}
+            >
+              <PenLine size={17} />
+              {next ? `记录第 ${next.sort} 话` : '记录本集'}
+            </Button>
+            <Button variant="outline" disabled={signedOut} onClick={() => onRecord(s)}>
+              写总评
+            </Button>
+          </div>
+          {signedOut && <p className="detail-hint">登录后可以收藏、打分和记录笔记。</p>}
+        </div>
+        <aside className="detail-side">
+          <div className="card side-card">
+            <div className="side-row">
+              <span className="side-label">Bangumi 评分</span>
+              <span className="side-sub">
+                {s.rating_count === null ? '人数待补充' : `${s.rating_count.toLocaleString()} 人`}
+              </span>
+            </div>
+            <div className="score-row">
+              <span className="big-score">{s.score ? s.score.toFixed(1) : '—'}</span>
+              {dist && (
+                <span className="score-dist" role="img" aria-label="Bangumi 评分分布">
+                  {dist.map((v, i) => (
+                    <span
+                      key={i}
+                      className={i >= 7 ? 'high' : ''}
+                      style={{ height: `${(v / distMax) * 100}%`, animationDelay: `${i * 0.05}s` }}
+                    />
+                  ))}
+                </span>
+              )}
+            </div>
+            {community.data && (
+              <div className="side-row community-score">
+                <span className="side-label">站内评分</span>
+                <span>
+                  {community.data.available
+                    ? `${community.data.score?.toFixed(1)} · ${community.data.count} 人`
+                    : `评分人数不足（至少 ${community.data.minimum} 人）`}
+                </span>
+              </div>
+            )}
+          </div>
+          {!signedOut && (
+            <div className="card side-card">
+              <div className="side-row">
+                <span className="side-label">
+                  我的进度
+                  {collectionStatus
+                    ? ` · 已看 ${watchedCount} / ${s.totalEpisodes || mainEpisodes.length || '?'}`
+                    : ''}
+                </span>
+                {progress?.collection ? (
+                  <select
+                    aria-label="追番状态"
+                    className={`status-select status-${collectionStatus}`}
+                    value={progress.collection.status}
+                    disabled={busy}
+                    onChange={(e) => void setStatus(e.target.value || null)}
+                  >
+                    {STATUS.map(([value, label]) => (
+                      <option value={value} key={value}>
+                        {label}
+                      </option>
+                    ))}
+                    <option value="">取消收藏</option>
+                  </select>
+                ) : null}
+              </div>
+              {progress?.collection ? (
+                <div className="progress-bar" aria-hidden="true">
+                  <span
+                    style={{
+                      width: `${Math.min(100, (watchedCount / (s.totalEpisodes || mainEpisodes.length || 1)) * 100)}%`,
+                    }}
+                  />
                 </div>
-                <NoteList
-                  compact
-                  searchable={false}
-                  subjectId={id}
-                  scope="overall"
-                  revision={revision}
-                  onChanged={onChanged}
-                  onEdit={onEdit}
-                />
-              </section>
-              <SectionTitle title="关于这个故事" en="THE STORY" />
+              ) : (
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  disabled={busy || personal.loading || !!personal.error}
+                  onClick={() => void setStatus('doing')}
+                >
+                  <Bookmark size={16} />
+                  加入我的追番
+                </Button>
+              )}
+              <SubjectRating subjectId={id} revision={revision} onChanged={onChanged} />
+            </div>
+          )}
+        </aside>
+      </section>
+
+      {message && (
+        <p className="inline-notice" role="alert">
+          {message}
+        </p>
+      )}
+      {personal.error && <ErrorNotice message={personal.error} retry={personal.reload} />}
+
+      <nav className="segmented detail-tabs" aria-label="作品内容">
+        {TABS.map(([key, label]) => (
+          <button
+            type="button"
+            key={key}
+            aria-current={tab === key ? 'page' : undefined}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {tab === 'summary' && (
+        <div className="detail-tab enter pass" key="summary">
+          {!signedOut && mainEpisodes.length > 0 && (
+            <section className="card detail-section">
+              <h2 className="section-heading">观感曲线</h2>
+              <FeelingCurve
+                episodes={mainEpisodes}
+                summary={summary}
+                watched={watched}
+                nextId={next?.id}
+                selectedId={selectedId}
+                onSelect={(ep) => setSelectedId((cur) => (cur === ep.id ? undefined : ep.id))}
+              />
+              {selected && (
+                <div className="episode-peek drop-in">
+                  <div className="episode-peek-head">
+                    <strong>
+                      第 {selected.sort} 话 · {selected.name_cn || selected.name || '未命名'}
+                    </strong>
+                    <Feel value={summary.get(selected.id)?.feeling} />
+                    <span className="side-sub">
+                      {watched.has(selected.id) ? '已看' : '未看'} ·{' '}
+                      {summary.get(selected.id)?.noteCount || 0} 条笔记
+                    </span>
+                  </div>
+                  <div className="episode-peek-actions">
+                    <Button variant="outline" onClick={() => onRecord(s, selected)}>
+                      <PenLine size={15} />
+                      {summary.get(selected.id)?.noteCount ? '再记一条' : '记录这一话'}
+                    </Button>
+                    <Button variant="ghost" onClick={() => setTab('notes')}>
+                      查看我的笔记
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+          <div className="detail-columns pass">
+            <section className="card detail-section story">
+              <h2 className="section-heading">关于这个故事</h2>
               {s.summary ? (
-                <div className="summary-copy whitespace-pre-wrap">{s.summary}</div>
+                <div className="summary-copy">{s.summary}</div>
               ) : (
                 <Empty title="暂时没有简介" description="先从第一集认识这个故事吧。" />
               )}
@@ -338,166 +438,206 @@ export default function Detail({
                   </dl>
                 </details>
               )}
-            </TabsContent>
-            <TabsContent value="episodes" className="tab-content">
-              <div className="flex justify-end mb-4">
-                <Button disabled={!next} onClick={() => onRecord(s, next)}>
-                  <PenLine size={16} />
-                  记录本集 {next ? `EP.${next.sort}` : ''}
-                </Button>
-              </div>
-              <div className="section-top">
-                <SectionTitle title="一集一页，慢慢记" en="EPISODE JOURNAL" />
-                <label className="text-sm text-muted">
-                  <input
-                    type="checkbox"
-                    checked={extras}
-                    onChange={(e) => {
-                      setExtras(e.target.checked);
-                      setVisible(50);
-                    }}
-                  />{' '}
-                  包含特别篇 / OP / ED
-                </label>
-              </div>
-              <div className="episode-list">
-                {episodes.slice(0, visible).map((ep) => {
-                  const summary = personal.data?.summary.episodes.find(
-                    (n) => n.episodeId === ep.id,
-                  );
-                  return (
-                    <div className="episode-row" key={ep.id}>
-                      <button
-                        className={`watch-toggle ${watched.has(ep.id) ? 'checked' : ''}`}
-                        aria-label={`第 ${ep.sort} 话${watched.has(ep.id) ? '标记未看' : '标记已看'}`}
-                        aria-pressed={watched.has(ep.id)}
-                        disabled={!!watchBusy || personal.loading || !!personal.error}
-                        onClick={() => void toggle(ep)}
-                      >
-                        {watched.has(ep.id) ? <Check size={14} /> : <span />}
-                      </button>
-                      <span className="episode-number">{ep.sort}</span>
-                      <button className="episode-title" onClick={() => onRecord(s, ep)}>
-                        <strong>
-                          {ep.type !== 0 && (
-                            <small>
-                              {(['正篇', '特别篇', 'OP', 'ED', '预告', 'MAD', '其他'][ep.type] ||
-                                '其他') + ' · '}
-                            </small>
-                          )}
-                          {ep.name_cn || ep.name || `第 ${ep.sort} 话`}
-                        </strong>
-                        <time>{ep.air_date || '播出日待定'}</time>
-                      </button>
-                      <div className="episode-badges">
-                        <Feel value={summary?.feeling} />
-                        <span className="note-count">
-                          <PenLine size={13} />
-                          {summary?.noteCount || 0}
-                        </span>
-                        {summary?.spoiler && <span>剧透</span>}
-                      </div>
-                      <button
-                        className="row-action"
-                        aria-label={`记录第 ${ep.sort} 话`}
-                        onClick={() => onRecord(s, ep)}
-                      >
-                        <PenLine size={16} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              {!episodes.length && (
-                <div className="py-4 text-sm text-muted">
-                  <Button variant="ghost" disabled={busy} onClick={() => void refresh()}>
-                    重试获取章节
+            </section>
+            {!signedOut && (
+              <section className="card detail-section overall-card">
+                <div className="section-top">
+                  <h2 className="section-heading">我的整体评价</h2>
+                  <Button variant="ghost" onClick={() => onRecord(s)}>
+                    <PenLine size={15} />
+                    写总评
                   </Button>
                 </div>
-              )}
-              {episodes.length > visible && (
-                <Button variant="outline" onClick={() => setVisible((n) => n + 50)}>
-                  显示更多章节
-                </Button>
-              )}
-              <p className="footnote">感想不必每集都有。只记住，你想记住的。</p>
-            </TabsContent>
-            <TabsContent value="cast" className="tab-content">
-              <SectionTitle title="与旅途中的人相遇" en="CHARACTERS & VOICES" />
-              <div className="cast-grid">
-                {s.characters?.slice(0, castLimit).map((c) => (
-                  <article className="cast-card" key={c.id}>
-                    {c.payload.images?.medium ? (
-                      <img
-                        className="cast-avatar"
-                        src={c.payload.images.medium}
-                        alt={c.name}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <div className="cast-avatar">{c.name[0]}</div>
-                    )}
-                    <div>
-                      <h3 className="font-editorial text-lg">{c.name}</h3>
-                      <p className="text-xs text-muted">{c.relation}</p>
-                      <p className="text-sm mt-2">
-                        CV · {c.actors.map((a) => a.name).join(' / ') || '暂未收录'}
-                      </p>
-                    </div>
-                  </article>
-                ))}
-              </div>
-              {!s.characters?.length && <Empty title="暂未收录角色资料" />}
-              {(s.characters?.length || 0) > castLimit && (
-                <Button variant="outline" onClick={() => setCastLimit((n) => n + 24)}>
-                  更多角色与声优
-                </Button>
-              )}
-            </TabsContent>
-            <TabsContent value="notes" className="tab-content">
-              <SectionTitle title="我的观看碎片" en="MARGINAL NOTES" />
-              <NoteList
-                compact
-                subjectId={id}
-                scope="episode"
-                revision={revision}
-                onChanged={onChanged}
-                onEdit={onEdit}
-              />
-            </TabsContent>
-          </Tabs>
-          <Discussion subjectId={id} episodes={s.episodes || []} revision={revision} />
-          <div className="source-footer">
-            <a href={`https://bgm.tv/subject/${s.bangumi_id}`} target="_blank" rel="noreferrer">
-              <ExternalLink size={13} />
-              资料来源：Bangumi
-            </a>
-            <span>基础资料获取：{formatDate(s.source?.fetchedAt)}</span>
-            <select
-              aria-label="刷新范围"
-              value={refreshSection}
-              disabled={busy}
-              onChange={(event) =>
-                setRefreshSection(event.target.value as keyof typeof refreshLabels)
-              }
-            >
-              {Object.entries(refreshLabels).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <Button variant="ghost" disabled={busy} onClick={() => void refresh()}>
-              <RefreshCw size={13} />
-              {busy ? '正在更新…' : '刷新资料'}
-            </Button>
+                <NoteList
+                  compact
+                  searchable={false}
+                  subjectId={id}
+                  scope="overall"
+                  revision={revision}
+                  onChanged={onChanged}
+                  onEdit={onEdit}
+                />
+              </section>
+            )}
           </div>
         </div>
-      </div>
-    </>
+      )}
+
+      {tab === 'episodes' && (
+        <section className="card detail-section enter" key="episodes">
+          <div className="section-top">
+            <h2 className="section-heading">章节</h2>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={extras}
+                onChange={(e) => {
+                  setExtras(e.target.checked);
+                  setVisible(50);
+                }}
+              />
+              包含特别篇 / OP / ED
+            </label>
+          </div>
+          <div className="episode-list">
+            {episodes.slice(0, visible).map((ep) => {
+              const info = summary.get(ep.id);
+              const seen = watched.has(ep.id);
+              return (
+                <div className={`episode-row${ep.id === next?.id ? ' is-next' : ''}`} key={ep.id}>
+                  <button
+                    className={`watch-toggle${seen ? ' checked' : ''}`}
+                    aria-label={`第 ${ep.sort} 话${seen ? '已看，点击标为未看' : '标为已看'}`}
+                    aria-pressed={seen}
+                    disabled={signedOut || !!watchBusy || personal.loading || !!personal.error}
+                    onClick={() => void toggle(ep)}
+                  >
+                    {seen && <Check size={16} strokeWidth={3} />}
+                  </button>
+                  <span className="episode-number">第 {ep.sort} 话</span>
+                  <span className="episode-title">
+                    {ep.type !== 0 && (
+                      <small>
+                        {(['正篇', '特别篇', 'OP', 'ED', '预告', 'MAD', '其他'][ep.type] ||
+                          '其他') + ' · '}
+                      </small>
+                    )}
+                    {ep.name_cn || ep.name || `第 ${ep.sort} 话`}
+                  </span>
+                  <time className="episode-date">{ep.air_date || '播出日待定'}</time>
+                  <span className="episode-badges">
+                    <Feel value={info?.feeling} />
+                    {!!info?.noteCount && (
+                      <span className="note-count">
+                        <PenLine size={13} />
+                        {info.noteCount}
+                      </span>
+                    )}
+                    {info?.spoiler && <span className="spoiler-mark">剧透</span>}
+                  </span>
+                  <button
+                    className="row-action"
+                    disabled={signedOut}
+                    aria-label={`记录第 ${ep.sort} 话`}
+                    onClick={() => onRecord(s, ep)}
+                  >
+                    {info?.noteCount ? '再记' : '记录'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {!episodes.length && (
+            <Empty title="还没有章节资料">
+              <Button variant="ghost" disabled={busy} onClick={() => void refresh()}>
+                重试获取章节
+              </Button>
+            </Empty>
+          )}
+          {episodes.length > visible && (
+            <Button variant="outline" onClick={() => setVisible((n) => n + 50)}>
+              显示更多章节
+            </Button>
+          )}
+          <p className="footnote">手动标为“未看”优先于笔记自动补齐。感想不必每集都有。</p>
+        </section>
+      )}
+
+      {tab === 'cast' && (
+        <section className="enter" key="cast">
+          <div className="cast-grid">
+            {s.characters?.slice(0, castLimit).map((c) => (
+              <article className="cast-card card card-shadow" key={c.id}>
+                {c.payload.images?.medium ? (
+                  <img
+                    className="cast-avatar"
+                    src={c.payload.images.medium}
+                    alt=""
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <span className="cast-avatar" aria-hidden="true">
+                    {c.name[0]}
+                  </span>
+                )}
+                <div>
+                  <h3>{c.name}</h3>
+                  <p>
+                    {c.relation} · CV {c.actors.map((a) => a.name).join(' / ') || '暂未收录'}
+                  </p>
+                </div>
+              </article>
+            ))}
+          </div>
+          {!s.characters?.length && <Empty title="暂未收录角色资料" />}
+          {(s.characters?.length || 0) > castLimit && (
+            <div className="pagination">
+              <Button variant="outline" onClick={() => setCastLimit((n) => n + 24)}>
+                更多角色与声优
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {tab === 'notes' && (
+        <section className="enter" key="notes">
+          {signedOut ? (
+            <Empty title="登录后查看自己的笔记" />
+          ) : (
+            <NoteList
+              compact
+              subjectId={id}
+              scope="episode"
+              revision={revision}
+              onChanged={onChanged}
+              onEdit={onEdit}
+            />
+          )}
+        </section>
+      )}
+
+      <Discussion subjectId={id} episodes={s.episodes || []} revision={revision} />
+
+      <footer className="source-footer">
+        <a href={`https://bgm.tv/subject/${s.bangumi_id}`} target="_blank" rel="noreferrer">
+          <ExternalLink size={13} />
+          资料来源：Bangumi
+        </a>
+        <span>详情获取 {formatDate(s.source?.fetchedAt)}</span>
+        <span className="refresh-menu">
+          <button
+            type="button"
+            className="filter-chip"
+            aria-expanded={refreshOpen}
+            disabled={busy}
+            onClick={() => setRefreshOpen((o) => !o)}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            {busy ? '正在更新…' : '刷新资料'}
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+          {refreshOpen && (
+            <span className="refresh-popover drop-in" role="menu">
+              {Object.entries(refreshLabels).map(([value, label]) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  key={value}
+                  onClick={() => void refresh(value as keyof typeof refreshLabels)}
+                >
+                  {label}
+                </button>
+              ))}
+            </span>
+          )}
+        </span>
+      </footer>
+    </div>
   );
 }
+
 function Discussion({
   subjectId,
   episodes,
@@ -507,91 +647,178 @@ function Discussion({
   episodes: Episode[];
   revision: number;
 }) {
+  const account = useAccount();
   const [page, setPage] = useState(1),
+    [filter, setFilter] = useState<'all' | 'overall' | 'episode' | 'following'>('all'),
     [revealed, setRevealed] = useState<Record<string, Impression>>({}),
+    [likes, setLikes] = useState<Record<string, { liked: boolean; count: number }>>({}),
     [error, setError] = useState('');
-  const remote = useRemote<Page<Impression>>(`${subjectId}:${revision}:${page}`, (signal) =>
-    api(`/api/catalog/${subjectId}/impressions?page=${page}`, { signal }),
+  const params = new URLSearchParams({ page: String(page) });
+  if (filter === 'overall' || filter === 'episode') params.set('scope', filter);
+  if (filter === 'following') params.set('following', 'true');
+  // 登录用户带账号头请求，以拿到自己的点赞状态；本机模式不带。
+  const remote = useRemote<
+    Page<Impression & { likeCount?: number; liked?: boolean; replyCount?: number }>
+  >(`${subjectId}:${revision}:${params}:${account.accountId}`, (signal) =>
+    api(`/api/catalog/${subjectId}/impressions?${params}`, {
+      signal,
+      accountId: account.accountId,
+    }),
   );
+  const community = remote.data?.items.some((i) => i.likeCount !== undefined) ?? false;
   async function reveal(id: string) {
     try {
       const response = await api<Page<Impression>>(
         `/api/catalog/${subjectId}/impressions?noteId=${id}&includeSpoilers=true`,
+        { accountId: account.accountId },
       );
       if (response.items[0]) setRevealed((r) => ({ ...r, [id]: response.items[0] }));
     } catch (e) {
       setError((e as Error).message);
     }
   }
+  async function toggleLike(id: string, liked: boolean, count: number) {
+    setLikes((l) => ({ ...l, [id]: { liked: !liked, count: count + (liked ? -1 : 1) } }));
+    try {
+      await api(`/api/me/impressions/${id}/like`, {
+        method: liked ? 'DELETE' : 'PUT',
+        body: {},
+        accountId: account.accountId,
+      });
+    } catch (e) {
+      setLikes((l) => ({ ...l, [id]: { liked, count } }));
+      setError((e as Error).message);
+    }
+  }
+  const filters: [typeof filter, string][] = [
+    ['all', '全部'],
+    ['overall', '只看总评'],
+    ['episode', '只看单集'],
+    ...(account.mode === 'invite' && account.user
+      ? ([['following', '我关注的人']] as [typeof filter, string][])
+      : []),
+  ];
   return (
     <section className="discussion">
-      <SectionTitle title="作品感想区" en="SHARED IMPRESSIONS" />
+      <div className="section-top">
+        <h2 className="section-heading">作品感想区</h2>
+        <span className="choice-row compact">
+          {filters.map(([value, label]) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={filter === value}
+              onClick={() => {
+                setFilter(value);
+                setPage(1);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </span>
+      </div>
       {error && <ErrorNotice message={error} />}
       {remote.error ? (
         <ErrorNotice message={remote.error} retry={remote.reload} />
       ) : remote.data?.items.length ? (
-        remote.data.items.map((original) => {
-          const row =
-            revealed[original.noteId]?.version === original.version
-              ? revealed[original.noteId]
-              : original;
-          return (
-            <article className="history-item" key={row.noteId}>
-              <p className="text-sm text-muted">
-                {row.author} ·{' '}
-                {row.scope === 'overall'
-                  ? '整体感想'
-                  : `第 ${episodes.find((e) => e.id === row.episodeId)?.sort ?? '?'} 话`}{' '}
-                · {formatDate(row.createdAt)}
-              </p>
-              {row.hidden ? (
-                <Button variant="outline" onClick={() => void reveal(row.noteId)}>
-                  含剧透 · 主动展开阅读
-                </Button>
-              ) : (
-                <>
+        <div className="impression-grid">
+          {remote.data.items.map((original) => {
+            const row =
+              revealed[original.noteId]?.version === original.version
+                ? { ...original, ...revealed[original.noteId] }
+                : original;
+            const like = likes[row.noteId] ?? { liked: !!row.liked, count: row.likeCount || 0 };
+            return (
+              <article className="impression card" key={row.noteId}>
+                <header className="impression-head">
+                  <span className="avatar small" aria-hidden="true">
+                    {row.author?.[0] || '?'}
+                  </span>
+                  <span className="impression-meta">
+                    <strong>{row.author}</strong>
+                    <span>
+                      {row.scope === 'overall'
+                        ? '整体感想'
+                        : `第 ${episodes.find((e) => e.id === row.episodeId)?.sort ?? '?'} 话`}{' '}
+                      · {formatDate(row.createdAt)}
+                    </span>
+                  </span>
                   <Feel value={row.feeling} />
-                  {row.score !== null && row.score !== undefined && (
-                    <p className="text-sm mt-2">
-                      整体评分 <strong className="font-mono">{row.score} / 10</strong>
-                    </p>
-                  )}
-                  {row.title && <h3 className="font-editorial text-lg">{row.title}</h3>}
-                  <NoteBody body={row.body || ''} />
-                  {row.scenes?.map((s, i) => (
-                    <p className="scene-line" key={i}>
-                      {s.time} · {s.text}
-                    </p>
-                  ))}
-                  {row.spoiler && (
-                    <Button
-                      variant="ghost"
-                      onClick={() =>
-                        setRevealed((r) => {
-                          const next = { ...r };
-                          delete next[row.noteId];
-                          return next;
-                        })
-                      }
+                </header>
+                {row.hidden ? (
+                  <button
+                    type="button"
+                    className="spoiler-cover"
+                    onClick={() => void reveal(row.noteId)}
+                  >
+                    含剧透，点一下展开
+                  </button>
+                ) : (
+                  <>
+                    {row.score !== null && row.score !== undefined && (
+                      <p className="impression-score">整体评分 {row.score} / 10</p>
+                    )}
+                    {row.title && <h3>{row.title}</h3>}
+                    <NoteBody body={row.body || ''} />
+                    {row.scenes?.map((sc, i) => (
+                      <p className="scene-line" key={i}>
+                        <span className="timestamp">{sc.time || '--:--'}</span>
+                        {sc.text}
+                      </p>
+                    ))}
+                    {row.spoiler && (
+                      <Button
+                        variant="ghost"
+                        onClick={() =>
+                          setRevealed((r) => {
+                            const next = { ...r };
+                            delete next[row.noteId];
+                            return next;
+                          })
+                        }
+                      >
+                        重新隐藏
+                      </Button>
+                    )}
+                  </>
+                )}
+                {community && (
+                  <footer className="impression-actions">
+                    <button
+                      type="button"
+                      className={like.liked ? 'is-liked' : ''}
+                      aria-pressed={like.liked}
+                      disabled={!account.user}
+                      onClick={() => void toggleLike(row.noteId, like.liked, like.count)}
                     >
-                      重新隐藏
-                    </Button>
-                  )}
-                </>
-              )}
-            </article>
-          );
-        })
+                      <Heart
+                        size={16}
+                        fill={like.liked ? 'currentColor' : 'none'}
+                        aria-hidden="true"
+                      />
+                      {like.count}
+                    </button>
+                    <span>
+                      <MessageCircle size={16} aria-hidden="true" />
+                      {row.replyCount || 0}
+                    </span>
+                  </footer>
+                )}
+              </article>
+            );
+          })}
+        </div>
       ) : (
-        <p className="text-muted text-sm">还没有公开感想。私密记录和草稿不会出现在这里。</p>
+        <p className="muted-line">还没有公开感想。私密记录和草稿不会出现在这里。</p>
       )}
       {(remote.data?.total || 0) > 20 && (
         <div className="pagination">
-          <Button variant="ghost" disabled={page === 1} onClick={() => setPage((n) => n - 1)}>
+          <Button variant="outline" disabled={page === 1} onClick={() => setPage((n) => n - 1)}>
             上一页
           </Button>
           <Button
-            variant="ghost"
+            variant="outline"
             disabled={page * 20 >= (remote.data?.total || 0)}
             onClick={() => setPage((n) => n + 1)}
           >

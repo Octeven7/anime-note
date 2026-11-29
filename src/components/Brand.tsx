@@ -50,7 +50,18 @@ export function CatLogo({ size = 44, sleepy = false }: { size?: number; sleepy?:
 }
 
 const BUBBLE_COLORS = ['#FFE1EC', '#E0F4E8', '#FFF2C4', '#E3E9FF', '#F1E6FF'];
-const FALLBACK_TAGS = ['治愈', '日常', '奇幻', '冒险', '音乐', '推理', '美食', '运动', '校园', '恋爱'];
+const FALLBACK_TAGS = [
+  '治愈',
+  '日常',
+  '奇幻',
+  '冒险',
+  '音乐',
+  '推理',
+  '美食',
+  '运动',
+  '校园',
+  '恋爱',
+];
 const COUNT_KEY = 'paper-screen:bubbles-popped';
 const FRAGMENTS = [
   [-46, -34, 14],

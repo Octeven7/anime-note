@@ -13,7 +13,6 @@ import {
   Underline,
   Download,
 } from 'lucide-react';
-import * as Switch from '@radix-ui/react-switch';
 import { Button } from './components/ui/button';
 import {
   Dialog,
@@ -26,56 +25,86 @@ import {
 } from './components/ui/dialog';
 import { feelings, type Episode, type Note, type Content } from './types';
 import { useDraft } from './lib/useDraft';
-import { download } from './lib/api';
+import { api, download, useRemote } from './lib/api';
+import { useAccount, usePersonalScope } from './components/Account';
+import { FeelFace } from './components/common';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
 import { normalizeTimestamp } from './lib/time';
+type Audience = 'private' | 'followers' | 'public';
+const AUDIENCE: { value: Audience; label: string; hint: string }[] = [
+  { value: 'private', label: '仅自己可见', hint: '记录默认私密，公开状态由你单独决定。' },
+  { value: 'followers', label: '关注我的人', hint: '只有已经关注你的账号能在感想区看到。' },
+  {
+    value: 'public',
+    label: '公开到作品感想区',
+    hint: '公开内容可被阅读；自动保存不会发布，需点击确认。',
+  },
+];
 export function Visibility({
-  isPublic,
+  value,
   spoiler,
+  allowFollowers,
   onChange,
 }: {
-  isPublic: boolean;
+  value: Audience;
   spoiler: boolean | null;
-  onChange: (p: boolean, s: boolean | null) => void;
+  allowFollowers: boolean;
+  onChange: (v: Audience, s: boolean | null) => void;
 }) {
+  const options = AUDIENCE.filter((o) => allowFollowers || o.value !== 'followers');
+  const shared = value !== 'private';
   return (
-    <section className="visibility">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <strong>{isPublic ? '准备公开到作品感想区' : '仅自己可见'}</strong>
-          <p className="text-sm text-muted">
-            {isPublic
-              ? '公开内容可被阅读与引用；自动保存不会发布，需点击确认公开。'
-              : '记录默认私密，公开状态由你单独决定。'}
-          </p>
-        </div>
-        <Switch.Root
-          className="switch"
-          checked={isPublic}
-          onCheckedChange={(v) => onChange(v, null)}
-          aria-label="公开到作品感想区"
-        >
-          <Switch.Thumb className="switch-thumb" />
-        </Switch.Root>
-      </div>
-      {isPublic && (
-        <fieldset className="mt-4">
-          <legend className="text-sm">本次发布必须重新声明剧透情况</legend>
-          <div className="flex gap-4 mt-2">
-            {[true, false].map((v) => (
-              <label key={String(v)} className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="spoiler"
-                  checked={spoiler === v}
-                  onChange={() => onChange(true, v)}
-                />
-                {v ? '含剧透' : '不含剧透'}
-              </label>
+    <section className={`visibility${shared ? ' is-shared' : ''}`}>
+      <div className="visibility-head">
+        <span className="visibility-text">
+          <strong>{AUDIENCE.find((o) => o.value === value)?.label}</strong>
+          <span>{AUDIENCE.find((o) => o.value === value)?.hint}</span>
+        </span>
+        {options.length === 2 ? (
+          <button
+            type="button"
+            role="switch"
+            className="switch"
+            aria-checked={shared}
+            aria-label="公开到作品感想区"
+            onClick={() => onChange(shared ? 'private' : 'public', null)}
+          >
+            <span className="switch-thumb" />
+          </button>
+        ) : (
+          <span className="choice-row compact" role="radiogroup" aria-label="可见范围">
+            {options.map((o) => (
+              <button
+                type="button"
+                role="radio"
+                key={o.value}
+                aria-checked={value === o.value}
+                aria-pressed={value === o.value}
+                onClick={() => onChange(o.value, null)}
+              >
+                {o.value === 'private' ? '仅自己' : o.value === 'followers' ? '关注者' : '公开'}
+              </button>
             ))}
-          </div>
+          </span>
+        )}
+      </div>
+      {shared && (
+        <fieldset className="spoiler-choice drop-in">
+          <legend>本次发布必须声明剧透情况</legend>
+          <span className="choice-row compact">
+            {[true, false].map((v) => (
+              <button
+                type="button"
+                key={String(v)}
+                aria-pressed={spoiler === v}
+                onClick={() => onChange(value, v)}
+              >
+                {v ? '含剧透' : '不含剧透'}
+              </button>
+            ))}
+          </span>
         </fieldset>
       )}
     </section>
@@ -104,10 +133,25 @@ export default function Recorder({
 }) {
   const [tick, setTick] = useState(0);
   const scope = episode ? 'episode' : 'overall';
-  const draft = useDraft({ subjectId, episodeId: episode?.id, scope, note }, () => {
-    setTick((n) => n + 1);
-    onSaved();
-  });
+  const account = useAccount();
+  const personalScope = usePersonalScope();
+  const draft = useDraft(
+    { subjectId, episodeId: episode?.id, scope, note },
+    () => {
+      setTick((n) => n + 1);
+      onSaved();
+    },
+    { mode: account.mode, userId: account.user?.id ?? null, generation: account.generation },
+  );
+  // 社区功能是否开启：邀请模式下个人偏好接口可访问即为开启（关闭时返回 403）。
+  const prefs = useRemote<{ defaultVisibility: Audience }>(
+    'recorder-preferences',
+    (signal, ctx) => api('/api/me/preferences', { signal, accountId: ctx.accountId }),
+    { ...personalScope, enabled: account.mode === 'invite' && account.canPersonal },
+  );
+  const allowFollowers = !!prefs.data;
+  const audience: Audience =
+    draft.content.visibility ?? (draft.content.isPublic ? 'public' : 'private');
   const [spoiler, setSpoiler] = useState<boolean | null>(null),
     [ratingSnapshot, setRatingSnapshot] = useState<number | undefined>(),
     [preview, setPreview] = useState(false),
@@ -183,37 +227,35 @@ export default function Recorder({
         <DialogContent className="recorder">
           <header className="drawer-header">
             <div>
-              <p className="eyebrow">{episode ? 'MOMENTS & MARGINS' : 'AFTER THE JOURNEY'}</p>
-              <DialogTitle className="font-editorial text-2xl">
+              <DialogTitle className="drawer-title">
                 {episode ? '留下这一集的余韵' : '故事落幕之后'}
               </DialogTitle>
-              <DialogDescription className="text-sm text-muted mt-1">
+              <DialogDescription className="drawer-sub">
                 {subjectTitle} · {note ? '编辑记录' : '新记录'}
               </DialogDescription>
             </div>
             <DialogClose asChild>
-              <Button variant="ghost" aria-label="关闭记录页">
+              <button type="button" className="icon-button" aria-label="关闭记录页">
                 <X size={20} />
-              </Button>
+              </button>
             </DialogClose>
           </header>
           <div className="drawer-scroll">
             <section className="episode-heading">
-              <span className="issue">{episode ? `EP.${episode.sort}` : 'REVIEW'}</span>
-              <div>
-                <h2 className="font-editorial text-xl">
+              <span className="issue">{episode ? `EP.${episode.sort}` : '总评'}</span>
+              <div className="episode-heading-text">
+                <h2>
                   {episode
                     ? episode.name_cn || episode.name || `第 ${episode.sort} 话`
                     : subjectTitle}
                 </h2>
-                <p className="text-sm text-muted">
-                  {episode?.air_date || '每一次感受，都可以不同。'}
-                </p>
+                <p>{episode?.air_date || '每一次感受，都可以不同。'}</p>
               </div>
               {episode && onWatched && (
                 <Button
                   variant="outline"
-                  className="ml-auto"
+                  className={`watched-button${watched ? ' is-watched' : ''}`}
+                  aria-pressed={!!watched}
                   onClick={() => void onWatched().catch((e) => setHint(e.message))}
                 >
                   {watched ? <Check size={16} /> : <Clock size={16} />}
@@ -256,7 +298,7 @@ export default function Recorder({
               {episode ? (
                 <section className="editor-section">
                   <h3>这一集，感觉如何？</h3>
-                  <p className="text-sm text-muted mb-3">
+                  <p className="editor-sub">
                     默认不评价；再次点击已选项可取消，点击其他选项可切换。
                   </p>
                   <div className="feeling-picker" role="group" aria-label="单集观感">
@@ -264,12 +306,12 @@ export default function Recorder({
                       <button
                         key={f.value}
                         aria-pressed={draft.content.feeling === f.value}
-                        className={`feel feel-${i} ${draft.content.feeling === f.value ? 'selected' : ''}`}
+                        className={`feel-option${draft.content.feeling === f.value ? ` selected feel-${i}` : ''}`}
                         onClick={() =>
                           patch({ feeling: draft.content.feeling === f.value ? null : f.value })
                         }
                       >
-                        {draft.content.feeling === f.value && '✓ '}
+                        <FeelFace value={f.value} size={26} />
                         {f.label}
                       </button>
                     ))}
@@ -287,15 +329,15 @@ export default function Recorder({
                       setSpoiler(null);
                     }}
                   />
-                  <p className="text-sm text-muted mt-2">
+                  <p className="editor-sub">
                     点击星星立即保存分数。保存文字不会重复打分，关闭编辑器也不会撤销已打分数。
                   </p>
                 </section>
               )}
               <section className="editor-section">
-                <div className="flex justify-between items-center">
+                <div className="editor-row">
                   <h3>{episode ? '随手记' : '整体感想'}</h3>
-                  <Button variant="ghost" onClick={() => setPreview(!preview)}>
+                  <Button variant="outline" className="small" onClick={() => setPreview(!preview)}>
                     {preview ? <Pencil size={15} /> : <Eye size={15} />}
                     {preview ? '编辑' : '预览'}
                   </Button>
@@ -371,12 +413,13 @@ export default function Recorder({
               </section>
               {episode && (
                 <section className="editor-section">
-                  <div className="flex items-center justify-between">
+                  <div className="editor-row">
                     <h3>
                       名场面<span className="optional">一句话即可，时间可不填</span>
                     </h3>
                     <Button
-                      variant="ghost"
+                      variant="outline"
+                      className="small"
                       disabled={draft.content.scenes.length >= 50}
                       onClick={() =>
                         patch({ scenes: [...draft.content.scenes, { time: '', text: '' }] })
@@ -437,10 +480,11 @@ export default function Recorder({
                 </section>
               )}
               <Visibility
-                isPublic={draft.content.isPublic}
+                value={audience}
                 spoiler={spoiler}
-                onChange={(p, s) => {
-                  if (p !== draft.content.isPublic) patch({ isPublic: p });
+                allowFollowers={allowFollowers || audience === 'followers'}
+                onChange={(v, s) => {
+                  if (v !== audience) patch({ visibility: v, isPublic: v === 'public' });
                   setSpoiler(s);
                 }}
               />
@@ -448,13 +492,13 @@ export default function Recorder({
             {(draft.error || hint) && (
               <p
                 role={draft.error ? 'alert' : 'status'}
-                className={draft.error ? 'alert' : 'text-sm text-muted'}
+                className={draft.error ? 'alert' : 'editor-sub'}
               >
                 {draft.error || hint}
               </p>
             )}
             {draft.error && !draft.conflict && (
-              <div className="flex gap-2 mt-3">
+              <div className="editor-row start">
                 <Button
                   variant="outline"
                   onClick={() => download('未提交草稿.json', draft.content)}
@@ -469,7 +513,7 @@ export default function Recorder({
               </div>
             )}
             {draft.conflict && (
-              <div className="flex gap-2 mt-3">
+              <div className="editor-row start">
                 <Button
                   variant="outline"
                   onClick={() => download('未提交草稿.json', draft.content)}
@@ -520,7 +564,7 @@ export default function Recorder({
             </section>
           </div>
           <footer className="drawer-footer">
-            <div role="status" aria-live="polite">
+            <div role="status" aria-live="polite" className="drawer-status">
               <span>{draft.status}</span>
               <small>Ctrl / ⌘ + Enter 保存记录</small>
             </div>
@@ -529,7 +573,7 @@ export default function Recorder({
               onClick={() => void submit()}
             >
               <Check size={16} />
-              {busy ? '保存中…' : draft.content.isPublic ? '确认公开发布' : '保存记录'}
+              {busy ? '保存中…' : audience !== 'private' ? '确认发布' : '保存记录'}
             </Button>
           </footer>
         </DialogContent>

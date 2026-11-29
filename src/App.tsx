@@ -10,6 +10,8 @@ import { api, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
 import { Bubbles, CatLogo } from './components/Brand';
+import { useAccount, usePersonalScope } from './components/Account';
+import LoginPage from './LoginPage';
 import type { Subject, Episode, Note, Progress, Page } from './types';
 
 const NAV = [
@@ -107,8 +109,13 @@ export default function App() {
     (url === '/library' && (path.startsWith('/library/') || path === '/notes')) ||
     (url === '/catalog' && !!subjectId);
   // 气泡里的标签取自自己追番作品的标签；读取失败或数量不够时使用默认标签。
-  const collectionTags = useRemote<Page<Subject>>('bubble-tags', (signal) =>
-    api('/api/me/collections?page=1&limit=24', { signal }),
+  const account = useAccount();
+  const personalScope = usePersonalScope();
+  const collectionTags = useRemote<Page<Subject>>(
+    'bubble-tags',
+    (signal, ctx) =>
+      api('/api/me/collections?page=1&limit=24', { signal, accountId: ctx.accountId }),
+    personalScope,
   );
   const bubbleTags = (() => {
     const counts = new Map<string, number>();
@@ -121,7 +128,9 @@ export default function App() {
   let legacyNotice = false;
   try {
     legacyNotice =
-      readLegacyBrowser().hasData && !localStorage.getItem('paper-screen:legacy-migrated-at');
+      account.mode === 'local' &&
+      readLegacyBrowser().hasData &&
+      !localStorage.getItem('paper-screen:legacy-migrated-at');
   } catch {}
   return (
     <ErrorBoundary>
@@ -137,7 +146,11 @@ export default function App() {
       </a>
       <header className="site-header">
         <div className="header-inner">
-          <button className="wordmark" onClick={() => navigate('/catalog')} aria-label="纸间放映首页">
+          <button
+            className="wordmark"
+            onClick={() => navigate('/catalog')}
+            aria-label="纸间放映首页"
+          >
             <CatLogo sleepy={dark} />
             <span>纸间放映</span>
           </button>
@@ -161,9 +174,27 @@ export default function App() {
             >
               {dark ? <Sun size={20} /> : <Moon size={20} />}
             </button>
-            <span className="avatar" title="本机个人模式">
-              我
-            </span>
+            {account.mode === 'local' ? (
+              <span className="avatar" title="本机个人模式">
+                我
+              </span>
+            ) : account.user ? (
+              <a
+                className="avatar"
+                href="#/settings"
+                title={`${account.user.displayName} · 账号与数据`}
+              >
+                {account.user.displayName[0]}
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="button button-outline small"
+                onClick={() => navigate('/login')}
+              >
+                登录
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -200,6 +231,8 @@ export default function App() {
           />
         ) : path === '/schedule' ? (
           <Schedule revision={revision} onChanged={reload} />
+        ) : path === '/login' ? (
+          <LoginPage onDone={() => navigate('/library')} />
         ) : path === '/settings' ? (
           <DataSettings revision={revision} onChanged={reload} />
         ) : (
@@ -208,11 +241,11 @@ export default function App() {
         <footer className="site-footer">
           <span>纸间放映 / 把看过的故事，留在纸上。</span>
           <span>
-            个人本机版 · 资料来自{' '}
+            {account.mode === 'local' ? '个人本机版' : '邀请制内测'} · 资料来自{' '}
             <a href="https://bgm.tv" target="_blank" rel="noreferrer">
               Bangumi
             </a>{' '}
-            · 记录保存在本机数据库
+            · {account.mode === 'local' ? '记录保存在本机数据库' : '记录跟随账号保存'}
           </span>
         </footer>
       </main>
@@ -254,8 +287,12 @@ function EditorSurface({
   onSaved: () => void;
   onEdit: (n: Note) => void;
 }) {
-  const state = useRemote<Progress>(`${editor.subject.id}:${revision}`, (signal) =>
-    api(`/api/me/subjects/${editor.subject.id}/progress`, { signal }),
+  const account = useAccount();
+  const state = useRemote<Progress>(
+    `${editor.subject.id}:${revision}`,
+    (signal, ctx) =>
+      api(`/api/me/subjects/${editor.subject.id}/progress`, { signal, accountId: ctx.accountId }),
+    usePersonalScope(),
   );
   const watched = !!state.data?.episodes.find((e) => e.episode_id === editor.episode?.id)?.watched;
   return (
@@ -272,6 +309,7 @@ function EditorSurface({
               await api(`/api/me/subjects/${editor.subject.id}/episodes/${editor.episode!.id}`, {
                 method: 'PUT',
                 body: { watched: !watched },
+                accountId: account.accountId,
               });
               onSaved();
             }

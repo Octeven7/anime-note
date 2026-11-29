@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { fetchPoster, recordPosterMetric } from '../lib/posterClient';
-import { ImageOff, RefreshCw, BookOpen, LoaderCircle } from 'lucide-react';
+import { ImageOff, RefreshCw, LoaderCircle } from 'lucide-react';
+import { CatLogo } from './Brand';
 import { Button } from './ui/button';
 import { feelings, type Feeling } from '../types';
 export function LoadingIndicator() {
@@ -174,9 +175,34 @@ export function Poster({
   );
 }
 
+const FACES: [eyes: string, mouth: string][] = [
+  ['M7 8l3 3M10 8l-3 3M14 8l3 3M17 8l-3 3', 'M7 16q1.5-2 3 0t3 0t3 0'],
+  ['M8.5 9.5h.01M15.5 9.5h.01', 'M8 16.5q4-3 8 0'],
+  ['M8.5 9.5h.01M15.5 9.5h.01', 'M8.5 15.5h7'],
+  ['M8.5 9.5h.01M15.5 9.5h.01', 'M8 14q4 3.5 8 0'],
+  ['M6.5 10.5l2-2.5 2 2.5M13.5 10.5l2-2.5 2 2.5', 'M7.5 13.5q4.5 5 9 0z'],
+];
+/** 五档观感的小表情，颜色之外再用表情区分，色弱用户也能分辨。 */
+export function FeelFace({ value, size = 20 }: { value: Feeling; size?: number }) {
+  const index = feelings.findIndex((f) => f.value === value);
+  if (index < 0) return null;
+  const [eyes, mouth] = FACES[index];
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="feel-face">
+      <circle cx="12" cy="12" r="10" className={`feel-${index}`} stroke="#1F2340" strokeWidth="1.8" />
+      <path d={eyes} fill="none" stroke="#1F2340" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d={mouth} fill="none" stroke="#1F2340" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
 export function Feel({ value }: { value: Feeling | null | undefined }) {
   const index = feelings.findIndex((f) => f.value === value);
-  return index >= 0 ? <span className={`feel feel-${index}`}>{feelings[index].label}</span> : null;
+  return index >= 0 ? (
+    <span className={`feel feel-${index}`}>
+      <FeelFace value={feelings[index].value} size={16} />
+      {feelings[index].label}
+    </span>
+  ) : null;
 }
 export function SectionTitle({ title, en }: { title: string; en: string }) {
   return (
@@ -197,7 +223,7 @@ export function Empty({
 }) {
   return (
     <div className="empty">
-      <BookOpen size={28} />
+      <CatLogo size={56} />
       <h3>{title}</h3>
       {description && <p>{description}</p>}
       {children}

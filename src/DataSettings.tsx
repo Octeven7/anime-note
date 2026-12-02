@@ -1,5 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Download, Upload, RotateCcw, Check, LogOut, KeyRound } from 'lucide-react';
+import {
+  Download,
+  Upload,
+  RotateCcw,
+  Check,
+  LogOut,
+  KeyRound,
+  UserX,
+  ExternalLink,
+} from 'lucide-react';
 import {
   api,
   useRemote,
@@ -12,9 +21,22 @@ import {
   isApiCode,
 } from './lib/api';
 import { legacyBackup, readLegacyBrowser, validateLegacyFile } from './lib/legacy';
-import { feelings, type Feeling, type Page, type Subject } from './types';
+import type { Page, Subject } from './types';
+import {
+  deleteAccount,
+  isCommunityDisabled,
+  profileUrl,
+  setFollowing,
+  visibilityOptions,
+  type FollowedUser,
+  type Preferences,
+  type Visibility,
+  type YearStats,
+} from './lib/community';
+import { Dropdown } from './components/Dropdown';
 import { Button } from './components/ui/button';
-import { ErrorNotice, Empty, FeelFace } from './components/common';
+import { ErrorNotice, Empty } from './components/common';
+import { YearFeelings } from './components/YearFeelings';
 import { useAccount, usePersonalScope } from './components/Account';
 
 interface Trash {
@@ -27,12 +49,6 @@ interface Trash {
   episodeId: string | null;
   deletedAt: string;
   version: number;
-}
-interface Stats {
-  year: number;
-  total: number;
-  distribution: Record<Feeling, number>;
-  masterpieceRanking: { subjectId: string; title: string; count: number }[];
 }
 
 export default function DataSettings({
@@ -67,7 +83,7 @@ export default function DataSettings({
     (signal, ctx) => api(`/api/me/trash?page=${page}`, { signal, accountId: ctx.accountId }),
     scope,
   );
-  const stats = useRemote<Stats>(
+  const stats = useRemote<YearStats>(
     `${revision}:${statsYear}`,
     (signal, ctx) => api(`/api/me/stats?year=${statsYear}`, { signal, accountId: ctx.accountId }),
     scope,
@@ -151,7 +167,6 @@ export default function DataSettings({
   };
   const step = !backup ? 1 : !plan ? 2 : 3;
   const total = stats.data?.total || 0;
-  const maxFeel = Math.max(1, ...Object.values(stats.data?.distribution || { x: 0 }));
 
   return (
     <section className="data-page">
@@ -208,8 +223,10 @@ export default function DataSettings({
             退出登录
           </Button>
           <ChangePassword accountId={account.accountId} />
+          <DeleteAccount />
         </section>
       )}
+      {account.mode === 'invite' && account.user && <CommunitySettings />}
 
       {account.canPersonal && (
         <section className="card data-section">
@@ -235,52 +252,7 @@ export default function DataSettings({
           ) : !total ? (
             <p className="muted-line">这一年还没有标过观感的单集。</p>
           ) : (
-            <div className="stats-layout">
-              <div
-                className="feel-columns"
-                role="img"
-                aria-label={`${statsYear} 年共 ${total} 集有观感：${feelings
-                  .map((f) => `${f.label} ${stats.data?.distribution[f.value] || 0} 集`)
-                  .join('，')}`}
-              >
-                {feelings.map((f, i) => {
-                  const n = stats.data?.distribution[f.value] || 0;
-                  return (
-                    <div className="feel-column" key={f.value} aria-hidden="true">
-                      <span className="feel-column-count">{n}</span>
-                      <span className="feel-column-track">
-                        <span
-                          className={`feel-${i}`}
-                          style={{
-                            height: `${(n / maxFeel) * 100}%`,
-                            animationDelay: `${i * 0.06}s`,
-                          }}
-                        />
-                      </span>
-                      <span className="feel-column-label">
-                        <FeelFace value={f.value} size={20} />
-                        {f.label}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="ranking">
-                <h3>神回榜</h3>
-                {stats.data?.masterpieceRanking.length ? (
-                  <ol>
-                    {stats.data.masterpieceRanking.slice(0, 5).map((r) => (
-                      <li key={r.subjectId}>
-                        <a href={`#/subject/${r.subjectId}`}>{r.title}</a>
-                        <span>{r.count} 集</span>
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="muted-line">还没有神回。</p>
-                )}
-              </div>
-            </div>
+            <YearFeelings stats={stats.data!} />
           )}
         </section>
       )}
@@ -673,5 +645,235 @@ function ChangePassword({ accountId }: { accountId: string | null }) {
         </Button>
       </div>
     </form>
+  );
+}
+
+/** 注销邀请制账号：重新输入密码确认，成功后服务端清除会话并删除个人记录。 */
+function DeleteAccount() {
+  const account = useAccount();
+  const [open, setOpen] = useState(false),
+    [password, setPassword] = useState(''),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      await deleteAccount(account.accountId, password);
+      setPassword('');
+      account.apply({ mode: 'invite', user: null });
+      location.hash = '/catalog';
+    } catch (err) {
+      setError(
+        isApiCode(err, 'INVALID_CREDENTIALS')
+          ? '密码不正确。'
+          : isApiCode(err, 'RATE_LIMITED')
+            ? rateLimitMessage(err)
+            : (err as Error).message,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open)
+    return (
+      <div className="danger-toggle">
+        <Button variant="ghost" className="danger-link" onClick={() => setOpen(true)}>
+          <UserX size={16} />
+          注销账号
+        </Button>
+      </div>
+    );
+  return (
+    <form className="password-form danger-form" onSubmit={submit}>
+      <p className="danger-note" role="note">
+        注销后会删除这个账号的追番书架、观看进度、评分、笔记和草稿，已公开的感想及其互动也会一并消失，无法恢复。需要留存的话，请先在下方「备份与恢复」导出个人备份。
+      </p>
+      <label className="login-field">
+        输入当前密码确认
+        <input
+          required
+          type="password"
+          autoComplete="current-password"
+          aria-invalid={!!error}
+          aria-describedby={error ? 'delete-account-error' : undefined}
+          value={password}
+          onChange={(e) => {
+            setPassword(e.target.value);
+            setError('');
+          }}
+        />
+        {error && (
+          <span id="delete-account-error" className="filter-error" role="alert">
+            {error}
+          </span>
+        )}
+      </label>
+      <div className="password-actions">
+        <Button type="submit" className="button-danger" disabled={busy || !password}>
+          {busy ? '请稍候…' : '永久注销账号'}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            setOpen(false);
+            setPassword('');
+            setError('');
+          }}
+        >
+          取消
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const PREFERENCE_SWITCHES: [Exclude<keyof Preferences, 'defaultVisibility'>, string, string][] = [
+  ['allowFollowers', '允许别人关注我', '关闭后不能被新的人关注，已有的关注保留。'],
+  ['publicProfile', '公开个人主页', '主页展示在追书架、公开总评和年度观感，只统计公开发布的内容。'],
+  [
+    'shareRatings',
+    '把我的评分计入站内评分',
+    '作品页的站内评分只汇总开启此项的用户，人数不足 5 人时不显示分数。',
+  ],
+];
+
+/** 社区设置与我关注的人。社区关闭（403 FEATURE_DISABLED）时整块不显示。 */
+function CommunitySettings() {
+  const account = useAccount();
+  const scope = usePersonalScope();
+  const prefs = useRemote<Preferences | null>(
+    'community-preferences',
+    (signal, ctx) =>
+      api<Preferences>('/api/me/preferences', { signal, accountId: ctx.accountId }).catch((e) => {
+        if (isCommunityDisabled(e)) return null;
+        throw e;
+      }),
+    scope,
+  );
+  const enabled = !!prefs.data;
+  const following = useRemote<{ items: FollowedUser[] }>(
+    'community-following',
+    (signal, ctx) => api('/api/me/following', { signal, accountId: ctx.accountId }),
+    { ...scope, enabled: scope.enabled && enabled },
+  );
+  const [saved, setSaved] = useState<Preferences | null>(null),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(''),
+    [unfollowed, setUnfollowed] = useState<string[]>([]);
+  const current = saved ?? prefs.data;
+
+  async function update(patch: Partial<Preferences>) {
+    if (!current) return;
+    const previous = current;
+    setSaved({ ...current, ...patch });
+    setBusy(true);
+    setError('');
+    try {
+      setSaved(
+        await api<Preferences>('/api/me/preferences', {
+          method: 'PUT',
+          body: patch,
+          accountId: account.accountId,
+        }),
+      );
+    } catch (e) {
+      setSaved(previous);
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function unfollow(user: FollowedUser) {
+    setError('');
+    try {
+      await setFollowing(account.accountId, user.id, false);
+      setUnfollowed((list) => [...list, user.id]);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  if (prefs.error) return <ErrorNotice message={prefs.error} retry={prefs.reload} />;
+  if (!current) return null;
+  const people = following.data?.items.filter((u) => !unfollowed.includes(u.id)) ?? [];
+  return (
+    <section className="card data-section">
+      <h2 className="section-heading">社区与隐私</h2>
+      <div className="pref-row">
+        <span className="pref-text">
+          <strong>新笔记默认可见范围</strong>
+          <span className="side-sub">写笔记时仍可单独修改。</span>
+        </span>
+        <Dropdown<Visibility>
+          label="新笔记默认可见范围"
+          align="right"
+          value={current.defaultVisibility}
+          disabled={busy}
+          options={visibilityOptions}
+          onChange={(v) => void update({ defaultVisibility: v })}
+        />
+      </div>
+      {PREFERENCE_SWITCHES.map(([key, title, hint]) => (
+        <div className="pref-row" key={key}>
+          <span className="pref-text">
+            <strong id={`pref-${key}`}>{title}</strong>
+            <span className="side-sub">{hint}</span>
+          </span>
+          <button
+            type="button"
+            role="switch"
+            className="switch"
+            aria-checked={current[key]}
+            aria-labelledby={`pref-${key}`}
+            disabled={busy}
+            onClick={() => void update({ [key]: !current[key] })}
+          >
+            <span className="switch-thumb" />
+          </button>
+        </div>
+      ))}
+      {current.publicProfile && account.user && (
+        <a className="link-button pref-link" href={profileUrl(account.user.id)}>
+          <ExternalLink size={15} aria-hidden="true" />
+          查看我的公开主页
+        </a>
+      )}
+      {error && (
+        <p className="filter-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="following-list">
+        <h3>我关注的人</h3>
+        {following.error ? (
+          <ErrorNotice message={following.error} retry={following.reload} />
+        ) : following.loading && !following.data ? (
+          <p className="muted-line">正在读取……</p>
+        ) : people.length ? (
+          <ul>
+            {people.map((u) => (
+              <li key={u.id}>
+                <span className="avatar small" aria-hidden="true">
+                  {u.displayName[0]}
+                </span>
+                <a href={profileUrl(u.id)}>{u.displayName}</a>
+                <Button variant="ghost" onClick={() => void unfollow(u)}>
+                  取消关注
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted-line">
+            还没有关注任何人。在作品感想区点作者名字，可以进入对方主页关注。
+          </p>
+        )}
+      </div>
+    </section>
   );
 }

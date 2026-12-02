@@ -1,5 +1,5 @@
 import { Component, useEffect, useState, type ReactNode } from 'react';
-import { BookOpen, CalendarDays, Sun, Moon, Search, Database } from 'lucide-react';
+import { BookOpen, CalendarDays, Sun, Moon, Search, Database, Bell } from 'lucide-react';
 import Catalog from './Catalog';
 import Detail from './Detail';
 import NotesPage from './NotesPage';
@@ -12,6 +12,9 @@ import { ErrorNotice } from './components/common';
 import { Bubbles, DangoLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
+import NotificationsPage from './NotificationsPage';
+import ProfilePage from './ProfilePage';
+import { isCommunityDisabled, type NotificationPage } from './lib/community';
 import { isNoiseTag } from './components/tags';
 import type { Subject, Episode, Note, Progress, Page } from './types';
 
@@ -105,6 +108,7 @@ export default function App() {
     }
   }
   const subjectId = path.startsWith('/subject/') ? path.slice(9) : null;
+  const profileId = path.startsWith('/user/') ? decodeURIComponent(path.slice(6)) : null;
   const isActive = (url: string) =>
     path === url ||
     (url === '/library' && (path.startsWith('/library/') || path === '/notes')) ||
@@ -126,6 +130,21 @@ export default function App() {
     return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
   })();
   const bubbleCount = path === '/catalog' ? 10 : subjectId ? 4 : 6;
+  // 社区通知角标：邀请制登录后读取未读数，切换页面时刷新；社区关闭时不显示铃铛。
+  const [noticeNonce, setNoticeNonce] = useState(0);
+  const notices = useRemote<NotificationPage | null>(
+    `notices:${path}:${noticeNonce}`,
+    (signal, ctx) =>
+      api<NotificationPage>('/api/me/notifications?page=1', {
+        signal,
+        accountId: ctx.accountId,
+      }).catch((e) => {
+        if (isCommunityDisabled(e)) return null;
+        throw e;
+      }),
+    { ...personalScope, enabled: personalScope.enabled && account.mode === 'invite' },
+  );
+  const unread = notices.data?.unreadCount ?? 0;
   let legacyNotice = false;
   try {
     legacyNotice =
@@ -175,6 +194,22 @@ export default function App() {
             >
               {dark ? <Sun size={20} /> : <Moon size={20} />}
             </button>
+            {notices.data && (
+              <button
+                type="button"
+                className="icon-button bell-button"
+                aria-label={unread ? `通知，${unread} 条未读` : '通知'}
+                aria-current={path === '/notifications' ? 'page' : undefined}
+                onClick={() => navigate('/notifications')}
+              >
+                <Bell size={20} />
+                {unread > 0 && (
+                  <span className="bell-badge" aria-hidden="true">
+                    {unread > 99 ? '99+' : unread}
+                  </span>
+                )}
+              </button>
+            )}
             {account.mode === 'local' ? (
               <span className="avatar" title="本机个人模式">
                 我
@@ -234,6 +269,10 @@ export default function App() {
           <Schedule revision={revision} onChanged={reload} />
         ) : path === '/login' ? (
           <LoginPage onDone={() => navigate('/library')} />
+        ) : path === '/notifications' ? (
+          <NotificationsPage onRead={() => setNoticeNonce((n) => n + 1)} />
+        ) : profileId ? (
+          <ProfilePage key={profileId} userId={profileId} />
         ) : path === '/settings' ? (
           <DataSettings revision={revision} onChanged={reload} />
         ) : (

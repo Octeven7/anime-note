@@ -337,6 +337,72 @@
   gap: 12px;
   max-width: 440px;
 }
+.danger-toggle {
+  flex-basis: 100%;
+}
+.danger-link {
+  color: var(--danger);
+  padding-left: 0;
+}
+.danger-note {
+  margin: 0;
+  padding: 10px 14px;
+  border: 2px solid var(--danger);
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.button-danger {
+  background: var(--danger);
+  color: #fff;
+  box-shadow: 4px 4px 0 var(--shadow);
+}
+[data-theme='dark'] .button-danger {
+  color: #1f2340;
+}
+.pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 2px dashed rgb(var(--line));
+}
+.pref-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pref-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+}
+.following-list h3 {
+  margin: 4px 0 8px;
+  font-size: 17px;
+}
+.following-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.following-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.following-list li a {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+  color: rgb(var(--ink));
+}
 .password-actions {
   display: flex;
   gap: 8px;
@@ -657,4 +723,140 @@
   height: 44px;
   padding: 0 14px;
   font-weight: 400;
+}
+
+/* ---------- 通知铃铛与通知页 ---------- */
+.bell-button {
+  position: relative;
+}
+.bell-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 999px;
+  background: var(--pink);
+  color: var(--on-sticker);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 16px;
+  text-align: center;
+}
+.notifications-page,
+.profile-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.notification-list {
+  margin: 0;
+  padding: 6px 18px;
+  list-style: none;
+}
+.notification-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 2px dashed rgb(var(--line));
+}
+.notification-list li:last-child {
+  border-bottom: 0;
+}
+.notification-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 50%;
+  color: var(--on-sticker);
+  background: var(--blue-soft);
+}
+.notification-icon.kind-like {
+  background: var(--pink-soft);
+}
+.notification-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.notification-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgb(var(--ink));
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+}
+.notification-open:hover {
+  text-decoration: underline;
+}
+.is-unread .notification-open {
+  font-weight: 900;
+}
+.unread-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--pink);
+  border: 2px solid rgb(var(--outline));
+}
+.impression-author {
+  font-weight: 900;
+  color: rgb(var(--ink));
+  text-decoration: none;
+}
+.impression-author:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 公开主页 ---------- */
+.profile-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 20px 24px;
+}
+.avatar.large {
+  width: 64px;
+  height: 64px;
+  font-size: 28px;
+}
+.profile-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.profile-name h1 {
+  margin: 0;
+  font-size: 32px;
+}
+.profile-shelf {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.profile-shelf a {
+  text-decoration: none;
+}
+.profile-reviews {
+  padding: 0;
+}
+.profile-reviews .impression h3 {
+  margin: 4px 0;
 }

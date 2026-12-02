@@ -21,6 +21,7 @@ import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
 import { ImpressionReplies } from './components/ImpressionReplies';
 import { useAccount, usePersonalScope } from './components/Account';
 import { StatusMenu } from './components/Dropdown';
+import { profileUrl } from './lib/community';
 import { useSubject } from './lib/useSubject';
 import { cleanTags } from './components/tags';
 import type { Subject, Episode, Note, Progress, Impression, Page } from './types';
@@ -754,7 +755,13 @@ function Discussion({
                     {row.author?.[0] || '?'}
                   </span>
                   <span className="impression-meta">
-                    <strong>{row.author}</strong>
+                    {community && row.authorId ? (
+                      <a className="impression-author" href={profileUrl(row.authorId)}>
+                        {row.author}
+                      </a>
+                    ) : (
+                      <strong>{row.author}</strong>
+                    )}
                     <span>
                       {row.scope === 'overall'
                         ? '整体感想'

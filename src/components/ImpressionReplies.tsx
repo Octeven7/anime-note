@@ -3,6 +3,7 @@ import { Trash2 } from 'lucide-react';
 import { api, formatDate, isApiCode } from '../lib/api';
 import { Button } from './ui/button';
 import { useAccount } from './Account';
+import { profileUrl } from '../lib/community';
 
 export interface Reply {
   id: string;
@@ -169,14 +170,20 @@ export function ImpressionReplies({
     setBusy(true);
     setError('');
     try {
-      await api(`/api/me/impressions/${encodeURIComponent(noteId)}/replies`, {
-        method: 'POST',
-        body: { body: draft.trim() },
-        accountId: account.accountId,
-      });
+      const owner = account.accountId;
+      const created = await api<Omit<Reply, 'author'>>(
+        `/api/me/impressions/${encodeURIComponent(noteId)}/replies`,
+        { method: 'POST', body: { body: draft.trim() }, accountId: owner },
+      );
+      if (owner !== accountRef.current) return;
       setDraft('');
-      // 新回复排在最后：一直读到最后一页，保证自己刚发的那条可见。
-      await reload(50);
+      // 直接用接口返回的新回复更新列表，不再从第一页逐页重读。
+      // 还有未加载的更早回复时也先追加到末尾，之后「加载更多」会按 id 去重。
+      setItems((list) =>
+        list.some((r) => r.id === created.id)
+          ? list
+          : [...list, { ...created, author: account.user?.displayName ?? '我' }],
+      );
       callbacks.current.onChanged();
     } catch (err) {
       if (isUnavailable(err)) {
@@ -223,7 +230,9 @@ export function ImpressionReplies({
                   </span>
                   <div className="reply-main">
                     <p className="reply-meta">
-                      <strong>{reply.author}</strong>
+                      <a className="impression-author" href={profileUrl(reply.authorId)}>
+                        {reply.author}
+                      </a>
                       {reply.authorId === noteAuthorId && <span className="reply-op">作者</span>}
                       <time dateTime={reply.createdAt}>{formatDate(reply.createdAt)}</time>
                     </p>

@@ -1,0 +1,16 @@
+import { it, expect } from 'vitest';
+import { shelfProgress } from './NotesPage';
+
+it('书架按已看/总集数计算进度，续作编号不影响计数', () => {
+  const p = shelfProgress(9, 13);
+  expect(p.label).toBe('已看 9 / 13 集');
+  expect(p.percent).toBeCloseTo(69.23, 1);
+  expect(shelfProgress(20, 12).percent).toBe(100);
+});
+
+it('总集数未知时不显示为 0%', () => {
+  const p = shelfProgress(4, null);
+  expect(p.percent).toBeNull();
+  expect(p.label).toBe('已看 4 集 · 总集数未知');
+  expect(shelfProgress(undefined, 0).label).toBe('已看 0 集 · 总集数未知');
+});

@@ -5,6 +5,7 @@ import { slotInZone } from './lib/calendar';
 import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
 import { Button } from './components/ui/button';
 import { useAccount } from './components/Account';
+import { Dropdown } from './components/Dropdown';
 import type { CalendarData, CalendarItem } from './types';
 
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -16,6 +17,23 @@ const releaseLabels = {
   batchPart: '分批上线',
   resumption: '分段复播',
 };
+const statusLabels: Record<string, string> = {
+  wish: '想看',
+  done: '看完',
+  hold: '搁置',
+  dropped: '弃番',
+};
+/**
+ * 放送表的「在追」开关只改收藏状态，不动单集进度。
+ * 不在追时设为在追；已在追时退回本页点击前的状态，没有记录就取消收藏。
+ */
+export function scheduleFollowTarget(
+  current: string | null,
+  before: string | null | undefined,
+): string | null {
+  return current === 'doing' ? (before ?? null) : 'doing';
+}
+
 const zones: [string, string][] = [
   ['Asia/Shanghai', '北京时间 UTC+8'],
   ['Asia/Tokyo', '日本时间 UTC+9'],
@@ -37,6 +55,8 @@ export default function Schedule({
     [only, setOnly] = useState(false),
     [zone, setZone] = useState('Asia/Shanghai'),
     [busy, setBusy] = useState(''),
+    // 记下本页点「在追」之前的收藏状态，误触后再点一次可以原样退回。
+    [before, setBefore] = useState<Record<string, string | null>>({}),
     [error, setError] = useState('');
   const today = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(
     new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short' }).format(date),
@@ -64,14 +84,21 @@ export default function Schedule({
   const countFor = (i: number) =>
     i === otherTab ? releasesBySubject.size : slots.filter((a) => a.day === i).length;
 
-  async function mark(item: CalendarItem) {
-    if (!item.latestEpisode) return;
+  async function toggleFollow(item: CalendarItem) {
+    const status = scheduleFollowTarget(item.collection, before[item.id]);
     setBusy(item.id);
+    setError('');
     try {
-      await api(`/api/me/subjects/${item.id}/episodes/${item.latestEpisode.id}`, {
+      await api(`/api/me/subjects/${item.id}/collection`, {
         method: 'PUT',
-        body: { watched: !item.watched },
+        body: { status },
         accountId: account.accountId,
+      });
+      setBefore((map) => {
+        const next = { ...map };
+        if (status === 'doing') next[item.id] = item.collection;
+        else delete next[item.id];
+        return next;
       });
       onChanged();
     } catch (e) {
@@ -107,20 +134,19 @@ export default function Schedule({
     <section className="schedule-page">
       <div className="pass">
         <h1 className="page-title">这一周的放送</h1>
-        <p className="page-lead">按星期看本季新番。看完一集，直接在这里盖个“已看”章。</p>
+        <p className="page-lead">按星期看本季新番。看到想追的，点一下就加入在追。</p>
       </div>
 
       <div className="card schedule-controls">
-        <label className="control-field">
-          <span className="sr-only">放送年份</span>
-          <select value={year} onChange={(e) => setYear(Number(e.target.value))}>
-            {Array.from({ length: 12 }, (_, i) => date.getFullYear() + 1 - i).map((y) => (
-              <option value={y} key={y}>
-                {y}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Dropdown
+          label="放送年份"
+          value={String(year)}
+          onChange={(v) => setYear(Number(v))}
+          options={Array.from({ length: 12 }, (_, i) => {
+            const y = String(date.getFullYear() + 1 - i);
+            return { value: y, label: y };
+          })}
+        />
         <span className="choice-row" role="group" aria-label="季度">
           {['冬', '春', '夏', '秋'].map((s, i) => (
             <button
@@ -133,16 +159,13 @@ export default function Schedule({
             </button>
           ))}
         </span>
-        <label className="control-field">
-          <span className="control-label">时区</span>
-          <select value={zone} onChange={(e) => setZone(e.target.value)}>
-            {zones.map(([value, label]) => (
-              <option value={value} key={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Dropdown
+          label="时区"
+          prefix="时区"
+          value={zone}
+          onChange={setZone}
+          options={zones.map(([value, label]) => ({ value, label }))}
+        />
         {account.canPersonal && (
           <span className="toggle-group" role="group" aria-label="番剧范围">
             <button type="button" aria-pressed={!only} onClick={() => setOnly(false)}>
@@ -297,23 +320,22 @@ export default function Schedule({
                   {item.totalEpisodes ? ` · 全 ${item.totalEpisodes} 话` : ''}
                 </p>
                 <div className="airing-actions">
-                  {item.latestEpisode && account.canPersonal ? (
+                  {account.canPersonal ? (
                     <button
                       type="button"
                       disabled={!!busy}
-                      className={item.watched ? 'seen-stamp' : 'watch-button'}
-                      onClick={() => void mark(item)}
-                      aria-label={`${item.title}，${item.watched ? '已看，点击标为未看' : '标为已看'}`}
+                      className={item.collection === 'doing' ? 'seen-stamp' : 'watch-button'}
+                      onClick={() => void toggleFollow(item)}
+                      aria-pressed={item.collection === 'doing'}
+                      aria-label={`${item.title}，在追`}
                     >
-                      {item.watched ? (
+                      {item.collection === 'doing' ? (
                         <>
                           <Check size={14} strokeWidth={3} />
-                          已看
+                          在追
                         </>
-                      ) : item.collection === 'doing' ? (
-                        '在看 · 标记已看'
                       ) : (
-                        '未看 · 标记已看'
+                        `${statusLabels[item.collection || ''] || '未追'} · 标记在追`
                       )}
                     </button>
                   ) : null}

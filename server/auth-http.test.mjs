@@ -30,6 +30,7 @@ test('community audience, reactions, profiles and account deletion stay bound to
           username: name,
           displayName: name,
           password: PASSWORD,
+          confirmPassword: PASSWORD,
         },
       });
       assert.equal(response.status, 201, JSON.stringify(response.body));
@@ -119,7 +120,9 @@ test('community audience, reactions, profiles and account deletion stay bound to
     const replyPath = `/api/me/impressions/${note.id}/replies`;
     const publicReplies = `/api/impressions/${note.id}/replies`;
     assert.equal((await c.call(replyPath, 'POST', { body: '看不到的笔记' })).status, 404);
-    assert.equal((await b.call(replyPath, 'POST', { body: '跟帖' })).status, 201);
+    const postedReply = await b.call(replyPath, 'POST', { body: '跟帖' });
+    assert.equal(postedReply.status, 201);
+    const postedReplyPath = `${replyPath}/${postedReply.body.id}`;
     const likePath = `/api/me/impressions/${note.id}/like`;
     await b.call(likePath, 'PUT', {});
     assert.equal((await b.call(likePath, 'PUT', {})).body.count, 1);
@@ -128,8 +131,32 @@ test('community audience, reactions, profiles and account deletion stay bound to
       (await b.call(publicReplies + '?includeSpoilers=true')).body.items[0].body,
       '跟帖',
     );
-    assert.equal((await a.call('/api/me/notifications')).body.items.length, 2);
-    assert.equal((await b.call('/api/me/notifications')).body.items.length, 0);
+    const notificationPath = '/api/me/notifications';
+    const inboxA = (await a.call(notificationPath)).body;
+    assert.equal(inboxA.items.length, 2);
+    assert.equal(inboxA.total, 2);
+    assert.equal(inboxA.unreadCount, 2);
+    assert.equal((await a.call(notificationPath + '?page=0')).status, 400);
+    const secondPage = (await a.call(notificationPath + '?page=2')).body;
+    assert.equal(secondPage.page, 2);
+    assert.deepEqual(secondPage.items, []);
+    assert.equal(secondPage.unreadCount, 2);
+    const notificationId = inboxA.items[0].id;
+    assert.equal((await b.call(notificationPath + '/' + notificationId, 'PUT', {})).status, 404);
+    assert.equal((await b.call(notificationPath + '/read-all', 'PUT', {})).body.markedCount, 0);
+    assert.equal((await a.call(notificationPath + '/' + notificationId, 'PUT', {})).status, 200);
+    assert.equal((await a.call(notificationPath)).body.unreadCount, 1);
+    assert.equal((await a.call(notificationPath + '/read-all', 'PUT', {})).body.markedCount, 1);
+    assert.equal((await a.call(notificationPath + '/read-all', 'PUT', {})).body.markedCount, 0);
+    assert.equal((await a.call(notificationPath)).body.unreadCount, 0);
+    assert.equal((await b.call(notificationPath)).body.items.length, 0);
+    assert.equal((await c.call(postedReplyPath, 'DELETE', {})).status, 404);
+    assert.equal((await b.call(postedReplyPath, 'DELETE', {})).status, 200);
+    assert.deepEqual((await b.call(publicReplies + '?includeSpoilers=true')).body.items, []);
+    const replacement = await b.call(replyPath, 'POST', { body: '再次回复' });
+    assert.equal(replacement.status, 201);
+    assert.equal((await a.call(`${replyPath}/${replacement.body.id}`, 'DELETE', {})).status, 200);
+    assert.deepEqual((await b.call(publicReplies + '?includeSpoilers=true')).body.items, []);
     assert.equal((await a.call('/api/me/stats')).body.distribution.masterpiece, 1);
     assert.equal((await request(profile)).body.stats.total, 0);
     assert.equal((await request(profile)).body.shelf.length, 1);
@@ -143,6 +170,45 @@ test('community audience, reactions, profiles and account deletion stay bound to
     );
     assert.equal((await b.call(publicReplies + '?includeSpoilers=true')).status, 404);
     assert.equal((await a.call('/api/me/notifications')).body.items.length, 0);
+
+    const publicNote = await a.call('/api/me/notes', 'POST', {
+      scope: 'overall',
+      subjectId: sid,
+      visibility: 'public',
+      body: '公开感想',
+    });
+    assert.equal(publicNote.status, 201);
+    const publicNoteId = publicNote.body.id;
+    const publication = await a.call(`/api/me/notes/${publicNoteId}/publish`, 'POST', {
+      expectedVersion: publicNote.body.version,
+      spoiler: false,
+    });
+    assert.equal(publication.status, 200);
+    const guestReadPath = `/api/impressions/${publicNoteId}/replies`;
+    const memberReplyPath = `/api/me/impressions/${publicNoteId}/replies`;
+    const publicReply = await b.call(memberReplyPath, 'POST', { body: '公开回复' });
+    assert.equal(publicReply.status, 201);
+    const guestRead = await request(guestReadPath);
+    assert.equal(guestRead.status, 200);
+    assert.deepEqual(guestRead.body.items.map((reply) => reply.body), ['公开回复']);
+    const guestPost = await request(memberReplyPath, {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { body: '未登录的回复' },
+    });
+    assert.equal(guestPost.status, 401);
+    assert.equal(
+      (await c.call(`${memberReplyPath}/${publicReply.body.id}`, 'DELETE', {})).status,
+      404,
+    );
+    assert.equal(
+      (await a.call(`/api/me/notes/${publicNoteId}/unpublish`, 'POST', {
+        expectedVersion: publication.body.version,
+      })).status,
+      200,
+    );
+    assert.equal((await request(guestReadPath)).status, 404);
+
     assert.equal(
       (await a.call('/api/me/account/delete', 'POST', { password: 'wrong' })).status,
       401,
@@ -263,6 +329,114 @@ async function setup({ communityEnabled = false } = {}) {
   };
 }
 
+test('invite registration confirms passwords and accepts exactly eight Unicode code points', async () => {
+  const { db, request, close } = await setup();
+  try {
+    const password = ' pass12🎬';
+    const { code } = issueInvite(db);
+    const body = { inviteCode: code, username: 'short_password', displayName: '新用户', password };
+    const redeem = (body) =>
+      request('/api/auth/redeem', { method: 'POST', body, headers: { Origin: ADMIN_ORIGIN } });
+
+    assert.equal((await redeem(body)).body.code, 'VALIDATION_ERROR');
+    const mismatch = await redeem({ ...body, confirmPassword: password.trim() });
+    assert.equal(mismatch.status, 400);
+    assert.equal(mismatch.body.code, 'PASSWORD_MISMATCH');
+    const shortPassword = password.trim();
+    assert.equal(
+      (await redeem({ ...body, password: shortPassword, confirmPassword: shortPassword })).body
+        .code,
+      'VALIDATION_ERROR',
+    );
+    const registered = await redeem({ ...body, confirmPassword: password });
+    assert.equal(registered.status, 201);
+    assert.equal(registered.body.user.username, body.username);
+  } finally {
+    await close();
+  }
+});
+
+test('password change requires the current session and password and rotates existing sessions', async () => {
+  const { request, cookie, close } = await setup();
+  try {
+    const username = 'root_admin';
+    const login = (password) =>
+      request('/api/auth/login', {
+        method: 'POST',
+        body: { username, password },
+        headers: { Origin: ADMIN_ORIGIN },
+      });
+    const current = await login(PASSWORD);
+    const other = await login(PASSWORD);
+    const user = current.body.user;
+    const headers = { Cookie: cookie(current), 'X-Expected-User-Id': user.id };
+    const newPassword = '新密码abc78';
+    const body = { oldPassword: PASSWORD, newPassword, confirmNewPassword: newPassword };
+    const change = (body, sessionHeaders = headers, origin = ADMIN_ORIGIN) =>
+      request('/api/me/account/password', {
+        method: 'POST',
+        body,
+        headers: { ...sessionHeaders, Origin: origin },
+      });
+    const readSession = (token) => request('/api/auth/session', { headers: { Cookie: token } });
+
+    assert.equal((await change(body, {})).body.code, 'AUTH_REQUIRED');
+    assert.equal(
+      (await change(body, { Cookie: headers.Cookie })).body.code,
+      'EXPECTED_USER_REQUIRED',
+    );
+    assert.equal(
+      (await change(body, { ...headers, 'X-Expected-User-Id': 'another_user' })).body.code,
+      'ACCOUNT_CHANGED',
+    );
+    assert.equal(
+      (await change(body, headers, 'https://other.example')).body.code,
+      'ORIGIN_FORBIDDEN',
+    );
+    assert.equal(
+      (await change({ ...body, confirmNewPassword: undefined })).body.code,
+      'VALIDATION_ERROR',
+    );
+    assert.equal(
+      (await change({ ...body, confirmNewPassword: 'different' })).body.code,
+      'PASSWORD_MISMATCH',
+    );
+    assert.equal(
+      (await change({ ...body, newPassword: 'short77', confirmNewPassword: 'short77' })).body.code,
+      'VALIDATION_ERROR',
+    );
+    const wrong = await change({ ...body, oldPassword: 'wrong' });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.code, 'INVALID_OLD_PASSWORD');
+    assert.equal(wrong.headers['set-cookie'], undefined);
+    assert.deepEqual((await readSession(cookie(current))).body.user, user);
+
+    const attempts = await Promise.all([change(body), change(body)]);
+    const changed = attempts.find((result) => result.status === 200);
+    const rejected = attempts.find((result) => result.status === 401);
+    assert.deepEqual(changed?.body, { changed: true });
+    assert.equal(rejected?.body.code, 'AUTH_REQUIRED');
+    assert.match(changed.headers['set-cookie'][0], /HttpOnly; SameSite=Lax/);
+    assert.equal((await readSession(cookie(current))).body.user, null);
+    assert.equal((await readSession(cookie(other))).body.user, null);
+    assert.deepEqual((await readSession(cookie(changed))).body.user, user);
+    assert.equal((await login(PASSWORD)).body.code, 'INVALID_CREDENTIALS');
+    assert.deepEqual((await login(newPassword)).body.user, user);
+
+    const wrongBody = { ...body, oldPassword: 'wrong' };
+    const active = { ...headers, Cookie: cookie(changed) };
+    for (let attempt = 0; attempt < 5; attempt++) {
+      assert.equal((await change(wrongBody, active)).body.code, 'INVALID_OLD_PASSWORD');
+    }
+    const limited = await change(wrongBody, active);
+    assert.equal(limited.status, 429);
+    assert.equal(limited.body.code, 'RATE_LIMITED');
+    assert.ok(Number(limited.headers['retry-after']) > 0);
+  } finally {
+    await close();
+  }
+});
+
 test('invite HTTP contract, isolation, admin gates and closed features', async () => {
   const env = await setup();
   const { db, request, cookie, close, sid } = env;
@@ -328,6 +502,7 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
           username: 'retry_user',
           displayName: '重试',
           password: PASSWORD,
+          confirmPassword: PASSWORD,
         },
         headers: { Origin: ADMIN_ORIGIN },
       });
@@ -351,6 +526,7 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
         username: 'retry_user',
         displayName: '重试',
         password: PASSWORD,
+        confirmPassword: PASSWORD,
       },
       headers: { Origin: ADMIN_ORIGIN },
     });
@@ -365,6 +541,7 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
         username: 'member_a',
         displayName: 'A',
         password: PASSWORD,
+        confirmPassword: PASSWORD,
       },
       headers: { Origin: ADMIN_ORIGIN },
     });
@@ -386,6 +563,7 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
         username: 'member_b',
         displayName: 'B',
         password: PASSWORD,
+        confirmPassword: PASSWORD,
       },
       headers: { Origin: ADMIN_ORIGIN },
     });
@@ -494,23 +672,20 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
     assert.equal((await request('/api/me/notes', { headers: me })).body.total, 1);
     assert.equal((await request('/api/me/notes', { headers: meB })).body.total, 1);
 
-    const collectionA = await request(`/api/me/subjects/${sid}/collection`, {
+    const watchedA = await request(`/api/me/subjects/${sid}/episodes/bgm-episode-10`, {
       method: 'PUT',
       headers: { ...me, Origin: ADMIN_ORIGIN },
-      body: { status: 'doing' },
+      body: { watched: true, addToWatching: true },
     });
-    assert.equal(collectionA.status, 200);
-    assert.equal(collectionA.body.collection.status, 'doing');
-    assert.equal(
-      (
-        await request(`/api/me/subjects/${sid}/episodes/bgm-episode-10`, {
-          method: 'PUT',
-          headers: { ...me, Origin: ADMIN_ORIGIN },
-          body: { watched: true },
-        })
-      ).status,
-      200,
-    );
+    assert.equal(watchedA.status, 200);
+    assert.equal(watchedA.body.collection.status, 'doing');
+    assert.equal(watchedA.body.episodes.find((e) => e.episode_id === 'bgm-episode-10').watched, true);
+    const shelfA = await request('/api/me/collections?status=doing', { headers: me });
+    const shelfB = await request('/api/me/collections?status=doing', { headers: meB });
+    assert.equal(shelfA.status, 200);
+    assert.deepEqual(shelfA.body.items.map((item) => item.id), [sid]);
+    assert.equal(shelfB.status, 200);
+    assert.deepEqual(shelfB.body.items, []);
     assert.equal(
       (await request(`/api/me/subjects/${sid}/progress`, { headers: meB })).body.collection,
       null,
@@ -713,6 +888,7 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
       username,
       displayName: username,
       password: PASSWORD,
+      confirmPassword: PASSWORD,
     }));
     const race = await Promise.all(
       raceBodies.map((body) =>

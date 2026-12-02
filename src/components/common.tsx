@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { fetchPoster, recordPosterMetric } from '../lib/posterClient';
 import { ImageOff, RefreshCw, LoaderCircle } from 'lucide-react';
-import { CatLogo } from './Brand';
+import { DangoLogo } from './Brand';
 import { Button } from './ui/button';
 import { feelings, type Feeling } from '../types';
 export function LoadingIndicator() {
@@ -237,7 +237,7 @@ export function Empty({
 }) {
   return (
     <div className="empty">
-      <CatLogo size={56} />
+      <DangoLogo size={56} />
       <h3>{title}</h3>
       {description && <p>{description}</p>}
       {children}

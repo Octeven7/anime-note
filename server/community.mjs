@@ -235,29 +235,56 @@ export function removeReply(db, viewerId, noteId, replyId) {
   return { deleted: true };
 }
 
-export function notifications(db, userId) {
+const visibleNotifications = `FROM community_notifications x
+  JOIN users u ON u.id=x.actor_id
+  JOIN notes n ON n.published_revision_id=x.revision_id
+  WHERE x.recipient_id=? AND n.user_id=? AND n.deleted_at IS NULL`;
+
+export function notifications(db, userId, params) {
+  const page = Number(params.get('page') ?? 1);
+  if (!Number.isInteger(page) || page < 1 || page > 10000) throw new InputError('无效页码');
+  const limit = 50;
+  const { total, unreadCount } = db
+    .prepare(
+      `SELECT count(*) AS total, count(*) FILTER (WHERE x.read_at IS NULL) AS unreadCount
+       ${visibleNotifications}`,
+    )
+    .get(userId, userId);
   return {
+    page,
+    limit,
+    total,
+    unreadCount,
     items: db
       .prepare(
         `SELECT x.id,x.kind,u.display_name AS actor,x.actor_id AS actorId,n.id AS noteId,
             n.subject_id AS subjectId,x.reply_id AS replyId,x.created_at AS createdAt,x.read_at AS readAt
-       FROM community_notifications x JOIN users u ON u.id=x.actor_id
-       JOIN notes n ON n.published_revision_id=x.revision_id
-      WHERE x.recipient_id=? AND n.user_id=? AND n.deleted_at IS NULL
-      ORDER BY x.created_at DESC,x.id LIMIT 50`,
+       ${visibleNotifications}
+       ORDER BY x.created_at DESC,x.id LIMIT ? OFFSET ?`,
       )
-      .all(userId, userId),
+      .all(userId, userId, limit, (page - 1) * limit),
   };
 }
 
 export function markNotification(db, userId, id) {
   const { changes } = db
     .prepare(
-      'UPDATE community_notifications SET read_at=coalesce(read_at,?) WHERE id=? AND recipient_id=?',
+      `UPDATE community_notifications SET read_at=coalesce(read_at,?)
+       WHERE id=(SELECT x.id ${visibleNotifications} AND x.id=?)`,
     )
-    .run(timestamp(), id, userId);
+    .run(timestamp(), userId, userId, id);
   if (!changes) throw notFound();
   return { read: true };
+}
+
+export function markAllNotifications(db, userId) {
+  const { changes } = db
+    .prepare(
+      `UPDATE community_notifications SET read_at=?
+       WHERE id IN (SELECT x.id ${visibleNotifications} AND x.read_at IS NULL)`,
+    )
+    .run(timestamp(), userId, userId);
+  return { markedCount: Number(changes) };
 }
 
 export function deleteAccount(db, userId) {

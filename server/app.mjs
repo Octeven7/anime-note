@@ -38,6 +38,8 @@ const AUTH_ERROR_CODES = new Set([
   'VALIDATION_ERROR',
   'INVALID_INVITE',
   'INVALID_CREDENTIALS',
+  'INVALID_OLD_PASSWORD',
+  'PASSWORD_MISMATCH',
   'AUTH_REQUIRED',
   'EXPECTED_USER_REQUIRED',
   'ACCOUNT_CHANGED',
@@ -375,6 +377,19 @@ export function createApp({
           me = personalContext(req, res);
           if (!me) return;
         }
+        if (url.pathname === '/api/me/account/password') {
+          if (req.method !== 'POST') {
+            send(res, 405, { error: '请求方法不允许', code: 'METHOD_NOT_ALLOWED' });
+            return;
+          }
+          if (runtime.mode !== 'invite')
+            throw new ServiceError(403, '本机档案不支持修改密码', 'FEATURE_DISABLED');
+          const body = await readPersonalJson(req, me, AUTH_BODY);
+          const token = await auth.changePassword(body, me.token);
+          res.setHeader('Set-Cookie', auth.cookieFor(token));
+          send(res, 200, { changed: true });
+          return;
+        }
         if (req.method === 'POST' && url.pathname === '/api/me/account/delete') {
           if (runtime.mode !== 'invite')
             throw new ServiceError(403, '本机档案不支持注销', 'FEATURE_DISABLED');
@@ -393,11 +408,20 @@ export function createApp({
         if (communityMe) {
           requireCommunity();
           const [, resource, id] = communityMe;
+          if (resource === 'notifications' && req.method === 'GET' && !id) {
+            send(res, 200, community.notifications(db, me.userId, url.searchParams));
+            return;
+          }
+          if (resource === 'notifications' && id === 'read-all' && req.method === 'PUT') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            object(body, []);
+            send(res, 200, community.markAllNotifications(db, me.userId));
+            return;
+          }
           if (req.method === 'GET' && !id) {
             const read = {
               preferences: community.preferences,
               following: community.follows,
-              notifications: community.notifications,
             };
             send(res, 200, read[resource](db, me.userId));
             return;

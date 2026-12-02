@@ -11,14 +11,16 @@ import {
   MessageCircle,
   ChevronDown,
 } from 'lucide-react';
-import { api, useRemote, formatDate } from './lib/api';
+import { api, useRemote, formatDate, isApiCode } from './lib/api';
 import { Button } from './components/ui/button';
 import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
 import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
+import { ImpressionReplies } from './components/ImpressionReplies';
 import { useAccount, usePersonalScope } from './components/Account';
+import { StatusMenu } from './components/Dropdown';
 import { useSubject } from './lib/useSubject';
 import { cleanTags } from './components/tags';
 import type { Subject, Episode, Note, Progress, Impression, Page } from './types';
@@ -228,20 +230,22 @@ export default function Detail({
           <Poster url={s.image_url} bangumiId={s.bangumi_id} title={s.name_cn || s.name} priority />
         </div>
         <div className="detail-info">
-          <div className="detail-chips">
-            <span className="sticker sticker-square chip-yellow">{season}</span>
-            <span className="sticker sticker-square chip-plain">{s.platform || '动画'}</span>
-            {studio && <span className="sticker sticker-square chip-plain">{studio}</span>}
+          <div className="detail-headline">
+            <div className="detail-chips">
+              <span className="sticker sticker-square chip-yellow">{season}</span>
+              <span className="sticker sticker-square chip-plain">{s.platform || '动画'}</span>
+              {studio && <span className="sticker sticker-square chip-plain">{studio}</span>}
+            </div>
+            <h1 className="detail-title" title={s.name_cn || s.name}>
+              {s.name_cn || s.name}
+            </h1>
+            {s.name_cn && <p className="detail-original">{s.name}</p>}
+            <p className="detail-meta">
+              {s.air_date || '日期待定'} 首播 ·{' '}
+              {s.totalEpisodes ? `正篇 ${s.totalEpisodes} 话` : '总话数未公布'} · 已收录{' '}
+              {mainEpisodes.length} 话
+            </p>
           </div>
-          <h1 className="detail-title" title={s.name_cn || s.name}>
-            {s.name_cn || s.name}
-          </h1>
-          {s.name_cn && <p className="detail-original">{s.name}</p>}
-          <p className="detail-meta">
-            {s.air_date || '日期待定'} 首播 ·{' '}
-            {s.totalEpisodes ? `正篇 ${s.totalEpisodes} 话` : '总话数未公布'} · 已收录{' '}
-            {mainEpisodes.length} 话
-          </p>
           {tags.length > 0 && (
             <div className="detail-tags">
               {tags.map((t, i) => (
@@ -316,20 +320,12 @@ export default function Detail({
                     : ''}
                 </span>
                 {progress?.collection ? (
-                  <select
-                    aria-label="追番状态"
-                    className={`status-select status-${collectionStatus}`}
+                  <StatusMenu
                     value={progress.collection.status}
+                    options={STATUS}
                     disabled={busy}
-                    onChange={(e) => void setStatus(e.target.value || null)}
-                  >
-                    {STATUS.map(([value, label]) => (
-                      <option value={value} key={value}>
-                        {label}
-                      </option>
-                    ))}
-                    <option value="">取消收藏</option>
-                  </select>
+                    onChange={(value) => void setStatus(value)}
+                  />
                 ) : null}
               </div>
               {progress?.collection ? (
@@ -654,17 +650,36 @@ function Discussion({
     [filter, setFilter] = useState<'all' | 'overall' | 'episode' | 'following'>('all'),
     [revealed, setRevealed] = useState<Record<string, Impression>>({}),
     [likes, setLikes] = useState<Record<string, { liked: boolean; count: number }>>({}),
+    [openReplies, setOpenReplies] = useState<Record<string, boolean>>({}),
     [error, setError] = useState('');
+  const closeReplies = (id: string, message: string) => {
+    // 感想已撤回、无权访问或社区关闭：收起回复、清掉旧内容，并刷新感想列表。
+    setOpenReplies((o) => ({ ...o, [id]: false }));
+    setError(message);
+    remote.reload();
+  };
   const params = new URLSearchParams({ page: String(page) });
   if (filter === 'overall' || filter === 'episode') params.set('scope', filter);
   if (filter === 'following') params.set('following', 'true');
   // 登录用户带账号头请求，以拿到自己的点赞状态；本机模式不带。
   const remote = useRemote<
-    Page<Impression & { likeCount?: number; liked?: boolean; replyCount?: number }>
+    Page<
+      Impression & {
+        likeCount?: number;
+        liked?: boolean;
+        replyCount?: number;
+        authorId?: string;
+      }
+    >
   >(`${subjectId}:${revision}:${params}:${account.accountId}`, (signal) =>
-    api(`/api/catalog/${subjectId}/impressions?${params}`, {
+    api<Page<Impression>>(`/api/catalog/${subjectId}/impressions?${params}`, {
       signal,
       accountId: account.accountId,
+    }).catch((e) => {
+      // 邀请制且社区关闭时整个感想区不展示（含回复入口），不显示错误框。
+      if (isApiCode(e, 'FEATURE_DISABLED'))
+        return { items: [], total: 0, page: 1, limit: 20, disabled: true };
+      throw e;
     }),
   );
   const community = remote.data?.items.some((i) => i.likeCount !== undefined) ?? false;
@@ -700,6 +715,7 @@ function Discussion({
       ? ([['following', '我关注的人']] as [typeof filter, string][])
       : []),
   ];
+  if ((remote.data as { disabled?: boolean } | null)?.disabled) return null;
   return (
     <section className="discussion">
       <div className="section-top">
@@ -801,11 +817,30 @@ function Discussion({
                       />
                       {like.count}
                     </button>
-                    <span>
+                    <button
+                      type="button"
+                      className={openReplies[row.noteId] ? 'is-open' : ''}
+                      aria-expanded={!!openReplies[row.noteId]}
+                      aria-controls={`replies-${row.noteId}`}
+                      aria-label={`${openReplies[row.noteId] ? '收起' : '查看'}回复，共 ${row.replyCount || 0} 条`}
+                      onClick={() =>
+                        setOpenReplies((o) => ({ ...o, [row.noteId]: !o[row.noteId] }))
+                      }
+                    >
                       <MessageCircle size={16} aria-hidden="true" />
                       {row.replyCount || 0}
-                    </span>
+                    </button>
                   </footer>
+                )}
+                {community && openReplies[row.noteId] && (
+                  <ImpressionReplies
+                    key={`${row.noteId}:${row.version}:${row.hidden ? 'covered' : 'open'}`}
+                    noteId={row.noteId}
+                    noteAuthorId={row.authorId}
+                    includeSpoilers={!!row.spoiler && !row.hidden}
+                    onChanged={remote.reload}
+                    onUnavailable={(message) => closeReplies(row.noteId, message)}
+                  />
                 )}
               </article>
             );

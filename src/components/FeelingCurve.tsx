@@ -11,6 +11,36 @@ export interface EpisodeSummary {
 const LEVEL: Record<Feeling, number> = { masterpiece: 0, good: 1, fair: 2, weak: 3, awful: 4 };
 
 /**
+ * 单个话数格子的状态。观感与已看相互独立：已看用角标表示，观感用底色表示，
+ * 两者可以同时存在；可访问名称依次读出话数、已看、观感和下一话。
+ */
+export function episodeCellState(
+  ep: Pick<Episode, 'id' | 'sort'>,
+  feeling: Feeling | null | undefined,
+  seen: boolean,
+  nextId?: string,
+  selectedId?: string,
+) {
+  const index = feeling ? feelings.findIndex((x) => x.value === feeling) : -1;
+  const isNext = ep.id === nextId;
+  const className = [
+    'episode-cell',
+    index >= 0 ? `feel-${index}` : '',
+    seen ? 'is-seen' : '',
+    isNext ? 'is-next' : '',
+    ep.id === selectedId ? 'is-selected' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const parts = [`第 ${ep.sort} 话`];
+  if (seen) parts.push('已看');
+  if (index >= 0) parts.push(`观感：${feelings[index].label}`);
+  if (isNext) parts.push('下一话');
+  if (!seen && index < 0 && !isNext) parts.push('未看');
+  return { className, label: parts.join('，') };
+}
+
+/**
  * 观感曲线：上方折线只连有观感的话数，下方每话一个格子，颜色为观感、
  * 下一话有脉冲提示。点格子选中该话，由父组件显示详情。
  */
@@ -51,6 +81,12 @@ export function FeelingCurve({
           已标观感 {rated} 话{master ? ` · 神回 ${master}` : ''}
         </span>
         <span className="feeling-legend">
+          <span>
+            <span className="seen-mark" aria-hidden="true">
+              ✓
+            </span>
+            已看
+          </span>
           {[...feelings].reverse().map((f) => (
             <span key={f.value}>
               <FeelFace value={f.value} size={18} />
@@ -88,21 +124,20 @@ export function FeelingCurve({
       )}
       <div className="episode-grid">
         {episodes.map((ep) => {
-          const f = summary.get(ep.id)?.feeling;
-          const index = f ? feelings.findIndex((x) => x.value === f) : -1;
-          const seen = watched.has(ep.id);
+          const cell = episodeCellState(
+            ep,
+            summary.get(ep.id)?.feeling,
+            watched.has(ep.id),
+            nextId,
+            selectedId,
+          );
           return (
             <button
               type="button"
               key={ep.id}
-              className={[
-                'episode-cell',
-                index >= 0 ? `feel-${index}` : seen ? 'is-seen' : '',
-                ep.id === nextId ? 'is-next' : '',
-                ep.id === selectedId ? 'is-selected' : '',
-              ].join(' ')}
+              className={cell.className}
               aria-pressed={ep.id === selectedId}
-              aria-label={`第 ${ep.sort} 话${index >= 0 ? `，${feelings[index].label}` : seen ? '，已看' : ep.id === nextId ? '，下一话' : ''}`}
+              aria-label={cell.label}
               onClick={() => onSelect(ep)}
             >
               {ep.sort}

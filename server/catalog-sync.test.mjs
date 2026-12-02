@@ -88,6 +88,16 @@ test('标签搜索分页独立补索引，忽略摘要的少量标签，保留�
   try {
     const id = upsertSubject(db, raw(1, { name_cn: '完整作品名' }));
     upsertSubject(db, raw(2));
+    const extraTags = Array.from({ length: 18 }, (_, index) => ({ name: `题材标签${index}` }));
+    const detailId = storeMetadata(
+      db,
+      raw(3, {
+        name: '自带标签的动画',
+        name_cn: '自带标签的动画',
+        tags: [...extraTags, { name: '党争' }],
+        meta_tags: ['原创'],
+      }),
+    );
     const client = {
       searchTag: async (tag, offset) => ({
         total: 2,
@@ -98,18 +108,24 @@ test('标签搜索分页独立补索引，忽略摘要的少量标签，保留�
       }),
     };
     assert.equal((await syncTag(db, client, '党争')).matched, 2);
-    assert.equal(search(db, 'tag=党争').total, 2);
+    assert.equal(search(db, 'tag=党争').total, 3);
+    assert.equal(getSubject(db, detailId).tags.length, 20);
+    assert.equal(search(db, 'tag=党争&tag=题材标签17').items[0].id, detailId);
+    assert.equal(search(db, 'tag=党争&tag=原创').items[0].id, detailId);
     assert.equal(getSubject(db, id).name_cn, '完整作品名');
     transaction(db, () => upsertSubject(db, raw(1, { tags: [] })));
-    assert.equal(search(db, 'tag=党争').total, 2);
+    assert.equal(search(db, 'tag=党争').total, 3);
     await assert.rejects(syncTag(db, { searchTag: async () => ({ total: 2, data: [] }) }, '党争'));
-    assert.equal(search(db, 'tag=党争').total, 2);
+    assert.equal(search(db, 'tag=党争').total, 3);
     await syncTag(
       db,
       { searchTag: async () => ({ total: 1, data: [{ id: 1, type: 2 }] }) },
       '党争',
     );
-    assert.equal(search(db, 'tag=党争').total, 1);
+    assert.deepEqual(
+      search(db, 'tag=党争').items.map((item) => item.bangumi_id).sort(),
+      [1, 3],
+    );
     assert.equal(search(db, 'q=作品').total, 2);
   } finally {
     db.close();

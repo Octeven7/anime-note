@@ -13,6 +13,8 @@ export interface Session {
 }
 export type ApiCode =
   | 'VALIDATION_ERROR'
+  | 'PASSWORD_MISMATCH'
+  | 'INVALID_OLD_PASSWORD'
   | 'INVALID_INVITE'
   | 'INVALID_CREDENTIALS'
   | 'AUTH_REQUIRED'
@@ -143,10 +145,39 @@ export function login(body: { username: string; password: string }, signal?: Abo
   return api<Session>('/api/auth/login', { method: 'POST', body, signal });
 }
 export function redeemInvite(
-  body: { inviteCode: string; username: string; displayName: string; password: string },
+  body: {
+    inviteCode: string;
+    username: string;
+    displayName: string;
+    password: string;
+    confirmPassword: string;
+  },
   signal?: AbortSignal,
 ) {
   return api<Session>('/api/auth/redeem', { method: 'POST', body, signal });
+}
+/** 修改当前邀请制账号的密码。成功后服务端吊销旧会话，并为当前浏览器续签 Cookie。 */
+export function changePassword(
+  accountId: string | null,
+  body: { oldPassword: string; newPassword: string; confirmNewPassword: string },
+) {
+  return api<{ changed: true }>('/api/me/account/password', {
+    method: 'POST',
+    body,
+    accountId,
+  });
+}
+/** 与服务端一致的新密码规则：至少 8 个 Unicode 码点，最多 512 个 UTF-8 字节，原样比较。 */
+export function newPasswordProblem(password: string) {
+  if ([...password].length < 8) return '密码至少 8 个字符。';
+  if (new TextEncoder().encode(password).length > 512) return '密码太长了，请缩短一些。';
+  return '';
+}
+/** 429 时的提示文字，带上 Retry-After 给出的等待秒数。 */
+export function rateLimitMessage(error: ApiError) {
+  return error.retryAfter
+    ? `尝试太频繁，请 ${error.retryAfter} 秒后再试。`
+    : '尝试太频繁，请稍后再试。';
 }
 export function logout(accountId: string | null, signal?: AbortSignal) {
   return api<Session>('/api/auth/logout', { method: 'POST', body: {}, accountId, signal });

@@ -7,7 +7,7 @@
 | 请求 | 请求体 | 成功响应 |
 | --- | --- | --- |
 | `GET /api/auth/session` | 无 | `200`，返回会话状态。访客的 `user` 为 `null` |
-| `POST /api/auth/redeem` | `{ "inviteCode": "...", "username": "...", "displayName": "...", "password": "..." }` | `201`，创建账号、签发 Cookie、返回会话状态 |
+| `POST /api/auth/redeem` | `{ "inviteCode": "...", "username": "...", "displayName": "...", "password": "...", "confirmPassword": "..." }` | `201`，创建账号、签发 Cookie、返回会话状态 |
 | `POST /api/auth/login` | `{ "username": "...", "password": "..." }` | `200`，签发 Cookie、返回会话状态 |
 | `POST /api/auth/logout` | `{}`。有会话时附带 `X-Expected-User-Id` | `200`，注销当前会话、清除 Cookie、返回 `user: null`。访客重复退出也成功 |
 
@@ -17,7 +17,7 @@ type Session = { mode: 'local' | 'invite'; user: User | null }
 type ApiFailure = { error: string; code?: string }
 ```
 
-用户名为 3–32 位 ASCII 字母、数字或下划线，服务端去除两端空白并转为小写。显示名去除两端空白后为 1–40 个 Unicode 码点。新密码至少 15 个 Unicode 码点且最多 512 个 UTF-8 字节，原样校验。邀请码由维护者签发，在页面中粘贴。
+用户名为 3–32 位 ASCII 字母、数字或下划线，服务端去除两端空白并转为小写。显示名去除两端空白后为 1–40 个 Unicode 码点。注册和修改密码均要求新密码至少 8 个 Unicode 码点，最多 512 个 UTF-8 字节，保留前后空格并逐字比较确认值。邀请码由维护者签发，在页面中粘贴。
 
 本机模式的会话返回 `mode: 'local'` 和本机档案 `user`，其中 `id` 为 `local-user`、`username` 为 `null`。本机模式隐藏登录、注册和退出入口。邀请制账号的 `username` 为字符串，`user.id` 是稳定的站内标识。Cookie 由浏览器管理，请求使用 `credentials: 'same-origin'`。会话接口和个人响应均为 `Cache-Control: no-store`。
 
@@ -27,10 +27,12 @@ type ApiFailure = { error: string; code?: string }
 
 | HTTP 状态 | `code` | 前端行为 |
 | --- | --- | --- |
-| `400` | `VALIDATION_ERROR` | 登录与兑换表单提示输入错误 |
+| `400` | `VALIDATION_ERROR` | 登录、注册或修改密码表单提示输入错误 |
+| `400` | `PASSWORD_MISMATCH` | 注册或修改密码时，在确认密码栏提示两次输入不一致 |
 | `400` | `INVALID_INVITE` | 邀请码无效、已过期或已使用时提示联系维护者 |
 | `400` | `EXPECTED_USER_REQUIRED` | 请求未附带当前用户 ID，重新初始化账号状态 |
 | `401` | `INVALID_CREDENTIALS` | 登录时提示用户名或密码错误，注销时提示确认密码错误，保留现有账号状态 |
+| `401` | `INVALID_OLD_PASSWORD` | 修改密码时，在旧密码栏提示输入错误，保留当前登录状态 |
 | `401` | `AUTH_REQUIRED` | 当前账号请求失去会话时暂停保存、清除个人页面状态，并重新检查会话 |
 | `403` | `ORIGIN_FORBIDDEN`、`FORBIDDEN`、`FEATURE_DISABLED` | 按原因提示，保留已登录状态 |
 | `404` | `NOT_FOUND` | 个人资源不存在或不归当前用户所有时使用同一提示 |
@@ -39,6 +41,24 @@ type ApiFailure = { error: string; code?: string }
 | `429` | `RATE_LIMITED` | 根据 `Retry-After` 暂停重试 |
 
 已有的草稿版本和幂等冲突仍使用 `409`，前端继续按编辑冲突处理。错误优先用 `code` 分流，`error` 供用户阅读。
+
+## 注册与修改密码前端交接
+
+- 在 `src/LoginPage.tsx` 的注册表单增加「确认密码」，把注册密码提示改为「至少 8 个字符」。在 `src/lib/api.ts` 的 `redeemInvite` 请求体中加入必填的 `confirmPassword`。登录表单仍发送 `username` 和 `password`。
+- 在 `src/DataSettings.tsx` 的个人账号区为已登录的邀请制用户增加「修改密码」，填写「旧密码」「新密码」「确认新密码」。本机模式隐藏入口。用现有 `api` 助手发送同源 `POST /api/me/account/password`，传入当前账号的 `accountId` 以生成 `X-Expected-User-Id`。JSON 请求体如下。
+
+```json
+{
+  "oldPassword": "旧密码示例",
+  "newPassword": "example8",
+  "confirmNewPassword": "example8"
+}
+```
+
+- 新密码和确认密码使用 `autocomplete="new-password"`，旧密码使用 `autocomplete="current-password"`。前端可用 `[...password].length` 和 `new TextEncoder().encode(password).length` 对齐服务端校验。缺失确认值或新密码长度不符合要求返回 `400 VALIDATION_ERROR`，两次输入不同时返回 `400 PASSWORD_MISMATCH`。提交期间禁用按钮，收到 `429` 时按 `Retry-After` 提示。
+- 修改成功返回 `200 { "changed": true }`。服务端吊销该账号的旧会话，响应中的 `Set-Cookie` 为当前浏览器续接登录。页面可直接清空三个密码输入框并提示「密码已修改」，在其他设备上需用新密码重新登录。错误分流使用 `code`，`INVALID_OLD_PASSWORD` 保持登录，`AUTH_REQUIRED` 或 `ACCOUNT_CHANGED` 沿用现有会话复查流程。
+
+发布时同步更新前后端。新版后端要求注册请求带 `confirmPassword`，旧版注册页面提交会收到 `400 VALIDATION_ERROR`。此次修改无需数据库迁移，已有账号可以继续使用现有密码登录。
 
 ## 页面状态与编辑器
 

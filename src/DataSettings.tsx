@@ -1,6 +1,16 @@
-import { useEffect, useState } from 'react';
-import { Download, Upload, RotateCcw, Check, LogOut } from 'lucide-react';
-import { api, useRemote, download, formatDate, logout } from './lib/api';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Download, Upload, RotateCcw, Check, LogOut, KeyRound } from 'lucide-react';
+import {
+  api,
+  useRemote,
+  download,
+  formatDate,
+  logout,
+  changePassword,
+  newPasswordProblem,
+  rateLimitMessage,
+  isApiCode,
+} from './lib/api';
 import { legacyBackup, readLegacyBrowser, validateLegacyFile } from './lib/legacy';
 import { feelings, type Feeling, type Page, type Subject } from './types';
 import { Button } from './components/ui/button';
@@ -197,6 +207,7 @@ export default function DataSettings({
             <LogOut size={16} />
             退出登录
           </Button>
+          <ChangePassword accountId={account.accountId} />
         </section>
       )}
 
@@ -226,28 +237,30 @@ export default function DataSettings({
           ) : (
             <div className="stats-layout">
               <div
-                className="feel-bars"
+                className="feel-columns"
                 role="img"
-                aria-label={`${statsYear} 年共 ${total} 集有观感`}
+                aria-label={`${statsYear} 年共 ${total} 集有观感：${feelings
+                  .map((f) => `${f.label} ${stats.data?.distribution[f.value] || 0} 集`)
+                  .join('，')}`}
               >
-                {[...feelings].reverse().map((f, i) => {
+                {feelings.map((f, i) => {
                   const n = stats.data?.distribution[f.value] || 0;
                   return (
-                    <div className="feel-bar-row" key={f.value}>
-                      <span className="feel-bar-label">
-                        <FeelFace value={f.value} size={20} />
-                        {f.label}
-                      </span>
-                      <span className="feel-bar-track">
+                    <div className="feel-column" key={f.value} aria-hidden="true">
+                      <span className="feel-column-count">{n}</span>
+                      <span className="feel-column-track">
                         <span
-                          className={`feel-${feelings.length - 1 - i}`}
+                          className={`feel-${i}`}
                           style={{
-                            width: `${(n / maxFeel) * 100}%`,
+                            height: `${(n / maxFeel) * 100}%`,
                             animationDelay: `${i * 0.06}s`,
                           }}
                         />
                       </span>
-                      <span className="feel-bar-count">{n}</span>
+                      <span className="feel-column-label">
+                        <FeelFace value={f.value} size={20} />
+                        {f.label}
+                      </span>
                     </div>
                   );
                 })}
@@ -323,7 +336,7 @@ export default function DataSettings({
               onClick={() =>
                 void action(async () => {
                   download(
-                    `纸间放映-个人备份-${new Date().toISOString().slice(0, 10)}.json`,
+                    `团子手记-个人备份-${new Date().toISOString().slice(0, 10)}.json`,
                     await api('/api/me/backup', personal),
                   );
                   setMessage('备份已生成，请妥善保管下载文件。');
@@ -511,5 +524,154 @@ export default function DataSettings({
         <Empty title="登录后管理自己的记录" description="统计、备份和回收站都跟随账号。" />
       )}
     </section>
+  );
+}
+
+/** 邀请制账号修改密码。成功后服务端为当前浏览器续签会话，其他设备需要重新登录。 */
+function ChangePassword({ accountId }: { accountId: string | null }) {
+  const [open, setOpen] = useState(false),
+    [oldPassword, setOldPassword] = useState(''),
+    [newPassword, setNewPassword] = useState(''),
+    [confirmNewPassword, setConfirmNewPassword] = useState(''),
+    [fieldError, setFieldError] = useState<{
+      field: 'old' | 'new' | 'confirm';
+      text: string;
+    } | null>(null),
+    [error, setError] = useState(''),
+    [done, setDone] = useState(false),
+    [busy, setBusy] = useState(false);
+  const errorFor = (field: 'old' | 'new' | 'confirm') =>
+    fieldError?.field === field ? (
+      <span id={`password-${field}-error`} className="filter-error" role="alert">
+        {fieldError.text}
+      </span>
+    ) : null;
+  const clear = () => {
+    setFieldError(null);
+    setError('');
+    setDone(false);
+  };
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    clear();
+    const problem = newPasswordProblem(newPassword);
+    if (problem) return setFieldError({ field: 'new', text: problem });
+    if (newPassword !== confirmNewPassword)
+      return setFieldError({ field: 'confirm', text: '两次输入的新密码不一致。' });
+    setBusy(true);
+    try {
+      await changePassword(accountId, { oldPassword, newPassword, confirmNewPassword });
+      setOldPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setDone(true);
+    } catch (err) {
+      if (isApiCode(err, 'INVALID_OLD_PASSWORD'))
+        setFieldError({ field: 'old', text: '旧密码不正确。' });
+      else if (isApiCode(err, 'PASSWORD_MISMATCH'))
+        setFieldError({ field: 'confirm', text: '两次输入的新密码不一致。' });
+      else if (isApiCode(err, 'RATE_LIMITED')) setError(rateLimitMessage(err));
+      else if (isApiCode(err, 'VALIDATION_ERROR')) setError(`输入有误：${(err as Error).message}`);
+      else setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open)
+    return (
+      <div className="password-toggle">
+        <Button variant="outline" onClick={() => setOpen(true)}>
+          <KeyRound size={16} />
+          修改密码
+        </Button>
+        {done && (
+          <span className="side-sub" role="status">
+            密码已修改
+          </span>
+        )}
+      </div>
+    );
+  return (
+    <form className="password-form" onSubmit={submit}>
+      <label className="login-field">
+        旧密码
+        <input
+          required
+          type="password"
+          autoComplete="current-password"
+          aria-invalid={fieldError?.field === 'old'}
+          aria-describedby={fieldError?.field === 'old' ? 'password-old-error' : undefined}
+          value={oldPassword}
+          onChange={(e) => {
+            setOldPassword(e.target.value);
+            clear();
+          }}
+        />
+        {errorFor('old')}
+      </label>
+      <label className="login-field">
+        新密码<span className="side-sub">至少 8 个字符</span>
+        <input
+          required
+          type="password"
+          autoComplete="new-password"
+          aria-invalid={fieldError?.field === 'new'}
+          aria-describedby={fieldError?.field === 'new' ? 'password-new-error' : undefined}
+          value={newPassword}
+          onChange={(e) => {
+            setNewPassword(e.target.value);
+            clear();
+          }}
+        />
+        {errorFor('new')}
+      </label>
+      <label className="login-field">
+        确认新密码
+        <input
+          required
+          type="password"
+          autoComplete="new-password"
+          aria-invalid={fieldError?.field === 'confirm'}
+          aria-describedby={fieldError?.field === 'confirm' ? 'password-confirm-error' : undefined}
+          value={confirmNewPassword}
+          onChange={(e) => {
+            setConfirmNewPassword(e.target.value);
+            clear();
+          }}
+        />
+        {errorFor('confirm')}
+      </label>
+      {error && (
+        <p className="filter-error" role="alert">
+          {error}
+        </p>
+      )}
+      {done && (
+        <p className="side-sub" role="status">
+          密码已修改。其他设备需要用新密码重新登录。
+        </p>
+      )}
+      <div className="password-actions">
+        <Button type="submit" disabled={busy}>
+          {busy ? '请稍候…' : '保存新密码'}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            setOpen(false);
+            setOldPassword('');
+            setNewPassword('');
+            setConfirmNewPassword('');
+            setFieldError(null);
+            setError('');
+          }}
+        >
+          收起
+        </Button>
+      </div>
+    </form>
   );
 }

@@ -32,6 +32,7 @@
   --purple-soft: #f1e6ff;
   --paper: #fffbea;
   --danger: #b3223d;
+  --dango-outline: #a9506a;
   /* 五档观感：底色 + 统一深色文字 */
   --master-bg: #ffd34d;
   --good-bg: #ff9ec2;
@@ -52,6 +53,7 @@
   color-scheme: light;
 }
 [data-theme='dark'] {
+  --dango-outline: #f6c7d2;
   --canvas: 27 30 54;
   --surface: 38 42 74;
   --surface-2: 33 37 66;

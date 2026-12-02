@@ -10,6 +10,7 @@ import {
   mutateNote,
   noteHistory,
   listNotes,
+  listCollections,
   publicImpressions,
   setCollection,
   setEpisode,
@@ -31,6 +32,37 @@ function setup() {
   return { db, sid, eid: 'bgm-episode-10' };
 }
 const p = (query = '') => new URLSearchParams(query);
+
+test('放送表快捷标记同时加入在看，续作按本季正篇计数并保留已有收藏', () => {
+  const { db, sid, eid } = setup();
+  try {
+    assert.equal(setEpisode(db, LOCAL_USER_ID, sid, eid, { watched: true }).collection, null);
+    const sequel = storeBundle(db, {
+      subject: { id: 2, type: 2, name: '连续编号的续作' },
+      episodes: [
+        ...Array.from({ length: 13 }, (_, i) => ({ id: 100 + i, sort: 15 + i, type: 0 })),
+        { id: 120, sort: 1, type: 1 },
+      ],
+      characters: [],
+      persons: [],
+    });
+    const mark = (watched) =>
+      setEpisode(db, LOCAL_USER_ID, sequel, 'bgm-episode-108', { watched, addToWatching: true });
+    assert.equal(mark(false).collection, null);
+    assert.equal(mark(true).collection.status, 'doing');
+    assert.equal(mark(true).history.length, 9);
+    setEpisode(db, LOCAL_USER_ID, sequel, 'bgm-episode-120', { watched: true });
+    const [item] = listCollections(db, LOCAL_USER_ID, p('status=doing')).items;
+    assert.equal(item.watched, 9);
+    assert.equal(item.totalEpisodes, 13);
+    assert.equal(item.nextEpisode.sort, 24);
+    setCollection(db, LOCAL_USER_ID, sequel, { status: 'hold' });
+    assert.equal(mark(false).collection.status, 'hold');
+    assert.equal(mark(true).collection.status, 'hold');
+  } finally {
+    db.close();
+  }
+});
 
 test('笔记按番剧聚合后分页，数量排除空稿与删除记录，按最近记录排序', () => {
   const { db, sid, eid } = setup();

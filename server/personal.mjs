@@ -581,12 +581,18 @@ export function setCollection(db, userId, subjectId, input) {
   return progress(db, userId, subjectId);
 }
 export function setEpisode(db, userId, subjectId, episodeId, input) {
-  object(input, ['watched']);
+  object(input, ['watched', 'addToWatching']);
   subject(db, subjectId);
   episode(db, subjectId, episodeId);
   if (typeof input.watched !== 'boolean') throw new InputError('watched 必须是布尔值');
+  if (input.addToWatching !== undefined && typeof input.addToWatching !== 'boolean')
+    throw new InputError('addToWatching 必须是布尔值');
   return transaction(db, () => {
     markEpisodes(db, userId, subjectId, episodeId, input.watched, { manual: true });
+    if (input.watched && input.addToWatching)
+      db.prepare(
+        "INSERT INTO collections VALUES(?,?,'doing',?) ON CONFLICT(user_id,subject_id) DO NOTHING",
+      ).run(userId, subjectId, now());
     return progress(db, userId, subjectId);
   });
 }
@@ -678,6 +684,12 @@ export function listCollections(db, userId, p) {
                          WHERE p.user_id=? AND p.episode_id=e.id AND p.watched=1)
       ORDER BY e.sort, e.bangumi_id LIMIT 1`,
   );
+  const episodeCounts = db.prepare(
+    `SELECT count(*) AS total, count(p.episode_id) AS watched
+       FROM episodes e LEFT JOIN episode_progress p
+         ON p.episode_id=e.id AND p.user_id=? AND p.watched=1
+      WHERE e.subject_id=? AND e.type=0 AND e.sort>0`,
+  );
   const items = db
     .prepare(
       `SELECT s.*,c.status,c.updated_at collectionUpdatedAt FROM collections c JOIN subjects s ON s.id=c.subject_id WHERE ${where} ORDER BY c.updated_at DESC,c.subject_id LIMIT ? OFFSET ?`,
@@ -685,18 +697,16 @@ export function listCollections(db, userId, p) {
     .all(...args, limit, (page - 1) * limit)
     .map((s) => {
       const fields = infobox.get(s.id);
+      const episodeCount = episodeCounts.get(userId, s.id);
+      const declared = declaredEpisodeCount(
+        JSON.parse(fields.source)?.infobox,
+        JSON.parse(fields.archive),
+      );
       return {
         ...serialize(db, s),
-        watched: db
-          .prepare(
-            'SELECT count(*) n FROM episode_progress WHERE user_id=? AND subject_id=? AND watched=1',
-          )
-          .get(userId, s.id).n,
+        watched: episodeCount.watched,
         myScore: ratingHistory(db, userId, s.id).current?.score ?? null,
-        totalEpisodes: declaredEpisodeCount(
-          JSON.parse(fields.source)?.infobox,
-          JSON.parse(fields.archive),
-        ),
+        totalEpisodes: declared ?? (episodeCount.total || null),
         nextEpisode: s.status === 'doing' ? (next.get(s.id, userId) ?? null) : null,
       };
     });

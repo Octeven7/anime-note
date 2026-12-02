@@ -1,48 +1,23 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
-/** 小猫 Logo。浅色与深色模式共用，深色时换成戴睡帽的版本。 */
-export function CatLogo({ size = 44, sleepy = false }: { size?: number; sleepy?: boolean }) {
+/**
+ * 团子 Logo：取自《CLANNAD》的团子大家族。上圆下平的麻糬形，两条竖线眼睛偏左，没有嘴巴。
+ * 描边颜色读取 --dango-outline，深色模式在 styles.css 中提亮。
+ */
+export function DangoLogo({ size = 44 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true">
-      <circle cx="22" cy="28" r="17" fill="#FFD34D" stroke="#1F2340" strokeWidth="2.5" />
       <path
-        d="M8 18 L12 8 L18 15 M36 18 L32 8 L26 15"
-        fill="#FFD34D"
-        stroke="#1F2340"
-        strokeWidth="2.5"
-        strokeLinejoin="round"
-      />
-      {sleepy ? (
-        <>
-          <path
-            d="M9 14 Q20 -2 38 12 L44 6"
-            fill="#7C9CFF"
-            stroke="#1F2340"
-            strokeWidth="2.5"
-            strokeLinejoin="round"
-          />
-          <circle cx="44" cy="6" r="3.5" fill="#F2EFFF" stroke="#1F2340" strokeWidth="2" />
-          <path
-            d="M13 27 q3 2 6 0 M25 27 q3 2 6 0"
-            fill="none"
-            stroke="#1F2340"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-          />
-        </>
-      ) : (
-        <>
-          <circle cx="16" cy="27" r="2.5" fill="#1F2340" />
-          <circle cx="28" cy="27" r="2.5" fill="#1F2340" />
-          <circle cx="12" cy="32" r="2.5" fill="#FF8FB8" />
-          <circle cx="32" cy="32" r="2.5" fill="#FF8FB8" />
-        </>
-      )}
-      <path
-        d="M19 33 q3 3 6 0"
-        fill="none"
-        stroke="#1F2340"
+        d="M11.3 37C6.4 37 4 33.7 4 28.7C4 18 13.3 11 24 11C34.7 11 44 18 44 28.7C44 33.7 41.6 37 36.7 37Z"
+        fill="#E89AA8"
         strokeWidth="2.2"
+        strokeLinejoin="round"
+        style={{ stroke: 'var(--dango-outline, #A9506A)' }}
+      />
+      <path
+        d="M13.7 19.6L14.3 27.1M18.7 19.6L19.3 27.1"
+        stroke="#3A2A2E"
+        strokeWidth="2.1"
         strokeLinecap="round"
       />
     </svg>

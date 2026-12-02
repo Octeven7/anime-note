@@ -152,7 +152,7 @@ export function upsertSubject(
   return id;
 }
 
-export function storeBundle(db, bundle, { sections = null } = {}) {
+export function storeBundle(db, bundle, { sections = null, preserveEmptyRelations = false } = {}) {
   return transaction(db, () => {
     const id = sections
       ? db.prepare('SELECT id FROM subjects WHERE bangumi_id=?').get(bundle.subject.id)?.id
@@ -191,11 +191,17 @@ export function storeBundle(db, bundle, { sections = null } = {}) {
         '{}',
       );
     }
-    if (!sections || sections.includes('characters')) {
+    if (
+      (!sections || sections.includes('characters')) &&
+      (!preserveEmptyRelations || bundle.characters.length)
+    ) {
       db.prepare('DELETE FROM subject_characters WHERE subject_id=?').run(id);
       db.prepare('DELETE FROM character_voices WHERE subject_id=?').run(id);
     }
-    if (!sections || sections.includes('staff'))
+    const staff = (sections && !sections.includes('staff') ? [] : bundle.persons).filter((person) =>
+      keyStaff.has(person.relation),
+    );
+    if ((!sections || sections.includes('staff')) && (!preserveEmptyRelations || staff.length))
       db.prepare('DELETE FROM subject_staff WHERE subject_id=?').run(id);
     const putPerson = (p) => {
       const pid = `bgm-person-${p.id}`;
@@ -221,9 +227,7 @@ export function storeBundle(db, bundle, { sections = null } = {}) {
           putPerson(actor),
         );
     }
-    for (const p of (sections && !sections.includes('staff') ? [] : bundle.persons).filter((p) =>
-      keyStaff.has(p.relation),
-    ))
+    for (const p of staff)
       db.prepare('INSERT OR IGNORE INTO subject_staff VALUES(?,?,?)').run(
         id,
         putPerson(p),
@@ -358,16 +362,8 @@ export function searchCatalog(db, params) {
     args.push(minVotes);
   }
   for (const tag of tags) {
-    const synced = db.prepare('SELECT fetched_at FROM tag_query_sync WHERE tag=?').get(tag);
-    if (synced?.fetched_at) {
-      clauses.push(
-        'EXISTS (SELECT 1 FROM subject_tag_sets t WHERE t.subject_id=s.id AND t.source=?)',
-      );
-      args.push(`search:${tag}`);
-    } else {
-      clauses.push('EXISTS (SELECT 1 FROM subject_tags t WHERE t.subject_id=s.id AND t.tag=?)');
-      args.push(tag);
-    }
+    clauses.push('EXISTS (SELECT 1 FROM subject_tags t WHERE t.subject_id=s.id AND t.tag=?)');
+    args.push(tag);
   }
   const sorts = {
     date: 's.air_date DESC,s.bangumi_id DESC',

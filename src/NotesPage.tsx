@@ -334,12 +334,30 @@ const STATUSES: [string, string][] = [
 ];
 const STATUS_LABEL = Object.fromEntries(STATUSES.slice(1)) as Record<string, string>;
 
+/**
+ * 书架进度。总集数未知时返回 percent: null，界面显示“总集数未知”，
+ * 不把未知画成 0% 的空进度条。
+ */
+export function shelfProgress(
+  watched: number | null | undefined,
+  total: number | null | undefined,
+) {
+  const seen = Math.max(0, watched || 0);
+  if (!total || total <= 0)
+    return { watched: seen, total: null, percent: null, label: `已看 ${seen} 集 · 总集数未知` };
+  return {
+    watched: seen,
+    total,
+    percent: Math.min(100, (seen / total) * 100),
+    label: `已看 ${seen} / ${total} 集`,
+  };
+}
+
 function ShelfGrid({ items }: { items: Shelf['items'] }) {
   return (
     <div className="catalog-grid shelf-grid">
       {items.map((s, index) => {
-        const total = s.totalEpisodes || null;
-        const watched = s.watched || 0;
+        const progress = shelfProgress(s.watched, s.totalEpisodes);
         return (
           <a className="catalog-card shelf-card" href={`#/subject/${s.id}`} key={s.id}>
             <div className="catalog-poster">
@@ -361,16 +379,16 @@ function ShelfGrid({ items }: { items: Shelf['items'] }) {
               </h2>
               {(s.status === 'doing' || s.status === 'hold') && (
                 <>
-                  <span className="shelf-progress" aria-hidden="true">
-                    <span
-                      style={{ width: `${total ? Math.min(100, (watched / total) * 100) : 0}%` }}
-                    />
+                  <span
+                    className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
+                    aria-hidden="true"
+                  >
+                    {progress.percent !== null && (
+                      <span style={{ width: `${progress.percent}%` }} />
+                    )}
                   </span>
                   <span className="catalog-card-meta">
-                    <span>
-                      已看 {watched}
-                      {total ? ` / ${total}` : ''} 集
-                    </span>
+                    <span>{progress.label}</span>
                     {s.nextEpisode && (
                       <span className="shelf-next">下一话 {s.nextEpisode.sort}</span>
                     )}

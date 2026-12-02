@@ -49,6 +49,12 @@
   gap: 12px;
   min-width: 0;
 }
+.detail-headline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
 .detail-chips {
   display: flex;
   flex-wrap: wrap;
@@ -166,28 +172,6 @@
   padding-top: 8px;
   border-top: 2px dashed rgb(var(--line));
   font-size: 14px;
-}
-.status-select {
-  font-weight: 900;
-  font-size: 14px;
-  padding: 4px 8px;
-  color: var(--on-sticker);
-  background: var(--blue-soft);
-}
-.status-select.status-doing {
-  background: #9db4ff;
-}
-.status-select.status-wish {
-  background: #fff2c4;
-}
-.status-select.status-done {
-  background: #e0f4e8;
-}
-.status-select.status-hold {
-  background: #e6ebf5;
-}
-.status-select.status-dropped {
-  background: #ffd6d6;
 }
 .progress-bar {
   height: 14px;
@@ -384,6 +368,7 @@
   gap: 8px;
 }
 .episode-cell {
+  position: relative;
   height: 44px;
   border-radius: 12px;
   border: 2px solid rgb(var(--outline));
@@ -393,17 +378,59 @@
   font-size: 14px;
   transition: transform 0.2s var(--ease-spring);
 }
-.episode-cell[class*='feel-'] {
-  color: var(--on-sticker);
-}
+/* 状态组合：观感决定底色，已看用右上角勾表示，两者可同时出现。
+   规则都带 .episode-cell 前缀，避免被通用的 .episode-cell 底色覆盖。 */
 .episode-cell.is-seen {
   background: var(--green-soft);
   color: var(--on-sticker);
 }
 .episode-cell.is-next {
+  animation: next-pulse 1.6s infinite;
+}
+.episode-cell.is-next:not(.feel-0, .feel-1, .feel-2, .feel-3, .feel-4) {
   background: rgb(var(--surface));
   color: rgb(var(--ink));
-  animation: next-pulse 1.6s infinite;
+}
+.episode-cell.feel-0 {
+  background: var(--awful-bg);
+  color: var(--on-sticker);
+}
+.episode-cell.feel-1 {
+  background: var(--weak-bg);
+  color: var(--on-sticker);
+}
+.episode-cell.feel-2 {
+  background: var(--fair-bg);
+  color: var(--on-sticker);
+}
+.episode-cell.feel-3 {
+  background: var(--good-bg);
+  color: var(--on-sticker);
+}
+.episode-cell.feel-4 {
+  background: var(--master-bg);
+  color: var(--on-sticker);
+}
+.episode-cell.is-seen::after,
+.seen-mark {
+  content: '✓';
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid #1f2340;
+  background: #e0f4e8;
+  color: #1f2340;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+}
+.episode-cell.is-seen::after {
+  position: absolute;
+  top: -7px;
+  right: -7px;
 }
 .episode-cell:hover {
   transform: translateY(-4px) scale(1.08);
@@ -774,11 +801,26 @@
   .detail-info {
     display: contents;
   }
-  .detail-chips,
-  .detail-title,
-  .detail-original,
-  .detail-meta {
+  /* 标题区与海报并排，海报不再撑高第一行而让标题掉到下一行 */
+  .detail-headline {
     grid-column: 2;
+    gap: 8px;
+  }
+  .detail-chips {
+    font-size: 12px;
+    gap: 6px;
+  }
+  /* 标签最多两行，多余的收起 */
+  .detail-tags {
+    gap: 8px;
+    max-height: 72px;
+    padding: 4px 2px;
+    overflow: hidden;
+  }
+  .detail-tags a {
+    padding: 2px 10px;
+    font-size: 13px;
+    line-height: 20px;
   }
   .detail-actions {
     position: sticky;
@@ -839,4 +881,122 @@
   .impression-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* 感想回复：平铺列表 + 输入框 */
+.impression-actions button.is-open {
+  color: rgb(var(--brand));
+}
+.reply-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 2px dashed rgb(var(--line));
+}
+.reply-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.reply {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  animation: pop-in 0.25s var(--ease-out) both;
+}
+.avatar.tiny {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  font-size: 12px;
+}
+.reply-main {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: rgb(var(--surface-2));
+}
+.reply-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  color: rgb(var(--muted));
+}
+.reply-meta strong {
+  font-size: 13px;
+  color: rgb(var(--ink));
+}
+.reply-op {
+  padding: 0 6px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 6px;
+  background: var(--yellow);
+  color: var(--on-sticker);
+  font-size: 11px;
+  font-weight: 900;
+}
+.reply-body {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reply-delete {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: rgb(var(--muted));
+}
+.reply-delete:not(:disabled):hover {
+  background: var(--pink-soft);
+  color: var(--danger);
+}
+.reply-hint {
+  margin: 0;
+  font-size: 13px;
+  color: rgb(var(--muted));
+}
+.reply-hint a {
+  font-weight: 700;
+  color: rgb(var(--brand));
+}
+.reply-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reply-form textarea {
+  min-height: 64px;
+  padding: 8px 12px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.reply-form-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.reply-count {
+  font-size: 12px;
+  color: rgb(var(--muted));
+}
+.reply-count.is-over {
+  color: var(--danger);
+  font-weight: 700;
 }

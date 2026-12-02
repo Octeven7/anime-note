@@ -77,6 +77,22 @@ JSON备份格式现为版本2，保存标题及评分快照；版本1旧备份�
 
 整体评分与整体文字感想是独立资源：文字仍走 scope=overall 的笔记接口；不评分的感想不会清除既有评分。整体评分目前只追加，不提供历史评分编辑/删除接口。
 
+放送表快捷标记使用 `{ "watched": true, "addToWatching": true }`。同一事务保存观看进度，并在当前账号尚未收藏该作品时以 `doing` 加入书架。已有收藏状态保留。标为未看时仅更新单集进度。响应与进度接口相同，包含最新 `collection` 和 `episodes`。
+
+`GET /api/me/collections` 的 `watched` 计算已看的正篇集数，`totalEpisodes` 优先使用资料声明的总集数，缺失时使用已收录的正篇集数。连续编号的续作按本作品的正篇条目计数。
+
+## 社区通知
+
+邀请制开启 `APP_COMMUNITY_ENABLED` 后，登录账号可以读取和标记自己收到的点赞与回复通知。所有请求沿用个人 API 的账号绑定。被撤回、删除或已替换发布版本的感想，其旧通知不参与列表和计数。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/me/notifications?page=1` | 分页，每页 50 条，返回 `{ items, page, limit, total, unreadCount }`。未读数为当前账号全量可见通知的未读数。 |
+| PUT | `/api/me/notifications/:id` | 正文 `{}`，标为已读，返回 `{ "read": true }`。不可见的通知返回 404。 |
+| PUT | `/api/me/notifications/read-all` | 正文 `{}`，将请求执行时当前账号的可见未读通知标为已读，返回 `{ markedCount }`。重复执行时没有待处理通知则返回 0。 |
+
+每条通知包含 `id`、`kind`（`like` 或 `reply`）、`actor`、`actorId`、`noteId`、`subjectId`、`replyId`、`createdAt` 与 `readAt`。未读时 `readAt` 为 `null`。
+
 ## 备份恢复
 
 | 方法 | 路径                     | 用途                                                          |

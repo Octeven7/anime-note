@@ -68,7 +68,11 @@ export function SubjectGrid({ items }: { items: GridSubject[] }) {
                 ) : (
                   <>
                     <strong>{s.score.toFixed(1)}</strong>
-                    {s.rating_count === null ? '' : ` · ${s.rating_count.toLocaleString()} 人`}
+                    {s.rating_count !== null && (
+                      <span className="catalog-card-votes">
+                        {` · ${s.rating_count.toLocaleString()} 人`}
+                      </span>
+                    )}
                   </>
                 )}
               </span>
@@ -102,7 +106,8 @@ function rememberSearch(text: string) {
   } catch {}
 }
 
-type Panel = 'year' | 'quarter' | 'category' | 'score' | 'sort' | null;
+type Panel = 'year' | 'quarter' | 'category' | 'score' | 'votes' | 'sort' | null;
+const DEFAULT_MIN_VOTES = 100;
 
 export default function Catalog({
   query,
@@ -220,13 +225,18 @@ export default function Catalog({
           .sort()
           .map((n) => QUARTERS[n - 1])
           .join('·');
-  const scoreLabel =
-    score || maxScore ? `${score || 0} – ${maxScore || 10}` : votes !== '' ? '不限' : '不限';
+  const scoreLabel = score || maxScore ? `${score || 0} – ${maxScore || 10}` : '不限';
+  // 后端规则：无关键词时默认 minVotes=100，有关键词时默认不限；显式传入的值总是优先。
+  const appliedVotes = p.get('minVotes');
+  const effectiveVotes =
+    appliedVotes !== null ? Number(appliedVotes) : p.get('q') ? 0 : DEFAULT_MIN_VOTES;
+  const votesLabel = votes === '' ? (q.trim() ? '不限' : `≥ ${DEFAULT_MIN_VOTES}`) : `≥ ${votes}`;
   const chips: [Exclude<Panel, null | 'sort'>, string, string, boolean][] = [
     ['year', '年份', year || '不限', !!year],
     ['quarter', '季度', quarterLabel, selectedQuarters.length > 0],
     ['category', '类型', category || '全部', !!category],
-    ['score', '评分', scoreLabel, !!(score || maxScore || votes !== '')],
+    ['score', '评分', scoreLabel, !!(score || maxScore)],
+    ['votes', '评分人数', votesLabel, votes !== ''],
   ];
   const tagQuery = tagDraft.trim().replace(/^#/, '').slice(0, 50);
   const [matchedTags, setMatchedTags] = useState<{ query: string; tags: string[] } | null>(null);
@@ -386,16 +396,41 @@ export default function Catalog({
                 }}
               />
             </span>
-            <label className="votes-field">
-              至少评分人数
-              <input
-                inputMode="numeric"
-                placeholder={q.trim() ? '不限' : '默认 100'}
-                value={votes}
-                onChange={(e) => setVotes(e.target.value.replace(/\D/g, ''))}
-              />
-            </label>
             <span className="filter-hint">0–10，可带一位小数，含两端</span>
+          </>
+        );
+      case 'votes':
+        return (
+          <>
+            <span className="filter-panel-label">评分人数门槛</span>
+            <label className="votes-field">
+              至少
+              <input
+                aria-label="至少评分人数"
+                inputMode="numeric"
+                placeholder={q.trim() ? '不限' : String(DEFAULT_MIN_VOTES)}
+                value={votes}
+                onChange={(e) => setVotes(e.target.value.replace(/\D/g, '').slice(0, 9))}
+              />
+              人
+            </label>
+            <span className="choice-row">
+              {[0, 100, 500, 1000, 5000].map((n) => (
+                <button
+                  type="button"
+                  key={n}
+                  aria-pressed={votes === String(n)}
+                  onClick={() => setVotes(String(n))}
+                >
+                  {n === 0 ? '不限' : n.toLocaleString()}
+                </button>
+              ))}
+            </span>
+            {votes !== '' && (
+              <button type="button" className="link-button" onClick={() => setVotes('')}>
+                恢复默认
+              </button>
+            )}
           </>
         );
       case 'sort':
@@ -423,9 +458,6 @@ export default function Catalog({
     <section className="catalog-page pass">
       <div className="catalog-hero pass">
         <h1 className="page-title">今天想看点什么？</h1>
-        <p className="page-lead">
-          一个搜索框同时匹配番名、别名和标签文字；想精确按标签筛选，在下方添加标签。
-        </p>
         <div className="catalog-search-wrap" ref={searchRef}>
           <form className="catalog-search" onSubmit={submit} role="search">
             <Search size={22} aria-hidden="true" />
@@ -564,7 +596,7 @@ export default function Catalog({
                   全部重置
                 </button>
               </div>
-              {(['year', 'quarter', 'category', 'score', 'sort'] as const).map((name) => (
+              {(['year', 'quarter', 'category', 'score', 'votes', 'sort'] as const).map((name) => (
                 <div className="sheet-section" key={name}>
                   {renderPanel(name)}
                 </div>
@@ -592,7 +624,7 @@ export default function Catalog({
           </p>
         )}
 
-        <div className="filter-row tag-row">
+        <div className={`filter-row tag-row${tags.length ? ' has-tags' : ''}`}>
           <span className="filter-title">标签</span>
           {tags.map((t) => (
             <button
@@ -644,11 +676,13 @@ export default function Catalog({
         <h2 className="font-display">
           {visiblePage ? `找到 ${visiblePage.total.toLocaleString()} 部动画` : '正在检索资料库……'}
         </h2>
-        <span>
-          {q.trim() || query.includes('minVotes')
-            ? '本地检索 · 资料来自 Bangumi'
-            : '未输入关键词时只列出评分人数 ≥ 100 的作品 · 资料来自 Bangumi'}
-        </span>
+        {effectiveVotes > 0 && (
+          <span>
+            {appliedVotes === null
+              ? `默认只显示评分人数 ≥ ${DEFAULT_MIN_VOTES} 的作品`
+              : `只显示评分人数 ≥ ${effectiveVotes.toLocaleString()} 的作品`}
+          </span>
+        )}
       </div>
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
@@ -691,7 +725,6 @@ export default function Catalog({
           description="试试其他名称，或放宽年份、标签和评分限制。"
         />
       )}
-      <p className="footnote">季度按首播日期划分。目录使用本地资料，默认不展示 R18 条目。</p>
     </section>
   );
 }

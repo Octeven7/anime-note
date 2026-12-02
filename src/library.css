@@ -266,3 +266,12 @@
     margin-left: 0;
   }
 }
+/* 总集数未知：虚线空槽，不画成 0% 的进度 */
+.shelf-progress.is-unknown {
+  border-style: dashed;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(var(--surface-2)) 0 6px,
+    rgb(var(--line)) 6px 9px
+  );
+}

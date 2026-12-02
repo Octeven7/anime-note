@@ -1,8 +1,10 @@
 export class UpstreamError extends Error {
   status = 502;
-  constructor(message, upstreamStatus = null) {
+  constructor(message, upstreamStatus = null, { retryAt = 0, subjectUnavailable = false } = {}) {
     super(message);
     this.upstreamStatus = upstreamStatus;
+    this.retryAt = retryAt;
+    this.subjectUnavailable = subjectUnavailable;
   }
 }
 export class BangumiClient {
@@ -12,20 +14,29 @@ export class BangumiClient {
     userAgent = process.env.BANGUMI_USER_AGENT || 'paper-screen/0.1.0 (personal-development)',
     token = process.env.BANGUMI_TOKEN,
     intervalMs = 1100,
+    pipeline = false,
   } = {}) {
     this.baseUrl = baseUrl;
     this.fetch = fetchImpl;
     this.ua = userAgent;
     this.token = token;
     this.intervalMs = intervalMs;
+    this.pipeline = pipeline;
     this.queue = Promise.resolve();
-    this.last = 0;
+    this.last = -Infinity;
   }
-  request(path, { method = 'GET', body } = {}) {
-    const work = this.queue.then(async () => {
-      const delay = Math.max(0, this.intervalMs - (Date.now() - this.last));
-      if (delay) await new Promise((r) => setTimeout(r, delay));
-      this.last = Date.now();
+  request(path, { method = 'GET', body, signal } = {}) {
+    const slot = this.queue.then(async () => {
+      signal?.throwIfAborted();
+      let delay = this.last + this.intervalMs - performance.now();
+      while (delay > 0) {
+        await new Promise((r) => setTimeout(r, Math.ceil(delay)));
+        delay = this.last + this.intervalMs - performance.now();
+      }
+      signal?.throwIfAborted();
+      this.last = performance.now();
+    });
+    const work = slot.then(async () => {
       try {
         const headers = { 'User-Agent': this.ua, Accept: 'application/json' };
         if (this.token) headers.Authorization = `Bearer ${this.token}`;
@@ -37,15 +48,21 @@ export class BangumiClient {
           signal: AbortSignal.timeout(15000),
           redirect: 'error',
         });
-        if (!response.ok)
-          throw new UpstreamError(`Bangumi 请求失败（${response.status}）`, response.status);
+        if (!response.ok) {
+          const retry = response.headers.get('retry-after');
+          const retryAt =
+            retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+          throw new UpstreamError(`Bangumi 请求失败（${response.status}）`, response.status, {
+            retryAt: Number.isFinite(retryAt) ? retryAt : 0,
+          });
+        }
         return await response.json();
       } catch (e) {
         if (e instanceof UpstreamError) throw e;
         throw new UpstreamError('无法连接 Bangumi，请稍后重试');
       }
     });
-    this.queue = work.catch(() => {});
+    this.queue = (this.pipeline ? slot : work).catch(() => {});
     return work;
   }
   calendar() {
@@ -57,23 +74,31 @@ export class BangumiClient {
       body: { keyword: '', sort: 'rank', filter: { type: [2], nsfw: false, tag: [tag] } },
     });
   }
-  async subjectBundle(id) {
+  async subjectBundle(id, signal) {
     if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid Bangumi ID');
-    const subject = await this.request(`/v0/subjects/${id}`);
-    if (subject.type !== 2) throw new UpstreamError('只支持动画条目', 422);
-    if (subject.nsfw) throw new UpstreamError('当前版本不导入 R18 详情', 403);
+    const subject = await this.request(`/v0/subjects/${id}`, { signal });
+    if (subject.id !== id) throw new UpstreamError('Bangumi 返回了不匹配的条目 ID');
+    if (subject.type !== 2)
+      throw new UpstreamError('只支持动画条目', 422, { subjectUnavailable: true });
+    if (subject.nsfw)
+      throw new UpstreamError('当前版本不导入 R18 详情', 403, { subjectUnavailable: true });
     const episodes = [];
     let offset = 0;
     while (true) {
-      const result = await this.request(`/v0/episodes?subject_id=${id}&limit=100&offset=${offset}`);
+      const result = await this.request(
+        `/v0/episodes?subject_id=${id}&limit=100&offset=${offset}`,
+        {
+          signal,
+        },
+      );
       if (!Array.isArray(result.data)) throw new UpstreamError('Bangumi 章节格式不符合预期');
       episodes.push(...result.data);
       offset += result.data.length;
       if (!result.data.length || offset >= result.total) break;
       if (offset > 10000) throw new UpstreamError('章节数量超出导入上限');
     }
-    const characters = await this.request(`/v0/subjects/${id}/characters`);
-    const persons = await this.request(`/v0/subjects/${id}/persons`);
+    const characters = await this.request(`/v0/subjects/${id}/characters`, { signal });
+    const persons = await this.request(`/v0/subjects/${id}/persons`, { signal });
     if (!Array.isArray(characters) || !Array.isArray(persons))
       throw new UpstreamError('Bangumi 关联资料格式不符合预期');
     return { subject, episodes, characters, persons };

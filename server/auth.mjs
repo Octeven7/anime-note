@@ -52,11 +52,19 @@ export function validateDisplayName(value) {
   return displayName;
 }
 
-export function validateNewPassword(value) {
+export function validateNewPassword(value, minLength = 8) {
   if (typeof value !== 'string') throw new InputError('密码格式错误');
-  if ([...value].length < 15) throw new InputError('密码至少需要 15 个字符');
+  if ([...value].length < minLength) throw new InputError(`密码至少需要 ${minLength} 个字符`);
   if (Buffer.byteLength(value, 'utf8') > 512) throw new InputError('密码最多 512 字节');
   return value;
+}
+
+function validatePasswordConfirmation(password, confirmation) {
+  validateNewPassword(password);
+  if (typeof confirmation !== 'string' || !confirmation) throw new InputError('请输入确认密码');
+  if (password !== confirmation)
+    throw new ServiceError(400, '两次输入的密码不一致', 'PASSWORD_MISMATCH');
+  return password;
 }
 
 export function validateLoginPassword(value) {
@@ -352,25 +360,30 @@ export function createAuthService(
         : consumeEquivalentWork(password, kdfOptions),
     );
     if (!valid || !credential) throw INVALID_CREDENTIALS();
-    limiter.reset(limitKey);
     const tokenValue = token(SESSION_BYTES);
     const created = now();
     transaction(db, () => {
+      // An in-flight verification must not issue a session after a password change.
+      const current = db
+        .prepare('SELECT password_salt FROM account_credentials WHERE user_id=?')
+        .get(credential.user_id);
+      if (current?.password_salt !== credential.password_salt) throw INVALID_CREDENTIALS();
       revokeToken(oldToken, nowIso(created));
       insertSession(credential.user_id, tokenValue, created);
     });
+    limiter.reset(limitKey);
     return { user: publicUser(credential), token: tokenValue };
   }
   async function redeem(input, oldToken = null) {
     assertInviteMode();
-    object(input, ['inviteCode', 'username', 'displayName', 'password']);
+    object(input, ['inviteCode', 'username', 'displayName', 'password', 'confirmPassword']);
     if (typeof input.inviteCode !== 'string' || !input.inviteCode.trim())
       throw new InputError('邀请码格式错误');
     const inviteCode = input.inviteCode.trim();
     if (inviteCode.length > 200) throw new InputError('邀请码格式错误');
     const username = normalizeUsername(input.username);
     const displayName = validateDisplayName(input.displayName);
-    const password = validateNewPassword(input.password);
+    const password = validatePasswordConfirmation(input.password, input.confirmPassword);
     const limitKey = 'redeem:' + username;
     limiter.take(limitKey);
     const inviteHash = digest(inviteCode);
@@ -461,6 +474,51 @@ export function createAuthService(
       throw INVALID_CREDENTIALS();
     limiter.reset(key);
   }
+  async function changePassword(input, tokenValue) {
+    assertInviteMode();
+    const session = sessionRecord(tokenValue);
+    if (!session) throw new ServiceError(401, '需要先登录', 'AUTH_REQUIRED');
+    object(input, ['oldPassword', 'newPassword', 'confirmNewPassword']);
+    if (!input.oldPassword) throw new InputError('请输入旧密码');
+    const oldPassword = validateLoginPassword(input.oldPassword);
+    const newPassword = validatePasswordConfirmation(input.newPassword, input.confirmNewPassword);
+    const userId = session.user.id;
+    const key = 'change-password:' + userId;
+    limiter.take(key);
+    const credential = db.prepare('SELECT * FROM account_credentials WHERE user_id=?').get(userId);
+    const hashed = await gate.run(async () => {
+      if (!credential || !(await verifyPassword(oldPassword, credential)))
+        throw new ServiceError(401, '旧密码错误', 'INVALID_OLD_PASSWORD');
+      return hashPassword(newPassword, kdfOptions);
+    });
+    const replacementToken = token(SESSION_BYTES);
+    transaction(db, () => {
+      if (!sessionRecord(tokenValue)) throw new ServiceError(401, '需要先登录', 'AUTH_REQUIRED');
+      const updated = db
+        .prepare(
+          `UPDATE account_credentials SET password_hash=?,password_salt=?,
+           kdf_version=?,kdf_n=?,kdf_r=?,kdf_p=? WHERE user_id=? AND password_salt=?`,
+        )
+        .run(
+          hashed.passwordHash,
+          hashed.passwordSalt,
+          hashed.kdfVersion,
+          hashed.kdfN,
+          hashed.kdfR,
+          hashed.kdfP,
+          userId,
+          credential.password_salt,
+        );
+      if (Number(updated.changes) !== 1) throw new ServiceError(401, '需要先登录', 'AUTH_REQUIRED');
+      const created = now();
+      db.prepare(
+        'UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL',
+      ).run(nowIso(created), userId);
+      insertSession(userId, replacementToken, created);
+    });
+    limiter.reset(key);
+    return replacementToken;
+  }
   return {
     config,
     sessionFromRequest,
@@ -471,6 +529,7 @@ export function createAuthService(
     redeem,
     logout,
     confirmPassword,
+    changePassword,
     cookieFor: (tokenValue) => sessionCookie(tokenValue, config),
     clearCookie: () => clearedSessionCookie(config),
     cleanup: (options) => cleanupAuthRecords(db, options),
@@ -483,7 +542,7 @@ export function createAdminAccount(
 ) {
   const normalized = normalizeUsername(username);
   const name = validateDisplayName(displayName);
-  validateNewPassword(password);
+  validateNewPassword(password, 15);
   if (db.prepare('SELECT 1 FROM account_credentials WHERE username=?').get(normalized))
     throw new ServiceError(409, '用户名已被使用', 'USERNAME_TAKEN');
   return hashPassword(password, kdfOptions).then((hashed) => {

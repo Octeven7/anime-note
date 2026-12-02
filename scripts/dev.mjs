@@ -96,6 +96,15 @@ export async function startDev() {
         );
       } else if (step.startsWith('starting ')) {
         console.error('Windows or the current environment blocked access to the reported port.');
+        console.error(
+          'On Windows this often means the port is reserved by Hyper-V/WSL/Docker/WinNAT, not used by another program.',
+        );
+        console.error(
+          'Inspect reserved ranges with: netsh interface ipv4 show excludedportrange protocol=tcp',
+        );
+        console.error(
+          `Then set API_PORT or WEB_PORT in .env to a port outside those ranges and restart.`,
+        );
       }
     }
     await close();

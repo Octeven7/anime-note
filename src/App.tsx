@@ -9,7 +9,7 @@ import Recorder from './Recorder';
 import { api, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
-import { Bubbles, CatLogo } from './components/Brand';
+import { Bubbles, DangoLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
 import { isNoiseTag } from './components/tags';
@@ -150,10 +150,10 @@ export default function App() {
           <button
             className="wordmark"
             onClick={() => navigate('/catalog')}
-            aria-label="纸间放映首页"
+            aria-label="团子手记首页"
           >
-            <CatLogo sleepy={dark} />
-            <span>纸间放映</span>
+            <DangoLogo />
+            <span>团子手记</span>
           </button>
           <nav className="main-nav" aria-label="主导航">
             {NAV.map((n) => (
@@ -240,7 +240,7 @@ export default function App() {
           <ErrorNotice message="页面不存在，请从上方导航重新进入。" />
         )}
         <footer className="site-footer">
-          <span>纸间放映 / 把看过的故事，留在纸上。</span>
+          <span>团子手记 / 把看过的故事，留在纸上。</span>
           <span>
             {account.mode === 'local' ? '个人本机版' : '邀请制内测'} · 资料来自{' '}
             <a href="https://bgm.tv" target="_blank" rel="noreferrer">

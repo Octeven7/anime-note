@@ -623,6 +623,22 @@
   .catalog-card-mine {
     font-size: 11px;
   }
+  /* 手机卡片窄：年份和评分各占一行，不显示评分人数 */
+  .catalog-card-meta {
+    flex-direction: column;
+    gap: 0;
+  }
+  .catalog-card-votes {
+    display: none;
+  }
+  /* 手机首页只保留搜索框和筛选摘要：标签行与结果提示收起 */
+  .catalog-page .results-heading,
+  .catalog-page .tag-row:not(.has-tags),
+  .tag-row .tag-add,
+  .tag-row .tag-suggest,
+  .tag-row .filter-hint {
+    display: none;
+  }
   .status-sticker {
     top: 5px;
     left: 5px;

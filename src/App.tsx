@@ -17,6 +17,7 @@ import NotificationsPage from './NotificationsPage';
 import ProfilePage from './ProfilePage';
 import { isCommunityDisabled, type NotificationPage } from './lib/community';
 import { isNoiseTag } from './components/tags';
+import { APP_VERSION } from './lib/version';
 import type { Subject, Episode, Note, Progress, Page } from './types';
 
 const NAV = [
@@ -282,7 +283,10 @@ export default function App() {
           <ErrorNotice message="页面不存在，请从上方导航重新进入。" />
         )}
         <footer className="site-footer">
-          <span>团子手记 / 把看过的故事，留在纸上。</span>
+          <span>
+            团子手记 / 把看过的故事，留在纸上。
+            {APP_VERSION && <span className="site-version">{APP_VERSION}</span>}
+          </span>
           <span>
             {account.mode === 'local' ? '个人本机版' : '邀请制内测'} · 资料来自{' '}
             <a href="https://bgm.tv" target="_blank" rel="noreferrer">

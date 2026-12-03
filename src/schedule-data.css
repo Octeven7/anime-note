@@ -319,6 +319,19 @@
 .bangumi-import {
   overflow-wrap: anywhere;
 }
+/* Bangumi 板块：账号绑定与导入收藏合在一张卡片里，用虚线分成两段 */
+.bangumi-block {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 18px;
+  border-top: 2px dashed rgb(var(--line));
+}
+.bangumi-block-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 900;
+}
 .bangumi-import-form {
   display: flex;
   flex-wrap: wrap;

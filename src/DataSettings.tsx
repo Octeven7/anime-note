@@ -291,13 +291,23 @@ export default function DataSettings({
       )}
 
       {account.canPersonal && (
-        <BangumiImport
-          key={`import-${scope.generation}`}
-          accountId={account.accountId}
-          onChanged={onChanged}
-        />
+        <section className="card data-section bangumi-panel" aria-labelledby="bangumi-title">
+          <div>
+            <h2 id="bangumi-title" className="section-heading">
+              Bangumi
+            </h2>
+            <p className="side-sub">
+              绑定账号后可以同步已看和评分，也可以把 Bangumi 上的收藏导入进来。
+            </p>
+          </div>
+          <BangumiConnection key={`connection-${scope.generation}`} />
+          <BangumiImport
+            key={`import-${scope.generation}`}
+            accountId={account.accountId}
+            onChanged={onChanged}
+          />
+        </section>
       )}
-      {account.canPersonal && <BangumiConnection key={`connection-${scope.generation}`} />}
 
       {account.canPersonal && (
         <section className="card data-section">

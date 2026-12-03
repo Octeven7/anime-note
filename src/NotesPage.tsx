@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { PenLine, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
 import { Empty, ErrorNotice, Skeleton, Poster } from './components/common';
@@ -361,60 +361,59 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
     <div className="catalog-grid shelf-grid">
       {items.map((s, index) => {
         const progress = shelfProgress(s.watched, s.totalEpisodes);
+        const title = s.name_cn || s.name;
+        // 整张卡片由标题链接撑满可点击区域；「下一话」是卡片里唯一的独立按钮，用来快速记这一话。
         return (
-          <div className="shelf-item" key={s.id}>
-            <a className="catalog-card shelf-card" href={`#/subject/${s.id}`}>
-              <div className="catalog-poster">
-                <Poster
-                  url={s.image_url}
-                  bangumiId={s.bangumi_id}
-                  title={s.name_cn || s.name}
-                  priority={index < 5}
-                />
-                {s.status && (
-                  <span className={`status-sticker status-${s.status}`}>
-                    {STATUS_LABEL[s.status]}
+          <div className="catalog-card shelf-card" key={s.id}>
+            <div className="catalog-poster">
+              <Poster
+                url={s.image_url}
+                bangumiId={s.bangumi_id}
+                title={title}
+                priority={index < 5}
+              />
+              {s.status && (
+                <span className={`status-sticker status-${s.status}`}>
+                  {STATUS_LABEL[s.status]}
+                </span>
+              )}
+            </div>
+            <div className="catalog-card-body">
+              <h2 className="line-clamp-2" title={title}>
+                <a className="shelf-card-link" href={`#/subject/${s.id}`}>
+                  {title}
+                </a>
+              </h2>
+              {(s.status === 'doing' || s.status === 'hold') && (
+                <>
+                  <span
+                    className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
+                    aria-hidden="true"
+                  >
+                    {progress.percent !== null && (
+                      <span style={{ width: `${progress.percent}%` }} />
+                    )}
                   </span>
-                )}
-              </div>
-              <div className="catalog-card-body">
-                <h2 className="line-clamp-2" title={s.name_cn || s.name}>
-                  {s.name_cn || s.name}
-                </h2>
-                {(s.status === 'doing' || s.status === 'hold') && (
-                  <>
-                    <span
-                      className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
-                      aria-hidden="true"
-                    >
-                      {progress.percent !== null && (
-                        <span style={{ width: `${progress.percent}%` }} />
-                      )}
-                    </span>
-                    <span className="catalog-card-meta">
-                      <span>{progress.label}</span>
-                      {s.nextEpisode && (
-                        <span className="shelf-next">下一话 {s.nextEpisode.sort}</span>
-                      )}
-                    </span>
-                  </>
-                )}
-                {s.myScore !== null && s.myScore !== undefined && (
-                  <span className="catalog-card-mine">我的评分 {s.myScore}</span>
-                )}
-              </div>
-            </a>
-            {s.status === 'doing' && s.nextEpisode && (
-              <button
-                type="button"
-                className="quick-record-button shelf-quick"
-                onClick={() => onQuick(s)}
-                aria-label={`记 ${s.name_cn || s.name} 第 ${s.nextEpisode.sort} 话`}
-              >
-                <PenLine size={14} aria-hidden="true" />
-                记第 {s.nextEpisode.sort} 话
-              </button>
-            )}
+                  <span className="catalog-card-meta">
+                    <span>{progress.label}</span>
+                    {s.nextEpisode && (
+                      <button
+                        type="button"
+                        className="shelf-next"
+                        onClick={() => onQuick(s)}
+                        aria-label={`快速记下一话：${title} 第 ${s.nextEpisode.sort} 话`}
+                        title={`记第 ${s.nextEpisode.sort} 话的观感`}
+                      >
+                        下一话
+                      </button>
+                    )}
+                  </span>
+                </>
+              )}
+              {s.myScore !== null && s.myScore !== undefined && (
+                <span className="catalog-card-mine">我的评分 {s.myScore}</span>
+              )}
+            </div>
           </div>
         );
       })}

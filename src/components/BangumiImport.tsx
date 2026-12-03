@@ -165,8 +165,8 @@ export function BangumiImport({
   }
 
   return (
-    <section id="bangumi-import" className="card data-section bangumi-import">
-      <h2 className="section-heading">从 Bangumi 导入</h2>
+    <div id="bangumi-import" className="bangumi-block bangumi-import">
+      <h3 className="bangumi-block-title">导入收藏</h3>
       <p className="side-sub">
         读取公开动画收藏、当前评分和收藏短评。先预览再导入，短评保存为私密总评。
       </p>
@@ -456,6 +456,6 @@ export function BangumiImport({
           </Button>
         </div>
       )}
-    </section>
+    </div>
   );
 }

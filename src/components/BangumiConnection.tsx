@@ -68,11 +68,11 @@ export function BangumiConnection() {
   }
 
   return (
-    <section className="card data-section">
-      <h2 className="section-heading">Bangumi 账号</h2>
+    <div className="bangumi-block">
+      <h3 className="bangumi-block-title">账号绑定</h3>
       {account.mode === 'local' ? (
         <p className="side-sub">
-          当前是本机模式。公开收藏可在上方导入。绑定和已看同步需要使用已配置 Bangumi OAuth
+          当前是本机模式。公开收藏可在下方导入。绑定和已看同步需要使用已配置 Bangumi OAuth
           的邀请制站点。
         </p>
       ) : status.loading && !status.data ? (
@@ -80,7 +80,7 @@ export function BangumiConnection() {
           正在检查 Bangumi 授权配置…
         </p>
       ) : status.data && !status.data.enabled ? (
-        <p className="side-sub">本站尚未配置 Bangumi OAuth。公开收藏可在上方导入。</p>
+        <p className="side-sub">本站尚未配置 Bangumi OAuth。公开收藏可在下方导入。</p>
       ) : null}
       {outcome === 'connected' && connection && <p role="status">Bangumi 账号已绑定。</p>}
       {outcome === 'failed' && <ErrorNotice message="Bangumi 授权未完成，请重新尝试。" />}
@@ -140,6 +140,6 @@ export function BangumiConnection() {
           </div>
         </>
       )}
-    </section>
+    </div>
   );
 }

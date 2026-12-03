@@ -51,9 +51,56 @@
   height: 100%;
   background: rgb(var(--brand));
 }
+/* 书架卡片：标题链接撑满整张卡片，「下一话」按钮浮在链接之上 */
+.shelf-card {
+  position: relative;
+}
+.shelf-card .catalog-card-meta {
+  align-items: center;
+}
+.shelf-card-link {
+  color: inherit;
+  text-decoration: none;
+}
+.shelf-card-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.shelf-card-link:focus-visible {
+  outline: none;
+}
+.shelf-card:has(.shelf-card-link:focus-visible) {
+  outline: 3px solid rgb(var(--brand));
+  outline-offset: 3px;
+}
 .shelf-next {
-  font-weight: 700;
+  position: relative;
+  z-index: 1;
+  flex: none;
+  margin: -3px -4px -3px 0;
+  padding: 2px 9px;
+  border: 2px solid currentColor;
+  border-radius: 999px;
+  background: rgb(var(--surface));
+  font: inherit;
+  font-weight: 800;
   color: rgb(var(--brand));
+  cursor: pointer;
+  transition:
+    transform 0.2s var(--ease-spring),
+    background 0.2s,
+    color 0.2s;
+}
+.shelf-next:hover {
+  background: rgb(var(--brand));
+  color: rgb(var(--surface));
+  transform: rotate(-3deg) scale(1.06);
+}
+.shelf-next:focus-visible {
+  outline: 3px solid rgb(var(--brand));
+  outline-offset: 2px;
 }
 
 /* 笔记与总评：按番剧分组 */
@@ -276,16 +323,7 @@
   );
 }
 
-/* ===== 书架卡片下的「记一集」与放送表同款按钮 ===== */
-.shelf-item {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-.shelf-item .shelf-card {
-  flex: 1;
-}
+/* ===== 放送表的「记第 N 话」按钮 ===== */
 .quick-record-button {
   display: inline-flex;
   align-items: center;
@@ -307,9 +345,6 @@
 }
 .quick-record-button:disabled {
   opacity: 0.55;
-}
-.shelf-quick {
-  width: 100%;
 }
 
 /* ===== 首次使用引导 ===== */

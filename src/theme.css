@@ -296,6 +296,14 @@ textarea::placeholder {
   color: rgb(var(--muted));
 }
 
+.site-version {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1.5px solid rgb(var(--line));
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* 手机底部标签栏 */
 .tab-bar {
   display: none;

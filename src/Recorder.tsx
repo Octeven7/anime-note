@@ -126,7 +126,7 @@ export default function Recorder({
   episode?: Episode;
   note?: Note;
   watched?: boolean;
-  onWatched?: () => Promise<void>;
+  onWatched?: () => Promise<string | undefined>;
   onClose: () => void;
   onSaved: () => void;
   onEditHistory: (n: Note) => void;
@@ -256,7 +256,11 @@ export default function Recorder({
                   variant="outline"
                   className={`watched-button${watched ? ' is-watched' : ''}`}
                   aria-pressed={!!watched}
-                  onClick={() => void onWatched().catch((e) => setHint(e.message))}
+                  onClick={() =>
+                    void onWatched()
+                      .then((message) => setHint(message || ''))
+                      .catch((e) => setHint(e.message))
+                  }
                 >
                   {watched ? <Check size={16} /> : <Clock size={16} />}
                   {watched ? '已看' : '未看'}

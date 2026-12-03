@@ -8,6 +8,7 @@ import {
   KeyRound,
   UserX,
   ExternalLink,
+  Share2,
 } from 'lucide-react';
 import {
   api,
@@ -34,9 +35,12 @@ import {
   type YearStats,
 } from './lib/community';
 import { Dropdown } from './components/Dropdown';
+import { ShareCardFeature, shareCardsEnabled } from './components/ShareCardFeature';
 import { Button } from './components/ui/button';
 import { ErrorNotice, Empty } from './components/common';
 import { YearFeelings } from './components/YearFeelings';
+import { BangumiImport } from './components/BangumiImport';
+import { BangumiConnection } from './components/BangumiConnection';
 import { useAccount, usePersonalScope } from './components/Account';
 
 interface Trash {
@@ -72,7 +76,19 @@ export default function DataSettings({
     [message, setMessage] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
-    [filename, setFilename] = useState('');
+    [filename, setFilename] = useState(''),
+    [sharingYear, setSharingYear] = useState<number | null>(null);
+  // 从新手引导进入时（#/settings?section=bangumi-import）滚到对应模块。
+  useEffect(() => {
+    const section = new URLSearchParams(location.hash.split('?')[1] || '').get('section');
+    if (!section) return;
+    const timer = setTimeout(() => {
+      const target = document.getElementById(section);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      target?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, []);
   const health = useRemote<{
     catalogCount: number;
     searchableCount: number;
@@ -224,6 +240,11 @@ export default function DataSettings({
           </Button>
           <ChangePassword accountId={account.accountId} />
           <DeleteAccount />
+          {account.user.role === 'admin' && (
+            <Button variant="outline" asChild>
+              <a href="#/admin/invites">管理邀请码</a>
+            </Button>
+          )}
         </section>
       )}
       {account.mode === 'invite' && account.user && <CommunitySettings />}
@@ -232,6 +253,12 @@ export default function DataSettings({
         <section className="card data-section">
           <div className="section-top">
             <h2 className="section-heading">{statsYear} 年观感</h2>
+            {shareCardsEnabled && !!total && (
+              <Button variant="ghost" onClick={() => setSharingYear(statsYear)}>
+                <Share2 size={15} />
+                分享年度卡片
+              </Button>
+            )}
             <span className="stepper small">
               <button type="button" aria-label="上一年" onClick={() => setStatsYear((y) => y - 1)}>
                 −
@@ -254,8 +281,23 @@ export default function DataSettings({
           ) : (
             <YearFeelings stats={stats.data!} />
           )}
+          {sharingYear !== null && (
+            <ShareCardFeature
+              target={{ kind: 'year', year: sharingYear }}
+              onClose={() => setSharingYear(null)}
+            />
+          )}
         </section>
       )}
+
+      {account.canPersonal && (
+        <BangumiImport
+          key={`import-${scope.generation}`}
+          accountId={account.accountId}
+          onChanged={onChanged}
+        />
+      )}
+      {account.canPersonal && <BangumiConnection key={`connection-${scope.generation}`} />}
 
       {account.canPersonal && (
         <section className="card data-section">

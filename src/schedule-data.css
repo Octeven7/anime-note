@@ -315,6 +315,83 @@
   align-items: center;
   gap: 8px;
 }
+
+.bangumi-import {
+  overflow-wrap: anywhere;
+}
+.bangumi-import-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.bangumi-import-form .login-field {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 380px;
+}
+.bangumi-import-preview {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+.bangumi-import-preview p,
+.bangumi-import-result p {
+  margin: 0;
+}
+.bangumi-import-options {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: 2px dashed rgb(var(--line));
+  border-radius: 12px;
+  padding: 8px 12px 12px;
+}
+.bangumi-import-options label,
+.bangumi-import-check,
+.bangumi-import-filter {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.bangumi-import-options input,
+.bangumi-import-check input {
+  flex: none;
+  accent-color: rgb(var(--brand));
+}
+.bangumi-import-filter select {
+  border: 1px solid rgb(var(--line));
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: rgb(var(--ink));
+  background: rgb(var(--surface));
+}
+.bangumi-import-row {
+  width: 100%;
+  border: 1px solid rgb(var(--line));
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+.bangumi-import-row summary {
+  cursor: pointer;
+}
+.bangumi-import-row summary span {
+  margin-inline-start: 10px;
+  color: rgb(var(--muted));
+  font-size: 13px;
+}
+.bangumi-import-row dl {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.bangumi-import-row dt {
+  font-weight: 700;
+}
+.bangumi-import-row dd {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+}
 .account-card {
   flex-direction: row;
   flex-wrap: wrap;

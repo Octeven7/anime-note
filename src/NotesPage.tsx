@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Search } from 'lucide-react';
+import { PenLine, Search } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
 import { Empty, ErrorNotice, Skeleton, Poster } from './components/common';
@@ -7,6 +7,8 @@ import { NoteCard } from './components/NoteCard';
 import type { Page, Subject, Note } from './types';
 import { noteTitle } from './lib/noteTitle';
 import { useAccount, usePersonalScope } from './components/Account';
+import { QuickRecordDialog } from './components/QuickRecord';
+import { Onboarding } from './components/Onboarding';
 
 function NoteIndexRow({
   note,
@@ -353,53 +355,67 @@ export function shelfProgress(
   };
 }
 
-function ShelfGrid({ items }: { items: Shelf['items'] }) {
+type ShelfItem = Shelf['items'][number];
+function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: ShelfItem) => void }) {
   return (
     <div className="catalog-grid shelf-grid">
       {items.map((s, index) => {
         const progress = shelfProgress(s.watched, s.totalEpisodes);
         return (
-          <a className="catalog-card shelf-card" href={`#/subject/${s.id}`} key={s.id}>
-            <div className="catalog-poster">
-              <Poster
-                url={s.image_url}
-                bangumiId={s.bangumi_id}
-                title={s.name_cn || s.name}
-                priority={index < 5}
-              />
-              {s.status && (
-                <span className={`status-sticker status-${s.status}`}>
-                  {STATUS_LABEL[s.status]}
-                </span>
-              )}
-            </div>
-            <div className="catalog-card-body">
-              <h2 className="line-clamp-2" title={s.name_cn || s.name}>
-                {s.name_cn || s.name}
-              </h2>
-              {(s.status === 'doing' || s.status === 'hold') && (
-                <>
-                  <span
-                    className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
-                    aria-hidden="true"
-                  >
-                    {progress.percent !== null && (
-                      <span style={{ width: `${progress.percent}%` }} />
-                    )}
+          <div className="shelf-item" key={s.id}>
+            <a className="catalog-card shelf-card" href={`#/subject/${s.id}`}>
+              <div className="catalog-poster">
+                <Poster
+                  url={s.image_url}
+                  bangumiId={s.bangumi_id}
+                  title={s.name_cn || s.name}
+                  priority={index < 5}
+                />
+                {s.status && (
+                  <span className={`status-sticker status-${s.status}`}>
+                    {STATUS_LABEL[s.status]}
                   </span>
-                  <span className="catalog-card-meta">
-                    <span>{progress.label}</span>
-                    {s.nextEpisode && (
-                      <span className="shelf-next">下一话 {s.nextEpisode.sort}</span>
-                    )}
-                  </span>
-                </>
-              )}
-              {s.myScore !== null && s.myScore !== undefined && (
-                <span className="catalog-card-mine">我的评分 {s.myScore}</span>
-              )}
-            </div>
-          </a>
+                )}
+              </div>
+              <div className="catalog-card-body">
+                <h2 className="line-clamp-2" title={s.name_cn || s.name}>
+                  {s.name_cn || s.name}
+                </h2>
+                {(s.status === 'doing' || s.status === 'hold') && (
+                  <>
+                    <span
+                      className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
+                      aria-hidden="true"
+                    >
+                      {progress.percent !== null && (
+                        <span style={{ width: `${progress.percent}%` }} />
+                      )}
+                    </span>
+                    <span className="catalog-card-meta">
+                      <span>{progress.label}</span>
+                      {s.nextEpisode && (
+                        <span className="shelf-next">下一话 {s.nextEpisode.sort}</span>
+                      )}
+                    </span>
+                  </>
+                )}
+                {s.myScore !== null && s.myScore !== undefined && (
+                  <span className="catalog-card-mine">我的评分 {s.myScore}</span>
+                )}
+              </div>
+            </a>
+            {s.status === 'doing' && s.nextEpisode && (
+              <button
+                type="button"
+                className="quick-record-button shelf-quick"
+                onClick={() => onQuick(s)}
+                aria-label={`记 ${s.name_cn || s.name} 第 ${s.nextEpisode.sort} 话`}
+              >
+                <PenLine size={14} aria-hidden="true" />
+                记第 {s.nextEpisode.sort} 话
+              </button>
+            )}
+          </div>
         );
       })}
     </div>
@@ -419,7 +435,9 @@ export default function NotesPage({
 }) {
   const account = useAccount();
   const [status, setStatus] = useState(''),
-    [page, setPage] = useState(1);
+    [page, setPage] = useState(1),
+    // 对话框放在书架列表外面：保存后书架重新加载，对话框不随列表卸载，用户能看到结果。
+    [quick, setQuick] = useState<ShelfItem | null>(null);
   const result = useRemote<Shelf>(
     `${mode}:${status}:${page}:${revision}`,
     (signal, ctx) =>
@@ -492,9 +510,14 @@ export default function NotesPage({
           ) : result.loading ? (
             <Skeleton />
           ) : result.data?.items.length ? (
-            <ShelfGrid items={result.data.items} />
+            <ShelfGrid items={result.data.items} onQuick={setQuick} />
+          ) : !status && result.data?.total === 0 ? (
+            <Onboarding onChanged={onChanged} />
           ) : (
-            <Empty title="清单里还没有番剧" description="从资料库找到一部作品，在详情页加入追番。">
+            <Empty
+              title={status ? `还没有「${STATUS_LABEL[status]}」的番剧` : '清单里还没有番剧'}
+              description="从资料库找到一部作品，在详情页加入追番。"
+            >
               <a className="button button-outline" href="#/catalog">
                 去找番
               </a>
@@ -516,6 +539,15 @@ export default function NotesPage({
             </div>
           )}
         </div>
+      )}
+      {quick?.nextEpisode && (
+        <QuickRecordDialog
+          subjectId={quick.id}
+          subjectTitle={quick.name_cn || quick.name}
+          episode={quick.nextEpisode}
+          onSaved={onChanged}
+          onClose={() => setQuick(null)}
+        />
       )}
     </section>
   );

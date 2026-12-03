@@ -42,10 +42,13 @@ export function loadRuntimeConfig(env = process.env) {
   if (!['local', 'invite'].includes(mode)) throw new Error('APP_MODE must be local or invite');
   if (production && mode !== 'invite')
     throw new Error('NODE_ENV=production requires APP_MODE=invite');
+  const shareCardsEnabled =
+    env.APP_SHARE_CARDS_ENABLED === undefined ? !production : truthy(env.APP_SHARE_CARDS_ENABLED);
   if (mode === 'local')
     return {
       mode,
       production,
+      shareCardsEnabled,
       appOrigin: null,
       appHost: null,
       secureCookies: false,
@@ -69,6 +72,7 @@ export function loadRuntimeConfig(env = process.env) {
   return {
     mode,
     production,
+    shareCardsEnabled,
     appOrigin: origin.origin,
     appHost: origin.host,
     secureCookies: origin.protocol === 'https:',

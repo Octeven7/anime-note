@@ -89,7 +89,9 @@ export function publicProfile(db, userId, p, viewerId) {
     .prepare(
       `SELECT s.id,coalesce(nullif(s.name_cn,''),s.name) AS title
        FROM collections c JOIN subjects s ON s.id=c.subject_id
-      WHERE c.user_id=? AND c.status='doing' AND s.nsfw=0 ORDER BY c.updated_at DESC,s.id LIMIT 30`,
+      WHERE c.user_id=? AND c.status='doing' AND s.nsfw=0
+        AND NOT EXISTS (SELECT 1 FROM bangumi_private_subjects b WHERE b.user_id=c.user_id AND b.subject_id=c.subject_id)
+      ORDER BY c.updated_at DESC,s.id LIMIT 30`,
     )
     .all(userId);
   const reviews = db
@@ -127,7 +129,8 @@ export function communityRating(db, subjectId) {
       SELECT r.score,row_number() OVER (PARTITION BY r.user_id ORDER BY r.rated_at DESC,r.rowid DESC) AS position
         FROM overall_ratings r JOIN account_credentials a ON a.user_id=r.user_id
         JOIN account_preferences p ON p.user_id=r.user_id AND p.share_ratings=1
-       WHERE r.subject_id=?
+       WHERE r.subject_id=? AND NOT EXISTS
+        (SELECT 1 FROM bangumi_private_subjects b WHERE b.user_id=r.user_id AND b.subject_id=r.subject_id)
     ) SELECT count(*) AS count,round(avg(score),1) AS score FROM scores WHERE position=1`,
     )
     .get(subjectId);

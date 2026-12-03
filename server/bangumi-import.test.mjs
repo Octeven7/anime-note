@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { BangumiClient, UpstreamError } from './bangumi.mjs';
+import { bangumiImportService } from './bangumi-import.mjs';
+import { storeBundle } from './catalog.mjs';
+import { openDatabase } from './database.mjs';
+import { exportPersonal, restorePersonal } from './backup.mjs';
+import {
+  addRating,
+  createNote,
+  getNote,
+  listNotes,
+  LOCAL_USER_ID,
+  noteHistory,
+  progress,
+  publishNote,
+  ratingHistory,
+  setCollection,
+  setEpisode,
+} from './personal.mjs';
+
+const user = LOCAL_USER_ID;
+const revalidate = () => {};
+const bundle = (id, sorts = [1, 2]) => ({
+  subject: { id, type: 2, name: `动画 ${id}` },
+  episodes: sorts.map((sort, index) => ({ id: id * 100 + index, sort, type: 0 })),
+  characters: [],
+  persons: [],
+});
+const row = (id, extra = {}) => ({
+  subject_id: id,
+  subject_type: 2,
+  type: 3,
+  private: false,
+  rate: 8,
+  ep_status: 2,
+  comment: 'Bangumi 短评',
+  subject: { name: `动画 ${id}` },
+  ...extra,
+});
+const options = (preview, more = {}) => ({
+  token: preview.token,
+  overwrite: {},
+  approximate: false,
+  ...more,
+});
+
+test('公开收藏调用不携带服务器令牌，并按动画类型分页', async () => {
+  const client = new BangumiClient({
+    token: 'test-token',
+    fetchImpl: async (url, { headers }) => {
+      const parsed = new URL(url);
+      assert.equal(parsed.pathname, '/v0/users/anime_user/collections');
+      assert.equal(parsed.searchParams.get('subject_type'), '2');
+      assert.equal(parsed.searchParams.get('offset'), '50');
+      assert.equal(headers.Authorization, undefined);
+      return Response.json({ total: 0, data: [] });
+    },
+  });
+  assert.deepEqual(await client.publicAnimeCollections('anime_user', 50), { total: 0, data: [] });
+});
+
+test('预览不写库，默认只补空字段，缺失条目可补录，重试不重复写入', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const local = storeBundle(db, bundle(1));
+  const gap = storeBundle(db, bundle(4, [12, 13]));
+  setCollection(db, user, local, { status: 'hold' });
+  addRating(db, user, local, { score: 9 });
+  const existing = createNote(db, user, { subjectId: local, scope: 'overall', body: '本地独有' });
+  setEpisode(db, user, local, 'bgm-episode-100', { watched: false });
+  const rows = [
+    row(1),
+    row(2),
+    row(3, { private: true }),
+    row(4, { rate: 0, comment: '' }),
+    row(5),
+  ];
+  const offsets = [];
+  const service = bangumiImportService(db, {
+    publicAnimeCollections: async (_, offset) => {
+      offsets.push(offset);
+      return { total: rows.length, data: rows.slice(offset, offset + 2) };
+    },
+    subjectBundle: async (id) => {
+      if (id === 5) throw new UpstreamError('not found', 404);
+      assert.equal(id, 2);
+      return bundle(id);
+    },
+  });
+  const preview = await service.preview(user, { username: 'sample' }, revalidate);
+  assert.deepEqual(offsets, [0, 2, 4]);
+  assert.equal(db.prepare('SELECT id FROM subjects WHERE bangumi_id=2').get(), undefined);
+  assert.equal(preview.rows[0].fields.comment.state, 'conflict');
+  assert.equal(preview.rows[0].progress, 'keep');
+  assert.equal(preview.rows[1].availability, 'missing');
+  assert.equal(preview.rows[2].availability, 'skipped');
+  assert.equal(preview.rows[3].progress, 'unmatched');
+  await assert.rejects(service.apply('other-user', options(preview), revalidate), {
+    code: 'IMPORT_PREVIEW_STALE',
+  });
+  const applied = await service.apply(user, options(preview, { approximate: true }), revalidate);
+  assert.equal(applied.changed, 2);
+  assert.equal(applied.episodes, 2);
+  assert.equal(applied.unmatchedProgress, 1);
+  assert.deepEqual(
+    applied.failed.map(({ bangumiId }) => bangumiId),
+    [5],
+  );
+  assert.deepEqual(await service.apply(user, options(preview), revalidate), applied);
+  assert.equal(getNote(db, user, existing.id).draft.body, '本地独有');
+  assert.equal(ratingHistory(db, user, local).current.score, 9);
+  assert.equal(progress(db, user, local).episodes[0].watched, false);
+  assert.equal(progress(db, user, gap).episodes.length, 0);
+  const imported = db.prepare('SELECT id FROM subjects WHERE bangumi_id=2').get().id;
+  const importedProgress = progress(db, user, imported);
+  assert.equal(importedProgress.episodes.length, 2);
+  assert.equal(importedProgress.history.length, 0);
+  const [note] = listNotes(db, user, new URLSearchParams({ subjectId: imported })).items;
+  assert.equal(note.published.visibility, 'private');
+  assert.match(note.draft.title, /@sample/);
+  const again = await service.preview(user, { username: 'sample' }, revalidate);
+  assert.equal(again.rows[1].fields.comment.state, 'same');
+  const repeated = await service.apply(user, options(again), revalidate);
+  assert.equal(repeated.changed, 0);
+  assert.equal(ratingHistory(db, user, imported).items.length, 1);
+});
+
+test('导入前验证冲突快照，覆盖不会公开短评或改动原公开总评', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const id = storeBundle(db, bundle(1));
+  const note = createNote(db, user, {
+    scope: 'overall',
+    subjectId: id,
+    body: '公开总评',
+    visibility: 'public',
+  });
+  publishNote(db, user, note.id, { expectedVersion: note.version, spoiler: true });
+  const service = bangumiImportService(db, {
+    publicAnimeCollections: async () => ({ total: 1, data: [row(1)] }),
+  });
+  const stale = await service.preview(user, { username: 'sample' }, revalidate);
+  addRating(db, user, id, { score: 6 });
+  await assert.rejects(service.apply(user, options(stale), revalidate), {
+    code: 'IMPORT_PREVIEW_STALE',
+  });
+  assert.equal(progress(db, user, id).collection, null);
+  const preview = await service.preview(user, { username: 'sample' }, revalidate);
+  await service.apply(
+    user,
+    options(preview, { overwrite: { rating: true, comment: true } }),
+    revalidate,
+  );
+  assert.equal(ratingHistory(db, user, id).current.score, 8);
+  assert.equal(getNote(db, user, note.id).published.body, '公开总评');
+  assert.equal(noteHistory(db, user, note.id).length, 1);
+  const copied = listNotes(db, user, new URLSearchParams()).items.find(
+    (entry) => entry.id !== note.id,
+  );
+  assert.equal(copied.published.visibility, 'private');
+  assert.equal(progress(db, user, id).episodes.length, 0);
+});
+
+test('覆盖私密总评前会保留未发布的草稿和已有版本', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const id = storeBundle(db, bundle(1));
+  const old = createNote(db, user, {
+    subjectId: id,
+    scope: 'overall',
+    body: '还没发布的草稿',
+    title: '原来的标题',
+  });
+  const service = bangumiImportService(db, {
+    publicAnimeCollections: async () => ({ total: 1, data: [row(1)] }),
+  });
+  const preview = await service.preview(user, { username: 'sample' }, revalidate);
+  await service.apply(user, options(preview, { overwrite: { comment: true } }), revalidate);
+  const history = noteHistory(db, user, old.id);
+  assert.deepEqual(
+    history.map(({ state, body }) => [state, body]),
+    [
+      ['published', 'Bangumi 短评'],
+      ['draft', '还没发布的草稿'],
+    ],
+  );
+  assert.equal(history[1].title, '原来的标题');
+  assert.equal(history[1].visibility, 'private');
+});
+
+test('授权导入私有短评与跳集进度，默认保留本地冲突', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const id = storeBundle(db, bundle(1, [1, 2, 3]));
+  setEpisode(db, user, id, 'bgm-episode-102', { watched: false });
+  const paths = [];
+  const account = {
+    userId: 42,
+    username: 'bound_user',
+    current() {},
+    async request(path) {
+      paths.push(path);
+      if (path.startsWith('/v0/users/bound_user/'))
+        return { total: 1, data: [row(1, { private: true, ep_status: 1 })] };
+      const offset = Number(new URL(path, 'https://api.bgm.tv').searchParams.get('offset'));
+      return {
+        total: 2,
+        data: offset ? [{ episode: { id: 100 }, type: 0 }] : [{ episode: { id: 102 }, type: 2 }],
+      };
+    },
+  };
+  const service = bangumiImportService(db, {}, { linkedAccount: async () => account });
+  const preview = await service.preview(
+    user,
+    { authorized: true, username: 'somebody_else' },
+    revalidate,
+  );
+  assert.equal(preview.username, 'bound_user');
+  assert.equal(preview.rows[0].private, true);
+  const preserved = await service.apply(user, options(preview, { exact: true }), revalidate);
+  assert.equal(preserved.exactPreserved, 1);
+  assert.equal(db.prepare('SELECT subject_id FROM bangumi_private_subjects').get().subject_id, id);
+  const restored = openDatabase(':memory:');
+  try {
+    restorePersonal(restored, exportPersonal(db, user));
+    assert.equal(
+      restored.prepare('SELECT COUNT(*) AS count FROM bangumi_private_subjects').get().count,
+      1,
+    );
+  } finally {
+    restored.close();
+  }
+  assert.equal(listNotes(db, user, new URLSearchParams()).items[0].published.visibility, 'private');
+  const next = await service.preview(user, { authorized: true }, revalidate);
+  const updated = await service.apply(
+    user,
+    options(next, { exact: true, overwriteProgress: true }),
+    revalidate,
+  );
+  assert.equal(updated.exactChanged, 1);
+  assert.deepEqual(
+    progress(db, user, id).episodes.map(({ episode_id, watched }) => [episode_id, watched]),
+    [['bgm-episode-102', true]],
+  );
+  assert.ok(paths.some((path) => path.endsWith('offset=1')));
+});
+
+test('分页不完整时不返回可应用的预览', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const service = bangumiImportService(db, {
+    publicAnimeCollections: async (_, offset) => ({ total: 2, data: offset ? [] : [row(1)] }),
+  });
+  await assert.rejects(service.preview(user, { username: 'sample' }, revalidate), { status: 409 });
+});

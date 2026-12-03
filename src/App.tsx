@@ -5,6 +5,7 @@ import Detail from './Detail';
 import NotesPage from './NotesPage';
 import Schedule from './Schedule';
 import DataSettings from './DataSettings';
+import { AdminInvites } from './AdminInvites';
 import Recorder from './Recorder';
 import { api, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
@@ -273,6 +274,8 @@ export default function App() {
           <NotificationsPage onRead={() => setNoticeNonce((n) => n + 1)} />
         ) : profileId ? (
           <ProfilePage key={profileId} userId={profileId} />
+        ) : path === '/admin/invites' ? (
+          <AdminInvites key={account.generation} />
         ) : path === '/settings' ? (
           <DataSettings revision={revision} onChanged={reload} />
         ) : (
@@ -346,12 +349,16 @@ function EditorSurface({
         editor.episode
           ? async () => {
               if (state.error) throw new Error(state.error);
-              await api(`/api/me/subjects/${editor.subject.id}/episodes/${editor.episode!.id}`, {
-                method: 'PUT',
-                body: { watched: !watched },
-                accountId: account.accountId,
-              });
+              const saved = await api<Progress>(
+                `/api/me/subjects/${editor.subject.id}/episodes/${editor.episode!.id}`,
+                {
+                  method: 'PUT',
+                  body: { watched: !watched },
+                  accountId: account.accountId,
+                },
+              );
               onSaved();
+              return saved.bangumiSync?.message;
             }
           : undefined
       }

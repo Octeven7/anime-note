@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { searchCatalog, listCatalogTags, getSubject, storeBundle, InputError } from './catalog.mjs';
 import { UpstreamError } from './bangumi.mjs';
+import { bangumiImportService } from './bangumi-import.mjs';
+import { bangumiCallbackPath, bangumiConnectionService } from './bangumi-connection.mjs';
 import {
   ServiceError,
   LOCAL_USER_ID,
@@ -20,6 +22,7 @@ import {
   progress,
   setCollection,
   setEpisode,
+  quickRecordEpisode,
   ratingHistory,
   addRating,
 } from './personal.mjs';
@@ -29,7 +32,14 @@ import { calendarService } from './calendar.mjs';
 import { posterService, posterTiming } from './posters.mjs';
 import { refreshDetail, refreshSections } from './detail-refresh.mjs';
 import { completeRuntimeConfig, hostIsAllowed, originIsAllowed } from './config.mjs';
-import { createAuthService, requestSessionToken } from './auth.mjs';
+import {
+  createAuthService,
+  requestSessionToken,
+  issueInvite,
+  listInvites,
+  revokeUnusedInvite,
+} from './auth.mjs';
+import { shareCardData } from './share-card.mjs';
 import * as community from './community.mjs';
 
 const MAX_BODY = 4096;
@@ -50,6 +60,8 @@ const AUTH_ERROR_CODES = new Set([
   'USERNAME_TAKEN',
   'RATE_LIMITED',
   'HOST_FORBIDDEN',
+  'IMPORT_PREVIEW_STALE',
+  'EPISODE_ALREADY_WATCHED',
 ]);
 
 async function readJson(req, limit = 512 * 1024) {
@@ -89,6 +101,7 @@ export function createApp({
   backupDirectory,
   config,
   authOptions,
+  bangumiOptions,
 }) {
   const runtime = completeRuntimeConfig(config);
   const auth = createAuthService(db, { ...authOptions, config: runtime });
@@ -100,6 +113,11 @@ export function createApp({
   const backups = runtime.mode === 'local' ? autoBackup(db, { directory: backupDirectory }) : null;
   const inFlight = new Map();
   const calendar = calendarService(db, client);
+  const bangumiConnection = bangumiConnectionService(db, {
+    ...bangumiOptions,
+    origin: runtime.appOrigin,
+  });
+  const bangumiImport = bangumiImportService(db, client, bangumiConnection);
   const poster = posterService(db, posterOptions);
   let cleanupTimer;
   const send = (res, status, data, headers = {}) => {
@@ -246,6 +264,28 @@ export function createApp({
           return;
         }
         const url = new URL(req.url, `http://${host}`);
+        if (req.method === 'GET' && url.pathname === bangumiCallbackPath) {
+          const session = auth.sessionFromRequest(req);
+          const token = requestSessionToken(req, runtime);
+          let outcome = 'failed';
+          try {
+            if (session && token) {
+              await bangumiConnection.callback(session.user.id, token, url.searchParams, () =>
+                revalidatePersonal(req, { mode: runtime.mode, userId: session.user.id }),
+              );
+              outcome = 'connected';
+            }
+          } catch {
+            // Redirect without exposing authorization codes or credentials.
+          }
+          res.writeHead(303, {
+            Location: `/#/settings?bangumi=${outcome}`,
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+          });
+          res.end();
+          return;
+        }
         if (url.pathname === '/api/auth/session') {
           if (req.method !== 'GET') {
             send(res, 405, { error: '请求方法不允许', code: 'METHOD_NOT_ALLOWED' });
@@ -376,6 +416,133 @@ export function createApp({
         if (meRoute) {
           me = personalContext(req, res);
           if (!me) return;
+        }
+        const adminInvite = url.pathname.match(
+          /^\/api\/me\/admin\/invites(?:\/(invite_[A-Za-z0-9-]+))?$/,
+        );
+        if (adminInvite) {
+          if (runtime.mode !== 'invite')
+            throw new ServiceError(403, '仅邀请制站点可以管理邀请码', 'FEATURE_DISABLED');
+          if (!requireAdmin(req, res)) return;
+          const inviteId = adminInvite[1];
+          if (req.method === 'GET' && !inviteId) {
+            send(res, 200, listInvites(db, Number(url.searchParams.get('page') ?? 1)));
+            return;
+          }
+          if (req.method === 'POST' && !inviteId) {
+            const input = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            object(input, ['days']);
+            send(res, 201, issueInvite(db, { days: input.days }));
+            return;
+          }
+          if (req.method === 'DELETE' && inviteId) {
+            const input = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            object(input, []);
+            send(res, 200, revokeUnusedInvite(db, inviteId));
+            return;
+          }
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/share-card') {
+          if (!runtime.shareCardsEnabled)
+            throw new ServiceError(403, '分享卡片暂未开放', 'FEATURE_DISABLED');
+          const body = await readPersonalJson(req, me, MAX_BODY);
+          send(
+            res,
+            200,
+            shareCardData(db, me.userId, body, runtime.appOrigin ?? 'https://dangonote.com'),
+          );
+          return;
+        }
+        const quickEpisode = url.pathname.match(
+          /^\/api\/me\/subjects\/([A-Za-z0-9_-]+)\/episodes\/([A-Za-z0-9_-]+)\/quick-record$/,
+        );
+        if (req.method === 'POST' && quickEpisode) {
+          const [, subjectId, episodeId] = quickEpisode;
+          const body = await readPersonalJson(req, me);
+          const result = quickRecordEpisode(db, me.userId, subjectId, episodeId, body);
+          const bangumiSync = result.replayed
+            ? null
+            : await bangumiConnection.syncEpisode(me.userId, subjectId, episodeId);
+          if (bangumiSync) revalidatePersonal(req, me);
+          send(res, result.replayed ? 200 : 201, {
+            ...result,
+            ...(bangumiSync ? { bangumiSync } : {}),
+          });
+          return;
+        }
+        if (url.pathname === '/api/me/bangumi/connection') {
+          if (req.method === 'GET') {
+            send(res, 200, bangumiConnection.status(me.userId));
+            return;
+          }
+          if (req.method === 'PUT' || req.method === 'DELETE') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            if (req.method === 'DELETE') object(body, []);
+            send(
+              res,
+              200,
+              req.method === 'PUT'
+                ? bangumiConnection.setPreferences(me.userId, body)
+                : bangumiConnection.unlink(me.userId),
+            );
+            return;
+          }
+        }
+        const reviewSync = url.pathname.match(/^\/api\/me\/bangumi\/reviews\/([A-Za-z0-9_-]+)$/);
+        if (reviewSync && req.method === 'GET') {
+          const result = await bangumiConnection.previewReview(me.userId, reviewSync[1]);
+          revalidatePersonal(req, me);
+          send(res, 200, result);
+          return;
+        }
+        if (reviewSync && req.method === 'POST') {
+          const body = await readPersonalJson(req, me, MAX_BODY);
+          send(
+            res,
+            200,
+            await bangumiConnection.syncReview(me.userId, reviewSync[1], body, () =>
+              revalidatePersonal(req, me),
+            ),
+          );
+          return;
+        }
+        const ratingSync = url.pathname.match(/^\/api\/me\/bangumi\/ratings\/([A-Za-z0-9_-]+)$/);
+        if (ratingSync && req.method === 'POST') {
+          object(await readPersonalJson(req, me, MAX_BODY), []);
+          const current = ratingHistory(db, me.userId, ratingSync[1]).current;
+          if (!current) throw new InputError('请先保存团子手记评分');
+          const result = await bangumiConnection.syncRating(me.userId, ratingSync[1], current.id, {
+            manual: true,
+          });
+          revalidatePersonal(req, me);
+          if (!result) throw new ServiceError(409, '请检查 Bangumi 绑定与当前评分后再试');
+          send(res, 200, result);
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/bangumi/connect') {
+          object(await readPersonalJson(req, me, MAX_BODY), []);
+          send(res, 200, bangumiConnection.start(me.userId, me.token));
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/import/bangumi/preview') {
+          const body = await readPersonalJson(req, me, MAX_BODY);
+          send(
+            res,
+            200,
+            await bangumiImport.preview(me.userId, body, () => revalidatePersonal(req, me)),
+          );
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/import/bangumi/apply') {
+          const body = await readPersonalJson(req, me, MAX_BODY);
+          send(
+            res,
+            200,
+            await bangumiImport.apply(me.userId, body, () => revalidatePersonal(req, me)),
+          );
+          return;
         }
         if (url.pathname === '/api/me/account/password') {
           if (req.method !== 'POST') {
@@ -556,7 +723,10 @@ export function createApp({
           }
           if (req.method === 'POST' && action === 'ratings') {
             const body = await readPersonalJson(req, me);
-            send(res, 201, addRating(db, me.userId, id, body));
+            const saved = addRating(db, me.userId, id, body);
+            const bangumiSync = await bangumiConnection.syncRating(me.userId, id, saved.current.id);
+            if (bangumiSync) revalidatePersonal(req, me);
+            send(res, 201, bangumiSync ? { ...saved, bangumiSync } : saved);
             return;
           }
         }
@@ -565,7 +735,12 @@ export function createApp({
         );
         if (req.method === 'PUT' && watched) {
           const body = await readPersonalJson(req, me);
-          send(res, 200, setEpisode(db, me.userId, watched[1], watched[2], body));
+          const saved = setEpisode(db, me.userId, watched[1], watched[2], body);
+          const bangumiSync = body.watched
+            ? await bangumiConnection.syncEpisode(me.userId, watched[1], watched[2])
+            : null;
+          if (bangumiSync) revalidatePersonal(req, me);
+          send(res, 200, bangumiSync ? { ...saved, bangumiSync } : saved);
           return;
         }
         const impressions = url.pathname.match(/^\/api\/catalog\/([A-Za-z0-9_-]+)\/impressions$/);

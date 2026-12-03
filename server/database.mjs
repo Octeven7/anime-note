@@ -120,7 +120,23 @@ export function openDatabase(
     );
     version = 14;
   }
-  if (version !== 14) {
+  if (version === 14) {
+    transaction(db, () =>
+      db.exec(
+        readFileSync(new URL('./migrations/015_bangumi_connection.sql', import.meta.url), 'utf8'),
+      ),
+    );
+    version = 15;
+  }
+  if (version === 15) {
+    transaction(db, () =>
+      db.exec(
+        readFileSync(new URL('./migrations/016_bangumi_rating_sync.sql', import.meta.url), 'utf8'),
+      ),
+    );
+    version = 16;
+  }
+  if (version !== 16) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }
@@ -128,13 +144,14 @@ export function openDatabase(
 }
 
 export function transaction(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
+  const nested = db.isTransaction;
+  db.exec(nested ? 'SAVEPOINT nested_transaction' : 'BEGIN IMMEDIATE');
   try {
     const result = fn();
-    db.exec('COMMIT');
+    db.exec(nested ? 'RELEASE nested_transaction' : 'COMMIT');
     return result;
   } catch (error) {
-    db.exec('ROLLBACK');
+    db.exec(nested ? 'ROLLBACK TO nested_transaction; RELEASE nested_transaction' : 'ROLLBACK');
     throw error;
   }
 }

@@ -25,7 +25,7 @@ export class BangumiClient {
     this.queue = Promise.resolve();
     this.last = -Infinity;
   }
-  request(path, { method = 'GET', body, signal } = {}) {
+  request(path, { method = 'GET', body, signal, anonymous = false } = {}) {
     const slot = this.queue.then(async () => {
       signal?.throwIfAborted();
       let delay = this.last + this.intervalMs - performance.now();
@@ -39,13 +39,15 @@ export class BangumiClient {
     const work = slot.then(async () => {
       try {
         const headers = { 'User-Agent': this.ua, Accept: 'application/json' };
-        if (this.token) headers.Authorization = `Bearer ${this.token}`;
+        if (this.token && !anonymous) headers.Authorization = `Bearer ${this.token}`;
         if (body !== undefined) headers['Content-Type'] = 'application/json';
         const response = await this.fetch(`${this.baseUrl}${path}`, {
           method,
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           headers,
-          signal: AbortSignal.timeout(15000),
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
+            : AbortSignal.timeout(15000),
           redirect: 'error',
         });
         if (!response.ok) {
@@ -67,6 +69,12 @@ export class BangumiClient {
   }
   calendar() {
     return this.request('/calendar');
+  }
+  publicAnimeCollections(username, offset, signal) {
+    return this.request(
+      `/v0/users/${encodeURIComponent(username)}/collections?subject_type=2&limit=50&offset=${offset}`,
+      { anonymous: true, signal },
+    );
   }
   searchTag(tag, offset = 0) {
     return this.request(`/v0/search/subjects?limit=100&offset=${offset}`, {

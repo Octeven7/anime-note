@@ -32,9 +32,14 @@ export function exportPersonal(db, userId) {
       ratings = db
         .prepare('SELECT * FROM overall_ratings WHERE user_id=? ORDER BY rated_at,rowid')
         .all(userId);
-    const subjectIds = new Set(
-      [...notes, ...collections, ...progress, ...watches, ...ratings].map((r) => r.subject_id),
-    );
+    const privateSubjects = db
+      .prepare('SELECT subject_id FROM bangumi_private_subjects WHERE user_id=?')
+      .all(userId)
+      .map((row) => row.subject_id);
+    const subjectIds = new Set([
+      ...privateSubjects,
+      ...[...notes, ...collections, ...progress, ...watches, ...ratings].map((r) => r.subject_id),
+    ]);
     const episodeIds = new Set(
       [...notes, ...progress, ...watches].map((r) => r.episode_id).filter(Boolean),
     );
@@ -65,6 +70,7 @@ export function exportPersonal(db, userId) {
         progress,
         watches,
         ratings,
+        ...(privateSubjects.length ? { bangumiPrivateSubjects: privateSubjects } : {}),
       },
     };
     db.exec('COMMIT');
@@ -110,14 +116,16 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
   );
   id(backup.owner);
   date(backup.exportedAt);
-  object(backup.data, names);
+  object(backup.data, [...names, 'bangumiPrivateSubjects']);
   const data = { ...backup.data };
+  const privateSubjects = data.bangumiPrivateSubjects ?? [];
+  check(Array.isArray(privateSubjects), '私有收藏标记格式');
   if (backup.version === 1) {
     if (Array.isArray(data.drafts)) data.drafts = data.drafts.map((d) => ({ title: '', ...d }));
     if (Array.isArray(data.revisions))
       data.revisions = data.revisions.map((r) => ({ title: '', score_snapshot: null, ...r }));
   }
-  let total = 0;
+  let total = privateSubjects.length;
   for (const name of names) {
     check(Array.isArray(data[name]), `缺少 ${name}`);
     total += data[name].length;
@@ -407,6 +415,13 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
         { ...r, user_id: userId, subject_id: sid, revision_id: r.revision_id ?? null },
         ['id'],
       );
+    }
+    for (const reference of privateSubjects) {
+      const subjectId = mappedSubject(id(reference));
+      merge('bangumi_private_subjects', { user_id: userId, subject_id: subjectId }, [
+        'user_id',
+        'subject_id',
+      ]);
     }
     db.exec(dryRun ? 'ROLLBACK' : 'COMMIT');
     return {

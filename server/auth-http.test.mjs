@@ -190,7 +190,10 @@ test('community audience, reactions, profiles and account deletion stay bound to
     assert.equal(publicReply.status, 201);
     const guestRead = await request(guestReadPath);
     assert.equal(guestRead.status, 200);
-    assert.deepEqual(guestRead.body.items.map((reply) => reply.body), ['公开回复']);
+    assert.deepEqual(
+      guestRead.body.items.map((reply) => reply.body),
+      ['公开回复'],
+    );
     const guestPost = await request(memberReplyPath, {
       method: 'POST',
       headers: { Origin: ADMIN_ORIGIN },
@@ -202,9 +205,11 @@ test('community audience, reactions, profiles and account deletion stay bound to
       404,
     );
     assert.equal(
-      (await a.call(`/api/me/notes/${publicNoteId}/unpublish`, 'POST', {
-        expectedVersion: publication.body.version,
-      })).status,
+      (
+        await a.call(`/api/me/notes/${publicNoteId}/unpublish`, 'POST', {
+          expectedVersion: publication.body.version,
+        })
+      ).status,
       200,
     );
     assert.equal((await request(guestReadPath)).status, 404);
@@ -225,7 +230,7 @@ test('community audience, reactions, profiles and account deletion stay bound to
     await close();
   }
 });
-async function setup({ communityEnabled = false } = {}) {
+async function setup({ communityEnabled = false, clientOverrides = {}, bangumiOptions } = {}) {
   const db = openDatabase(':memory:');
   const sid = storeBundle(db, {
     subject: { id: 1, type: 2, name: '测试动画', date: '2023-01-01' },
@@ -249,12 +254,14 @@ async function setup({ communityEnabled = false } = {}) {
     }),
     request: async () => ({}),
     searchTag: async () => [],
+    ...clientOverrides,
   };
   const app = createApp({
     db,
     client,
     config: { ...config(), communityEnabled },
     authOptions: { kdfOptions: FAST_KDF },
+    bangumiOptions,
     posterOptions: {
       cacheDir: null,
       fetchImpl: async () => {
@@ -432,6 +439,248 @@ test('password change requires the current session and password and rotates exis
     assert.equal(limited.status, 429);
     assert.equal(limited.body.code, 'RATE_LIMITED');
     assert.ok(Number(limited.headers['retry-after']) > 0);
+  } finally {
+    await close();
+  }
+});
+
+test('ordinary members can preview and apply public Bangumi imports only to their own account', async () => {
+  const { db, request, cookie, close, sid } = await setup({
+    clientOverrides: {
+      publicAnimeCollections: async () => ({
+        total: 1,
+        data: [
+          { subject_id: 1, subject_type: 2, type: 3, rate: 8, comment: '收藏短评', private: false },
+        ],
+      }),
+    },
+  });
+  try {
+    const register = async (username) => {
+      const response = await request('/api/auth/redeem', {
+        method: 'POST',
+        headers: { Origin: ADMIN_ORIGIN },
+        body: {
+          inviteCode: issueInvite(db).code,
+          username,
+          displayName: username,
+          password: PASSWORD,
+          confirmPassword: PASSWORD,
+        },
+      });
+      assert.equal(response.status, 201);
+      const id = response.body.user.id;
+      return (path, method = 'GET', body) =>
+        request(path, {
+          method,
+          body,
+          headers: { Origin: ADMIN_ORIGIN, Cookie: cookie(response), 'X-Expected-User-Id': id },
+        });
+    };
+    const owner = await register('import_owner');
+    const other = await register('import_other');
+    const base = '/api/me/import/bangumi';
+    const guest = await request(`${base}/preview`, {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'sample' },
+    });
+    assert.equal(guest.status, 401);
+    const preview = await owner(`${base}/preview`, 'POST', { username: 'sample' });
+    assert.equal(preview.status, 200);
+    assert.equal((await owner('/api/me/collections')).body.total, 0);
+    const options = { token: preview.body.token, overwrite: {}, approximate: false };
+    assert.equal((await other(`${base}/apply`, 'POST', options)).status, 409);
+    assert.equal((await owner(`${base}/apply`, 'POST', options)).body.changed, 1);
+    assert.equal((await owner(`/api/me/subjects/${sid}/ratings`)).body.current.score, 8);
+    assert.equal((await other('/api/me/collections')).body.total, 0);
+    const notes = await owner('/api/me/notes');
+    assert.equal(notes.body.items[0].published.visibility, 'private');
+  } finally {
+    await close();
+  }
+});
+
+test('Bangumi OAuth callback and watched updates use the active invite account', async () => {
+  const writes = [];
+  const { request, cookie, close, sid } = await setup({
+    bangumiOptions: {
+      clientId: 'test-client',
+      clientSecret: 'test-secret',
+      encryptionKey: 'ab'.repeat(32),
+      fetchImpl: async (url, options) => {
+        if (url.endsWith('/oauth/access_token'))
+          return Response.json({
+            access_token: 'test-access',
+            refresh_token: 'test-refresh',
+            expires_in: 3600,
+          });
+        if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
+        writes.push(JSON.parse(options.body));
+        return new Response(null, { status: 204 });
+      },
+    },
+  });
+  try {
+    const login = await request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'root_admin', password: PASSWORD },
+    });
+    assert.equal(login.status, 200);
+    const headers = {
+      Origin: ADMIN_ORIGIN,
+      Cookie: cookie(login),
+      'X-Expected-User-Id': login.body.user.id,
+    };
+    const start = await request('/api/me/bangumi/connect', { method: 'POST', headers, body: {} });
+    const state = new URL(start.body.url).searchParams.get('state');
+    const callback = '/api/integrations/bangumi/oauth/callback?code=test-code&state=' + state;
+    const guest = await request(callback);
+    assert.equal(guest.headers.location, '/#/settings?bangumi=failed');
+    const connected = await request(callback, { headers: { Cookie: headers.Cookie } });
+    assert.equal(connected.headers.location, '/#/settings?bangumi=connected');
+    const status = await request('/api/me/bangumi/connection', { headers });
+    assert.deepEqual(status.body, {
+      enabled: true,
+      connection: { username: 'bgm-user', bangumiId: 42, syncWatched: false, syncRating: false },
+    });
+    const episodePath = `/api/me/subjects/${sid}/episodes/bgm-episode-10`;
+    const mark = (watched) => request(episodePath, { method: 'PUT', headers, body: { watched } });
+    assert.equal((await mark(true)).body.bangumiSync, undefined);
+    await request('/api/me/bangumi/connection', {
+      method: 'PUT',
+      headers,
+      body: { syncWatched: true },
+    });
+    assert.equal((await mark(true)).body.bangumiSync.ok, true);
+    assert.equal((await mark(false)).body.bangumiSync, undefined);
+    assert.deepEqual(writes, [{ type: 2 }]);
+  } finally {
+    await close();
+  }
+});
+
+test('invite management accepts administrators only and never lists plaintext codes', async () => {
+  const { db, request, cookie, close } = await setup();
+  const path = '/api/me/admin/invites';
+  try {
+    const requestFor = (session, path, method = 'GET', body) =>
+      request(path, {
+        method,
+        body,
+        headers: {
+          Origin: ADMIN_ORIGIN,
+          Cookie: cookie(session),
+          'X-Expected-User-Id': session.body.user.id,
+        },
+      });
+    assert.equal((await request(path)).status, 401);
+    const member = await request('/api/auth/redeem', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: {
+        inviteCode: issueInvite(db).code,
+        username: 'casual_member',
+        displayName: '会员',
+        password: PASSWORD,
+        confirmPassword: PASSWORD,
+      },
+    });
+    assert.equal((await requestFor(member, path)).status, 403);
+    assert.equal((await requestFor(member, path, 'POST', { days: 7 })).status, 403);
+    const admin = await request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'root_admin', password: PASSWORD },
+    });
+    const issued = await requestFor(admin, path, 'POST', { days: 7 });
+    assert.equal(issued.status, 201);
+    assert.ok(issued.body.code);
+    assert.equal(issued.headers['cache-control'], 'no-store');
+    const list = await requestFor(admin, path);
+    assert.equal(list.body.items[0].status, 'active');
+    assert.equal(list.text.includes(issued.body.code), false);
+    assert.equal(list.text.includes('code_hash'), false);
+    const item = `${path}/${issued.body.id}`;
+    assert.equal((await requestFor(admin, item, 'DELETE', {})).status, 200);
+    assert.equal((await requestFor(admin, item, 'DELETE', {})).status, 409);
+    assert.equal((await requestFor(admin, path)).body.items[0].status, 'revoked');
+  } finally {
+    await close();
+  }
+});
+
+test('quick record writes one private note and one watched episode, and share cards are owner-only', async () => {
+  const { db, request, cookie, close } = await setup();
+  try {
+    const sid = storeBundle(db, {
+      subject: { id: 2, type: 2, name: '测试番剧' },
+      episodes: [
+        { id: 20, type: 0, sort: 1 },
+        { id: 21, type: 0, sort: 2 },
+      ],
+      characters: [],
+      persons: [],
+    });
+    const register = async (username) => {
+      const session = await request('/api/auth/redeem', {
+        method: 'POST',
+        headers: { Origin: ADMIN_ORIGIN },
+        body: {
+          inviteCode: issueInvite(db).code,
+          username,
+          displayName: username,
+          password: PASSWORD,
+          confirmPassword: PASSWORD,
+        },
+      });
+      assert.equal(session.status, 201);
+      return (path, body) =>
+        request(path, {
+          method: 'POST',
+          body,
+          headers: {
+            Origin: ADMIN_ORIGIN,
+            Cookie: cookie(session),
+            'X-Expected-User-Id': session.body.user.id,
+          },
+        });
+    };
+    const owner = await register('card_owner'),
+      other = await register('card_other');
+    const record = `/api/me/subjects/${sid}/episodes/bgm-episode-21/quick-record`;
+    const payload = { feeling: 'good', body: '私密测试文字', idempotencyKey: 'quick-test' };
+    const saved = await owner(record, payload);
+    assert.equal(saved.status, 201);
+    assert.equal(saved.body.note.draft.visibility, 'private');
+    assert.equal(saved.body.note.published, null);
+    assert.deepEqual(
+      saved.body.progress.episodes.map(({ episode_id }) => episode_id),
+      ['bgm-episode-21'],
+    );
+    assert.equal(saved.body.progress.history.length, 1);
+    const repeated = await owner(record, payload);
+    assert.equal(repeated.status, 200);
+    assert.equal(repeated.body.note.id, saved.body.note.id);
+    assert.equal(
+      (await owner(record, { ...payload, idempotencyKey: 'new-key' })).body.code,
+      'EPISODE_ALREADY_WATCHED',
+    );
+    const share = '/api/me/share-card';
+    const noteRequest = { kind: 'episode', noteId: saved.body.note.id };
+    assert.equal((await other(share, noteRequest)).status, 404);
+    assert.equal((await owner(share, { ...noteRequest, includeText: true })).body.body, undefined);
+    assert.equal(
+      (await owner(share, { ...noteRequest, includeText: true, includePotentialSpoilers: true }))
+        .body.body,
+      payload.body,
+    );
+    const curve = await owner(share, { kind: 'curve', subjectId: sid });
+    assert.deepEqual(
+      curve.body.points.map(({ feeling }) => feeling),
+      [null, 'good'],
+    );
   } finally {
     await close();
   }
@@ -679,11 +928,17 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
     });
     assert.equal(watchedA.status, 200);
     assert.equal(watchedA.body.collection.status, 'doing');
-    assert.equal(watchedA.body.episodes.find((e) => e.episode_id === 'bgm-episode-10').watched, true);
+    assert.equal(
+      watchedA.body.episodes.find((e) => e.episode_id === 'bgm-episode-10').watched,
+      true,
+    );
     const shelfA = await request('/api/me/collections?status=doing', { headers: me });
     const shelfB = await request('/api/me/collections?status=doing', { headers: meB });
     assert.equal(shelfA.status, 200);
-    assert.deepEqual(shelfA.body.items.map((item) => item.id), [sid]);
+    assert.deepEqual(
+      shelfA.body.items.map((item) => item.id),
+      [sid],
+    );
     assert.equal(shelfB.status, 200);
     assert.deepEqual(shelfB.body.items, []);
     assert.equal(

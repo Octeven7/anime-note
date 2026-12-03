@@ -175,7 +175,7 @@ export function Poster({
   );
 }
 
-const FACES: [eyes: string, mouth: string][] = [
+export const FACES: [eyes: string, mouth: string][] = [
   ['M7 8l3 3M10 8l-3 3M14 8l3 3M17 8l-3 3', 'M7 16q1.5-2 3 0t3 0t3 0'],
   ['M8.5 9.5h.01M15.5 9.5h.01', 'M8 16.5q4-3 8 0'],
   ['M8.5 9.5h.01M15.5 9.5h.01', 'M8.5 15.5h7'],

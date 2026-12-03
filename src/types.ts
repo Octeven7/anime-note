@@ -95,10 +95,12 @@ export interface Progress {
   collection: { status: string; updated_at: string } | null;
   episodes: { episode_id: string; watched: boolean; updated_at: string }[];
   history: { id: string; episode_id: string; watched_at: string }[];
+  bangumiSync?: { ok: boolean; message: string };
 }
 export interface Ratings {
   current: { id: string; score: number; rated_at: string } | null;
   items: { id: string; score: number; rated_at: string }[];
+  bangumiSync?: { ok: boolean; message: string };
 }
 export interface Impression {
   title?: string;

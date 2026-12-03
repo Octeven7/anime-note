@@ -10,6 +10,7 @@ api.*.log
 data/
 .env
 .local/
+/info/
 
 # Local benchmark tools and outputs
 /artifacts/

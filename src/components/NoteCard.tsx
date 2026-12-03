@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pencil, Trash2, History, Download, EyeOff } from 'lucide-react';
+import { Pencil, Trash2, History, Download, EyeOff, Share2 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Feel } from './common';
 import { NoteBody } from '../Markdown';
@@ -7,6 +7,8 @@ import { api, download, formatDate } from '../lib/api';
 import type { Note } from '../types';
 import { noteTitle } from '../lib/noteTitle';
 import { useAccount } from './Account';
+import { BangumiReviewSync } from './BangumiReviewSync';
+import { ShareCardFeature, shareCardsEnabled } from './ShareCardFeature';
 export function meaningful(n: Note) {
   return !!(
     n.draft.title?.trim() ||
@@ -30,13 +32,15 @@ export function NoteCard({
   hideTitle?: boolean;
 }) {
   const account = useAccount();
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState(false),
+    [sharing, setSharing] = useState(false);
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [history, setHistory] = useState<
       | {
           body: string;
           version: number;
+          state?: 'draft' | 'published';
           createdAt: string;
           isPublic: boolean;
           spoiler: boolean | null;
@@ -155,11 +159,23 @@ export function NoteCard({
           <Download size={14} />
           导出
         </Button>
+        {shareCardsEnabled && note.scope === 'episode' && (
+          <Button variant="ghost" onClick={() => setSharing(true)}>
+            <Share2 size={14} />
+            分享卡片
+          </Button>
+        )}
         <Button variant="ghost" disabled={busy} onClick={() => setConfirming(true)}>
           <Trash2 size={14} />
           删除
         </Button>
       </div>
+      {sharing && (
+        <ShareCardFeature
+          target={{ kind: 'episode', noteId: note.id }}
+          onClose={() => setSharing(false)}
+        />
+      )}
       {confirming && (
         <div className="inline-notice" role="alert">
           <p>将这条记录移入回收站？之后可以恢复。</p>
@@ -175,12 +191,12 @@ export function NoteCard({
       )}
       {history && (
         <details className="revision-list" open>
-          <summary onClick={() => setHistory(null)}>发布历史（{history.length}）· 收起</summary>
+          <summary onClick={() => setHistory(null)}>版本历史（{history.length}）· 收起</summary>
           {history.map((r) => (
             <div key={r.version}>
               <p className="text-sm text-muted">
                 版本 {r.version} · {formatDate(r.createdAt)} ·{' '}
-                {r.isPublic ? '当时公开' : '当时私密'}
+                {r.state === 'draft' ? '覆盖前的草稿' : r.isPublic ? '当时公开' : '当时私密'}
                 {r.score !== null && r.score !== undefined && ` · ${r.score} / 10`}
               </p>
               {r.spoiler ? (
@@ -194,6 +210,9 @@ export function NoteCard({
             </div>
           ))}
         </details>
+      )}
+      {account.mode === 'invite' && note.scope === 'overall' && !!note.published?.body.trim() && (
+        <BangumiReviewSync key={`${note.id}:${note.version}`} noteId={note.id} />
       )}
       {error && (
         <p className="error text-sm" role="alert">

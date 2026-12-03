@@ -42,6 +42,7 @@ export interface ApiOptions {
   method?: string;
   body?: unknown;
   signal?: AbortSignal;
+  timeoutMs?: number;
   /**
    * Binds a personal request to the account currently shown in the UI. The
    * server still derives the real identity from the session cookie and only
@@ -62,7 +63,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, TIMEOUT_MS);
+  }, options.timeoutMs ?? TIMEOUT_MS);
   const onAbort = () => controller.abort();
   if (options.signal) {
     if (options.signal.aborted) controller.abort();

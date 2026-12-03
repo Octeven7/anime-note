@@ -10,6 +10,7 @@ import {
   Heart,
   MessageCircle,
   ChevronDown,
+  Share2,
 } from 'lucide-react';
 import { api, useRemote, formatDate, isApiCode } from './lib/api';
 import { Button } from './components/ui/button';
@@ -21,6 +22,7 @@ import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
 import { ImpressionReplies } from './components/ImpressionReplies';
 import { useAccount, usePersonalScope } from './components/Account';
 import { StatusMenu } from './components/Dropdown';
+import { ShareCardFeature, shareCardsEnabled } from './components/ShareCardFeature';
 import { profileUrl } from './lib/community';
 import { useSubject } from './lib/useSubject';
 import { cleanTags } from './components/tags';
@@ -90,7 +92,8 @@ export default function Detail({
     [busy, setBusy] = useState(false),
     [refreshOpen, setRefreshOpen] = useState(false),
     [selectedId, setSelectedId] = useState<string | undefined>(),
-    [watchBusy, setWatchBusy] = useState<string | null>(null);
+    [watchBusy, setWatchBusy] = useState<string | null>(null),
+    [sharing, setSharing] = useState(false);
   const detail = useSubject(id);
   const personal = useRemote<{ progress: Progress; summary: { episodes: EpisodeSummary[] } }>(
     `${id}:${revision}`,
@@ -148,12 +151,14 @@ export default function Detail({
   async function toggle(ep: Episode) {
     if (watchBusy) return;
     setWatchBusy(ep.id);
+    setMessage('');
     try {
-      await api(`/api/me/subjects/${id}/episodes/${ep.id}`, {
+      const saved = await api<Progress>(`/api/me/subjects/${id}/episodes/${ep.id}`, {
         method: 'PUT',
         body: { watched: !watched.has(ep.id) },
         ...personalWrite,
       });
+      if (saved.bangumiSync) setMessage(saved.bangumiSync.message);
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);
@@ -378,7 +383,21 @@ export default function Detail({
         <div className="detail-tab enter pass" key="summary">
           {!signedOut && mainEpisodes.length > 0 && (
             <section className="card detail-section">
-              <h2 className="section-heading">观感曲线</h2>
+              <div className="section-top">
+                <h2 className="section-heading">观感曲线</h2>
+                {shareCardsEnabled && [...summary.values()].some((e) => e.feeling) && (
+                  <Button variant="ghost" onClick={() => setSharing(true)}>
+                    <Share2 size={15} />
+                    分享曲线
+                  </Button>
+                )}
+              </div>
+              {sharing && (
+                <ShareCardFeature
+                  target={{ kind: 'curve', subjectId: id }}
+                  onClose={() => setSharing(false)}
+                />
+              )}
               <FeelingCurve
                 episodes={mainEpisodes}
                 summary={summary}

@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 14;
+export const SUPPORTED_SCHEMA_VERSION = 16;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -227,10 +227,10 @@ function inspectAppDatabase(db, { exitCode, label }) {
   }
   if (!Number.isInteger(version))
     throw fail(exitCode, `${label}的 schema_migrations 没有有效版本号`);
-  if (version !== SUPPORTED_SCHEMA_VERSION)
+  if (version < 14 || version > SUPPORTED_SCHEMA_VERSION)
     throw fail(
       exitCode,
-      `${label}的 schema 版本为 ${version}，当前工具只支持版本 ${SUPPORTED_SCHEMA_VERSION}`,
+      `${label}的 schema 版本为 ${version}，当前工具支持版本 14–${SUPPORTED_SCHEMA_VERSION}`,
     );
   let tables;
   try {
@@ -244,6 +244,18 @@ function inspectAppDatabase(db, { exitCode, label }) {
     throw fail(exitCode, `无法读取${label}的表结构`, { cause: error });
   }
   const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
+  if (version >= 15 && !tables.has('bangumi_connections')) missing.push('bangumi_connections');
+  if (version >= 16 && !tables.has('bangumi_private_subjects'))
+    missing.push('bangumi_private_subjects');
+  if (
+    version >= 16 &&
+    !missing.includes('bangumi_connections') &&
+    !db
+      .prepare('PRAGMA table_info(bangumi_connections)')
+      .all()
+      .some(({ name }) => name === 'sync_rating')
+  )
+    throw fail(exitCode, `${label}缺少 Bangumi 评分同步字段`);
   if (missing.length)
     throw fail(exitCode, `${label}缺少必要的表：${missing.slice(0, 5).join('、')}`);
   return version;

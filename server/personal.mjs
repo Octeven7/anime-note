@@ -92,6 +92,7 @@ const serializeRevision = (r) =>
     ? {
         id: r.id,
         version: r.version,
+        state: r.state,
         body: r.body,
         title: r.title || '',
         feeling: r.feeling,
@@ -171,7 +172,7 @@ function writeDraft(db, id, c, t, visibility) {
     db.prepare('INSERT OR IGNORE INTO follower_drafts VALUES(?)').run(id);
   else db.prepare('DELETE FROM follower_drafts WHERE note_id=?').run(id);
 }
-export function createNote(db, userId, input) {
+export function createNote(db, userId, input, { updateProgress = true } = {}) {
   object(input, [
     'subjectId',
     'episodeId',
@@ -225,6 +226,7 @@ export function createNote(db, userId, input) {
     ).run(id, userId, input.subjectId, input.episodeId ?? null, input.scope, t, t);
     writeDraft(db, id, c, t, visibility);
     if (
+      updateProgress &&
       input.scope === 'episode' &&
       (c.body.trim() || c.feeling || c.scenes.some((s) => s.text.trim()))
     )
@@ -596,16 +598,24 @@ export function setEpisode(db, userId, subjectId, episodeId, input) {
     return progress(db, userId, subjectId);
   });
 }
-function markEpisodes(db, userId, subjectId, episodeId, watched, { manual = false } = {}) {
+function markEpisodes(
+  db,
+  userId,
+  subjectId,
+  episodeId,
+  watched,
+  { manual = false, onlyEpisode = false } = {},
+) {
   const target = db.prepare('SELECT type,sort FROM episodes WHERE id=?').get(episodeId);
   // Numbering is independent for the main story, specials, OP/ED, etc.
-  const targets = watched
-    ? db
-        .prepare(
-          'SELECT id FROM episodes WHERE subject_id=? AND type=? AND sort<=? ORDER BY sort,id',
-        )
-        .all(subjectId, target.type, target.sort)
-    : [{ id: episodeId }];
+  const targets =
+    watched && !onlyEpisode
+      ? db
+          .prepare(
+            'SELECT id FROM episodes WHERE subject_id=? AND type=? AND sort<=? ORDER BY sort,id',
+          )
+          .all(subjectId, target.type, target.sort)
+      : [{ id: episodeId }];
   const t = now();
   const update = db.prepare(
     'INSERT INTO episode_progress VALUES(?,?,?,?,?) ON CONFLICT(user_id,episode_id) DO UPDATE SET watched=excluded.watched,updated_at=excluded.updated_at',
@@ -627,6 +637,45 @@ function markEpisodes(db, userId, subjectId, episodeId, watched, { manual = fals
         t,
       );
   }
+}
+
+export function quickRecordEpisode(db, userId, subjectId, episodeId, input) {
+  object(input, ['feeling', 'body', 'idempotencyKey']);
+  if (!feelings.includes(input.feeling)) throw new InputError('请选择单集观感');
+  const idempotencyKey = `quick-record:${string(input.idempotencyKey, '幂等键', 100)}`;
+  return transaction(db, () => {
+    const existing = db
+      .prepare('SELECT 1 FROM idempotency_keys WHERE user_id=? AND key=?')
+      .get(userId, idempotencyKey);
+    if (
+      !existing &&
+      db
+        .prepare('SELECT 1 FROM episode_progress WHERE user_id=? AND episode_id=? AND watched=1')
+        .get(userId, episodeId)
+    )
+      throw new ServiceError(
+        409,
+        '这一话已经标为已看，可打开笔记补写感想',
+        'EPISODE_ALREADY_WATCHED',
+      );
+    const note = createNote(
+      db,
+      userId,
+      {
+        subjectId,
+        episodeId,
+        scope: 'episode',
+        feeling: input.feeling,
+        body: input.body,
+        visibility: 'private',
+        idempotencyKey,
+      },
+      { updateProgress: false },
+    );
+    if (!existing)
+      markEpisodes(db, userId, subjectId, episodeId, true, { manual: true, onlyEpisode: true });
+    return { note, progress: progress(db, userId, subjectId), replayed: !!existing };
+  });
 }
 export function ratingHistory(db, userId, subjectId) {
   subject(db, subjectId);

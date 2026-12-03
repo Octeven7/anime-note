@@ -613,6 +613,42 @@ export function revokeInvite(db, { id = null, code = null, now = new Date() } = 
   return { revoked: true };
 }
 
+export function listInvites(db, page = 1, at = new Date()) {
+  if (!Number.isInteger(page) || page < 1 || page > 100000) throw new InputError('无效页码');
+  const limit = 30;
+  const rows = db
+    .prepare(
+      `SELECT id,created_at,expires_at,used_at,revoked_at FROM invite_codes
+    ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?`,
+    )
+    .all(limit + 1, (page - 1) * limit);
+  const now = nowIso(at);
+  return {
+    page,
+    hasNext: rows.length > limit,
+    items: rows.slice(0, limit).map(({ id, created_at, expires_at, used_at, revoked_at }) => ({
+      id,
+      createdAt: created_at,
+      expiresAt: expires_at,
+      usedAt: used_at,
+      revokedAt: revoked_at,
+      status: used_at ? 'used' : revoked_at ? 'revoked' : expires_at <= now ? 'expired' : 'active',
+    })),
+  };
+}
+
+export function revokeUnusedInvite(db, id, now = new Date()) {
+  const at = nowIso(now);
+  const result = db
+    .prepare(
+      `UPDATE invite_codes SET revoked_at=? WHERE id=?
+    AND revoked_at IS NULL AND used_at IS NULL AND expires_at>?`,
+    )
+    .run(at, id, at);
+  if (!result.changes) throw new ServiceError(409, '邀请码已无法撤销，请刷新列表');
+  return { revoked: true };
+}
+
 export function resolveUser(db, reference) {
   if (typeof reference !== 'string' || !reference.trim()) throw new InputError('请指定目标用户');
   const value = reference.trim();

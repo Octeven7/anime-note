@@ -67,6 +67,7 @@ export function SubjectRating({
     [busy, setBusy] = useState(false),
     [open, setOpen] = useState(false),
     [error, setError] = useState('');
+  const [sync, setSync] = useState<Ratings['bangumiSync']>();
   const lock = useRef(false);
   const latest =
     saved && (!state.data?.current || saved.current!.rated_at >= state.data.current.rated_at)
@@ -79,6 +80,7 @@ export function SubjectRating({
     setBusy(true);
     onBusyChange?.(true);
     setError('');
+    setSync(undefined);
     try {
       const result = await api<Ratings>(`/api/me/subjects/${subjectId}/ratings`, {
         method: 'POST',
@@ -86,6 +88,7 @@ export function SubjectRating({
         accountId: account.accountId,
       });
       setSaved(result);
+      setSync(result.bangumiSync);
       onRated?.(value);
       onChanged();
     } catch (e) {
@@ -97,6 +100,23 @@ export function SubjectRating({
     }
   }
   const history = latest?.items || [];
+  async function retrySync() {
+    setBusy(true);
+    setError('');
+    try {
+      setSync(
+        await api<NonNullable<Ratings['bangumiSync']>>(`/api/me/bangumi/ratings/${subjectId}`, {
+          method: 'POST',
+          body: {},
+          accountId: account.accountId,
+        }),
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <section className="my-rating">
       <div className="side-row">
@@ -111,6 +131,21 @@ export function SubjectRating({
       <p className="side-sub" role="status">
         {busy ? '正在保存分数…' : '点第几颗星就是几分，独立于文字总评。'}
       </p>
+      {sync && (
+        <p className="side-sub" role="status">
+          {sync.message}
+        </p>
+      )}
+      {sync?.ok === false && (
+        <button
+          type="button"
+          className="link-button"
+          disabled={busy}
+          onClick={() => void retrySync()}
+        >
+          重试同步评分
+        </button>
+      )}
       {showHistory && history.length > 0 && (
         <>
           <button

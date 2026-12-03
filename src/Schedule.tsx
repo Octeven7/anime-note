@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Check, RefreshCw } from 'lucide-react';
+import { Check, PenLine, RefreshCw } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { slotInZone } from './lib/calendar';
 import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
 import { Button } from './components/ui/button';
 import { useAccount } from './components/Account';
 import { Dropdown } from './components/Dropdown';
+import { QuickRecordDialog } from './components/QuickRecord';
 import type { CalendarData, CalendarItem } from './types';
 
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -57,7 +58,8 @@ export default function Schedule({
     [busy, setBusy] = useState(''),
     // 记下本页点「在追」之前的收藏状态，误触后再点一次可以原样退回。
     [before, setBefore] = useState<Record<string, string | null>>({}),
-    [error, setError] = useState('');
+    [error, setError] = useState(''),
+    [quick, setQuick] = useState<CalendarItem | null>(null);
   const today = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(
     new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short' }).format(date),
   );
@@ -339,6 +341,20 @@ export default function Schedule({
                       )}
                     </button>
                   ) : null}
+                  {account.canPersonal &&
+                    item.collection === 'doing' &&
+                    item.latestEpisode &&
+                    !item.watched && (
+                      <button
+                        type="button"
+                        className="quick-record-button"
+                        disabled={!!busy}
+                        onClick={() => setQuick(item)}
+                      >
+                        <PenLine size={14} aria-hidden="true" />
+                        记第 {item.latestEpisode.sort} 话
+                      </button>
+                    )}
                   <Feel value={item.feeling} />
                   <a className="link-button airing-link" href={`#/subject/${item.id}`}>
                     查看章节
@@ -351,6 +367,16 @@ export default function Schedule({
             <Empty title={`${days[selected]}暂无放送`} description="留一点空白也很好。" />
           )}
         </section>
+      )}
+      {quick?.latestEpisode && (
+        <QuickRecordDialog
+          subjectId={quick.id}
+          subjectTitle={quick.title}
+          episode={quick.latestEpisode}
+          hint={`放送表按最新播出的一话推荐（${quick.latestEpisode.air_date || '播出日未知'}）。如果你要记的是更早的一话，点「记别的话」去作品页选。`}
+          onSaved={onChanged}
+          onClose={() => setQuick(null)}
+        />
       )}
     </section>
   );

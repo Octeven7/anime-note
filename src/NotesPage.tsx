@@ -362,6 +362,9 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
       {items.map((s, index) => {
         const progress = shelfProgress(s.watched, s.totalEpisodes);
         const title = s.name_cn || s.name;
+        const hasScore = s.myScore !== null && s.myScore !== undefined;
+        const showNext = (s.status === 'doing' || s.status === 'hold') && !!s.nextEpisode;
+        // 进度只用进度条表示，评分和「下一话」并在最后一行，在看与看完的卡片高度基本一致。
         // 整张卡片由标题链接撑满可点击区域；「下一话」是卡片里唯一的独立按钮，用来快速记这一话。
         return (
           <div className="catalog-card shelf-card" key={s.id}>
@@ -385,33 +388,29 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
                 </a>
               </h2>
               {(s.status === 'doing' || s.status === 'hold') && (
-                <>
-                  <span
-                    className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
-                    aria-hidden="true"
-                  >
-                    {progress.percent !== null && (
-                      <span style={{ width: `${progress.percent}%` }} />
-                    )}
-                  </span>
-                  <span className="catalog-card-meta">
-                    <span>{progress.label}</span>
-                    {s.nextEpisode && (
-                      <button
-                        type="button"
-                        className="shelf-next"
-                        onClick={() => onQuick(s)}
-                        aria-label={`快速记下一话：${title} 第 ${s.nextEpisode.sort} 话`}
-                        title={`记第 ${s.nextEpisode.sort} 话的观感`}
-                      >
-                        下一话
-                      </button>
-                    )}
-                  </span>
-                </>
+                <span
+                  className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
+                  role="img"
+                  aria-label={progress.label}
+                >
+                  {progress.percent !== null && <span style={{ width: `${progress.percent}%` }} />}
+                </span>
               )}
-              {s.myScore !== null && s.myScore !== undefined && (
-                <span className="catalog-card-mine">我的评分 {s.myScore}</span>
+              {(hasScore || showNext) && (
+                <div className="shelf-foot">
+                  {hasScore && <span className="catalog-card-mine">我的评分 {s.myScore}</span>}
+                  {showNext && (
+                    <button
+                      type="button"
+                      className="shelf-next"
+                      onClick={() => onQuick(s)}
+                      aria-label={`快速记下一话：${title} 第 ${s.nextEpisode!.sort} 话`}
+                      title={`记第 ${s.nextEpisode!.sort} 话的观感`}
+                    >
+                      下一话
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>

@@ -55,8 +55,17 @@
 .shelf-card {
   position: relative;
 }
-.shelf-card .catalog-card-meta {
+/* 最后一行：左边我的评分，右边「下一话」；和上方进度条留出间距 */
+.shelf-foot {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+  min-height: 24px;
+}
+.shelf-foot .catalog-card-mine {
+  margin-right: auto;
 }
 .shelf-card-link {
   color: inherit;
@@ -75,32 +84,50 @@
   outline: 3px solid rgb(var(--brand));
   outline-offset: 3px;
 }
+/* 和放送表「记第 N 话」同款的黄色小贴纸，略微歪一点，悬停时摆正 */
 .shelf-next {
   position: relative;
   z-index: 1;
   flex: none;
-  margin: -3px -4px -3px 0;
-  padding: 2px 9px;
-  border: 2px solid currentColor;
-  border-radius: 999px;
-  background: rgb(var(--surface));
+  margin-left: auto;
+  padding: 1px 9px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 8px;
+  background: var(--yellow-soft);
+  box-shadow: 2px 2px 0 var(--shadow);
   font: inherit;
-  font-weight: 800;
-  color: rgb(var(--brand));
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 18px;
+  color: var(--on-sticker);
   cursor: pointer;
+  transform: rotate(-2deg);
   transition:
     transform 0.2s var(--ease-spring),
-    background 0.2s,
-    color 0.2s;
+    box-shadow 0.2s;
 }
 .shelf-next:hover {
-  background: rgb(var(--brand));
-  color: rgb(var(--surface));
-  transform: rotate(-3deg) scale(1.06);
+  transform: rotate(0deg) translateY(-1px);
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.shelf-next:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--shadow);
 }
 .shelf-next:focus-visible {
   outline: 3px solid rgb(var(--brand));
   outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .shelf-foot {
+    margin-top: 2px;
+    min-height: 0;
+  }
+  .shelf-next {
+    padding: 0 6px;
+    font-size: 11px;
+    box-shadow: 1px 1px 0 var(--shadow);
+  }
 }
 
 /* 笔记与总评：按番剧分组 */

@@ -8,6 +8,7 @@ import {
   LOCAL_USER_ID,
   object,
   createNote,
+  noteMarksWatched,
   getNote,
   saveDraft,
   publishNote,
@@ -464,7 +465,7 @@ export function createApp({
           const result = quickRecordEpisode(db, me.userId, subjectId, episodeId, body);
           const bangumiSync = result.replayed
             ? null
-            : await bangumiConnection.syncEpisode(me.userId, subjectId, episodeId);
+            : await bangumiConnection.syncEpisodes(me.userId, subjectId, { episodeId });
           if (bangumiSync) revalidatePersonal(req, me);
           send(res, result.replayed ? 200 : 201, {
             ...result,
@@ -518,6 +519,19 @@ export function createApp({
           });
           revalidatePersonal(req, me);
           if (!result) throw new ServiceError(409, '请检查 Bangumi 绑定与当前评分后再试');
+          send(res, 200, result);
+          return;
+        }
+        const episodeSync = url.pathname.match(/^\/api\/me\/bangumi\/episodes\/([A-Za-z0-9_-]+)$/);
+        if (episodeSync && req.method === 'POST') {
+          object(await readPersonalJson(req, me, MAX_BODY), []);
+          const result = await bangumiConnection.syncEpisodes(me.userId, episodeSync[1]);
+          revalidatePersonal(req, me);
+          if (!result)
+            throw new ServiceError(
+              409,
+              '请确认已开启 Bangumi 已看同步，且有在团子手记记录的正篇进度。',
+            );
           send(res, 200, result);
           return;
         }
@@ -654,7 +668,16 @@ export function createApp({
           }
           if (req.method === 'POST') {
             const body = await readPersonalJson(req, me);
-            send(res, 201, createNote(db, me.userId, body));
+            const saved = createNote(db, me.userId, body);
+            const bangumiSync =
+              saved.episodeId && noteMarksWatched(saved.draft)
+                ? await bangumiConnection.syncEpisodes(me.userId, saved.subjectId, {
+                    episodeId: saved.episodeId,
+                    includeEarlier: true,
+                  })
+                : null;
+            if (bangumiSync) revalidatePersonal(req, me);
+            send(res, 201, bangumiSync ? { ...saved, bangumiSync } : saved);
             return;
           }
         }
@@ -673,7 +696,17 @@ export function createApp({
           }
           if (req.method === 'PUT' && action === 'draft') {
             const body = await readPersonalJson(req, me);
-            send(res, 200, saveDraft(db, me.userId, id, body));
+            const previous = getNote(db, me.userId, id);
+            const saved = saveDraft(db, me.userId, id, body);
+            const bangumiSync =
+              saved.episodeId && !noteMarksWatched(previous.draft) && noteMarksWatched(saved.draft)
+                ? await bangumiConnection.syncEpisodes(me.userId, saved.subjectId, {
+                    episodeId: saved.episodeId,
+                    includeEarlier: true,
+                  })
+                : null;
+            if (bangumiSync) revalidatePersonal(req, me);
+            send(res, 200, bangumiSync ? { ...saved, bangumiSync } : saved);
             return;
           }
           if (req.method === 'POST' && action === 'publish') {
@@ -737,7 +770,10 @@ export function createApp({
           const body = await readPersonalJson(req, me);
           const saved = setEpisode(db, me.userId, watched[1], watched[2], body);
           const bangumiSync = body.watched
-            ? await bangumiConnection.syncEpisode(me.userId, watched[1], watched[2])
+            ? await bangumiConnection.syncEpisodes(me.userId, watched[1], {
+                episodeId: watched[2],
+                includeEarlier: true,
+              })
             : null;
           if (bangumiSync) revalidatePersonal(req, me);
           send(res, 200, bangumiSync ? { ...saved, bangumiSync } : saved);

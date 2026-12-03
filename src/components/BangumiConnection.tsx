@@ -97,10 +97,10 @@ export function BangumiConnection() {
                   disabled={busy || status.loading}
                   onChange={(e) => void change('sync', { syncWatched: e.target.checked })}
                 />
-                在团子手记手动标记单集已看时，同步到 Bangumi
+                在团子手记标记已看或记录单集观感时，同步到 Bangumi
               </label>
               <p className="side-sub">
-                同步适用于已加入 Bangumi 收藏的作品。每次只同步手动标记的这一集。
+                适用于已加入 Bangumi 收藏的作品。可在作品的章节页补同步已看进度。
               </p>
               <label className="bangumi-import-check">
                 <input

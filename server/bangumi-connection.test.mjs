@@ -79,19 +79,20 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
   const eid = 'bgm-episode-70';
   setEpisode(db, user, sid, eid, { watched: true });
   const restarted = bangumiConnectionService(db, config);
-  assert.equal(await restarted.syncEpisode(user, sid, eid), null);
+  assert.equal(await restarted.syncEpisodes(user, sid, { episodeId: eid }), null);
   restarted.setPreferences(user, { syncWatched: true });
-  assert.equal((await restarted.syncEpisode(user, sid, eid)).ok, true);
-  assert.equal(requests.at(-1).url, 'https://api.bgm.tv/v0/users/-/collections/-/episodes/70');
-  assert.deepEqual(JSON.parse(requests.at(-1).options.body), { type: 2 });
+  assert.equal((await restarted.syncEpisodes(user, sid, { episodeId: eid })).ok, true);
+  assert.equal(requests.at(-1).url, 'https://api.bgm.tv/v0/users/-/collections/1/episodes');
+  assert.equal(requests.at(-1).options.method, 'PATCH');
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), { episode_id: [70], type: 2 });
   db.exec('UPDATE bangumi_connections SET expires_at=0');
   syncStatus = 404;
-  const failed = await restarted.syncEpisode(user, sid, eid);
+  const failed = await restarted.syncEpisodes(user, sid, { episodeId: eid });
   assert.match(failed.message, /同步未完成/);
   assert.equal(requests.at(-1).options.headers.Authorization, 'Bearer refreshed-access');
   assert.equal(db.prepare('SELECT watched FROM episode_progress').get().watched, 1);
   assert.equal(restarted.unlink(user).connection, null);
-  assert.equal(await restarted.syncEpisode(user, sid, eid), null);
+  assert.equal(await restarted.syncEpisodes(user, sid, { episodeId: eid }), null);
 });
 
 test('rating sync sends only rate, and review sync guards privacy and stale previews', async (t) => {

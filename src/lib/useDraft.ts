@@ -144,6 +144,7 @@ interface Snapshot {
   status: string;
   error: string;
   conflict: boolean;
+  bangumiSync?: Note['bangumiSync'];
 }
 function initialSnapshot(
   bindingId: string,
@@ -396,6 +397,7 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       update(rt, {
         status: contentHash(rt.content) === hash ? '草稿已保存' : '等待保存',
         error: '',
+        ...(updated.bangumiSync ? { bangumiSync: updated.bangumiSync } : {}),
       });
       onSavedRef.current();
       return updated;
@@ -537,6 +539,7 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
     setContent,
     ready: visible.ready,
     status: visible.status,
+    bangumiSync: visible.bangumiSync,
     error: visible.error,
     conflict: visible.conflict,
     flush,

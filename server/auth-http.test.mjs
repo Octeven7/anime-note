@@ -501,9 +501,9 @@ test('ordinary members can preview and apply public Bangumi imports only to thei
   }
 });
 
-test('Bangumi OAuth callback and watched updates use the active invite account', async () => {
+test('Bangumi OAuth sync covers manual progress, first impressions, and repair for the active account', async () => {
   const writes = [];
-  const { request, cookie, close, sid } = await setup({
+  const { request, cookie, close, db } = await setup({
     bangumiOptions: {
       clientId: 'test-client',
       clientSecret: 'test-secret',
@@ -522,6 +522,12 @@ test('Bangumi OAuth callback and watched updates use the active invite account',
     },
   });
   try {
+    const sid = storeBundle(db, {
+      subject: { id: 345, name: '同步测试', type: 2 },
+      episodes: Array.from({ length: 11 }, (_, i) => ({ id: 100 + i, sort: i + 1, type: 0 })),
+      characters: [],
+      persons: [],
+    });
     const login = await request('/api/auth/login', {
       method: 'POST',
       headers: { Origin: ADMIN_ORIGIN },
@@ -545,17 +551,62 @@ test('Bangumi OAuth callback and watched updates use the active invite account',
       enabled: true,
       connection: { username: 'bgm-user', bangumiId: 42, syncWatched: false, syncRating: false },
     });
-    const episodePath = `/api/me/subjects/${sid}/episodes/bgm-episode-10`;
-    const mark = (watched) => request(episodePath, { method: 'PUT', headers, body: { watched } });
-    assert.equal((await mark(true)).body.bangumiSync, undefined);
+    const mark = (id, watched) =>
+      request(`/api/me/subjects/${sid}/episodes/bgm-episode-${id}`, {
+        method: 'PUT',
+        headers,
+        body: { watched },
+      });
+    assert.equal((await mark(100, true)).body.bangumiSync, undefined);
+    await mark(102, false);
+    db.prepare('INSERT INTO episode_progress VALUES(?,?,?,1,?)').run(
+      login.body.user.id,
+      sid,
+      'bgm-episode-101',
+      new Date().toISOString(),
+    );
     await request('/api/me/bangumi/connection', {
       method: 'PUT',
       headers,
       body: { syncWatched: true },
     });
-    assert.equal((await mark(true)).body.bangumiSync.ok, true);
-    assert.equal((await mark(false)).body.bangumiSync, undefined);
-    assert.deepEqual(writes, [{ type: 2 }]);
+    assert.equal((await mark(108, true)).body.bangumiSync.ok, true);
+    const preceding = [100, 103, 104, 105, 106, 107, 108];
+    assert.deepEqual(writes, [{ episode_id: preceding, type: 2 }]);
+    const create = await request('/api/me/notes', {
+      method: 'POST',
+      headers,
+      body: { subjectId: sid, episodeId: 'bgm-episode-109', scope: 'episode' },
+    });
+    assert.equal(create.body.bangumiSync, undefined);
+    const draft = (expectedVersion, feeling) =>
+      request(`/api/me/notes/${create.body.id}/draft`, {
+        method: 'PUT',
+        headers,
+        body: { expectedVersion, feeling },
+      });
+    const saved = await draft(create.body.version, 'good');
+    assert.equal(saved.body.bangumiSync.ok, true);
+    assert.equal((await draft(saved.body.version, 'masterpiece')).body.bangumiSync, undefined);
+    const quick = await request(`/api/me/subjects/${sid}/episodes/bgm-episode-110/quick-record`, {
+      method: 'POST',
+      headers,
+      body: { feeling: 'good', idempotencyKey: 'oauth-quick' },
+    });
+    assert.equal(quick.body.bangumiSync.ok, true);
+    assert.equal((await mark(108, false)).body.bangumiSync, undefined);
+    const repair = await request(`/api/me/bangumi/episodes/${sid}`, {
+      method: 'POST',
+      headers,
+      body: {},
+    });
+    assert.equal(repair.body.ok, true);
+    assert.deepEqual(writes, [
+      { episode_id: preceding, type: 2 },
+      { episode_id: [...preceding, 109], type: 2 },
+      { episode_id: [110], type: 2 },
+      { episode_id: [100, 103, 104, 105, 106, 107, 109, 110], type: 2 },
+    ]);
   } finally {
     await close();
   }

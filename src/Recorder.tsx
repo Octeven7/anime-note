@@ -570,6 +570,7 @@ export default function Recorder({
           <footer className="drawer-footer">
             <div role="status" aria-live="polite" className="drawer-status">
               <span>{draft.status}</span>
+              {draft.bangumiSync && <small>{draft.bangumiSync.message}</small>}
               <small>Ctrl / ⌘ + Enter 保存记录</small>
             </div>
             <Button

@@ -73,6 +73,7 @@ export interface Note {
   version: number;
   createdAt: string;
   updatedAt: string;
+  bangumiSync?: { ok: boolean; message: string };
   draft: Content & { spoiler: null; updatedAt: string };
   published:
     | (Content & {

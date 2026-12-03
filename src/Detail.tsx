@@ -21,6 +21,7 @@ import { SubjectRating } from './components/SubjectRating';
 import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
 import { ImpressionReplies } from './components/ImpressionReplies';
 import { useAccount, usePersonalScope } from './components/Account';
+import { useBangumiConnection } from './components/BangumiConnection';
 import { StatusMenu } from './components/Dropdown';
 import { ShareCardFeature, shareCardsEnabled } from './components/ShareCardFeature';
 import { profileUrl } from './lib/community';
@@ -95,6 +96,7 @@ export default function Detail({
     [watchBusy, setWatchBusy] = useState<string | null>(null),
     [sharing, setSharing] = useState(false);
   const detail = useSubject(id);
+  const bangumi = useBangumiConnection();
   const personal = useRemote<{ progress: Progress; summary: { episodes: EpisodeSummary[] } }>(
     `${id}:${revision}`,
     async (signal, ctx) => {
@@ -162,6 +164,22 @@ export default function Detail({
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);
+    } finally {
+      setWatchBusy(null);
+    }
+  }
+  async function syncWatched() {
+    if (watchBusy) return;
+    setWatchBusy('bangumi-sync');
+    setMessage('');
+    try {
+      const result = await api<NonNullable<Progress['bangumiSync']>>(
+        `/api/me/bangumi/episodes/${id}`,
+        { method: 'POST', body: {}, ...personalWrite },
+      );
+      setMessage(result.message);
+    } catch (error) {
+      setMessage((error as Error).message);
     } finally {
       setWatchBusy(null);
     }
@@ -485,6 +503,15 @@ export default function Detail({
         <section className="card detail-section enter" key="episodes">
           <div className="section-top">
             <h2 className="section-heading">章节</h2>
+            {!!watchedCount && bangumi.data?.connection?.syncWatched && (
+              <Button
+                variant="outline"
+                disabled={!!watchBusy}
+                onClick={() => void syncWatched()}
+              >
+                {watchBusy === 'bangumi-sync' ? '同步中…' : '同步已看进度到 Bangumi'}
+              </Button>
+            )}
             <label className="check-label">
               <input
                 type="checkbox"

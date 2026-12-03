@@ -390,27 +390,57 @@ export function bangumiConnectionService(
       deleteLink.run(userId);
       return status(userId);
     },
-    async syncEpisode(userId, subjectId, episodeId) {
+    async syncEpisodes(userId, subjectId, { episodeId = null, includeEarlier = false } = {}) {
       const link = configured ? select.get(userId) : null;
       if (!link?.sync_watched) return null;
-      const episode = db
-        .prepare('SELECT bangumi_id FROM episodes WHERE id=? AND subject_id=?')
-        .get(episodeId, subjectId);
-      if (!episode) return null;
+      const subject = db.prepare('SELECT bangumi_id FROM subjects WHERE id=?').get(subjectId);
+      if (!subject?.bangumi_id) return null;
       try {
         const token = await accessFor(link);
         const current = select.get(userId);
         if (!current?.sync_watched || current.credentials !== token.credentials) return null;
-        const progress = db
-          .prepare('SELECT watched FROM episode_progress WHERE user_id=? AND episode_id=?')
-          .get(userId, episodeId);
-        if (progress?.watched !== 1) return null;
-        await api(`/v0/users/-/collections/-/episodes/${episode.bangumi_id}`, token.access, {
-          method: 'PUT',
+        const target = episodeId
+          ? db
+              .prepare(
+                `SELECT e.type,e.sort FROM episodes e
+              JOIN episode_progress p ON p.episode_id=e.id
+              WHERE e.id=? AND e.subject_id=? AND p.user_id=? AND p.watched=1`,
+              )
+              .get(episodeId, subjectId, userId)
+          : null;
+        if (episodeId && !target) return null;
+        // Imported progress has no corresponding local watch event.
+        const episodes = db
+          .prepare(
+            `SELECT e.bangumi_id FROM episodes e
+            JOIN episode_progress p ON p.episode_id=e.id
+            WHERE e.subject_id=? AND p.user_id=? AND p.watched=1 AND e.type=?
+              AND (? IS NULL OR e.sort<=?)
+              AND (e.id=? OR (? AND EXISTS (
+                SELECT 1 FROM watch_events w WHERE w.user_id=p.user_id
+                  AND w.subject_id=p.subject_id AND w.episode_id=e.id AND w.watched_at=p.updated_at
+              )))
+            ORDER BY e.sort,e.id`,
+          )
+          .all(
+            subjectId,
+            userId,
+            target?.type ?? 0,
+            target?.sort ?? null,
+            target?.sort ?? null,
+            episodeId,
+            Number(includeEarlier || !episodeId),
+          );
+        if (!episodes.length) return null;
+        await api(`/v0/users/-/collections/${subject.bangumi_id}/episodes`, token.access, {
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ type: 2 }),
+          body: JSON.stringify({
+            episode_id: episodes.map((episode) => episode.bangumi_id),
+            type: 2,
+          }),
         });
-        return { ok: true, message: '已同步到 Bangumi。' };
+        return { ok: true, message: `已向 Bangumi 同步 ${episodes.length} 集。` };
       } catch (error) {
         const reason =
           error.status === 401 || error.status === 403

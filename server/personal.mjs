@@ -172,6 +172,13 @@ function writeDraft(db, id, c, t, visibility) {
     db.prepare('INSERT OR IGNORE INTO follower_drafts VALUES(?)').run(id);
   else db.prepare('DELETE FROM follower_drafts WHERE note_id=?').run(id);
 }
+export function noteMarksWatched(content) {
+  return !!(
+    content &&
+    (content.body.trim() || content.feeling || content.scenes.some((s) => s.text.trim()))
+  );
+}
+
 export function createNote(db, userId, input, { updateProgress = true } = {}) {
   object(input, [
     'subjectId',
@@ -225,11 +232,7 @@ export function createNote(db, userId, input, { updateProgress = true } = {}) {
       'INSERT INTO notes(id,user_id,subject_id,episode_id,scope,created_at,version,updated_at) VALUES(?,?,?,?,?,?,1,?)',
     ).run(id, userId, input.subjectId, input.episodeId ?? null, input.scope, t, t);
     writeDraft(db, id, c, t, visibility);
-    if (
-      updateProgress &&
-      input.scope === 'episode' &&
-      (c.body.trim() || c.feeling || c.scenes.some((s) => s.text.trim()))
-    )
+    if (updateProgress && input.scope === 'episode' && noteMarksWatched(c))
       markEpisodes(db, userId, input.subjectId, input.episodeId, true);
     if (key) db.prepare('INSERT INTO idempotency_keys VALUES(?,?,?,?)').run(userId, key, hash, id);
     return getNote(db, userId, id);
@@ -258,10 +261,7 @@ export function saveDraft(db, userId, id, input) {
       id,
       userId,
     );
-    if (
-      n.scope === 'episode' &&
-      (c.body.trim() || c.feeling || c.scenes.some((s) => s.text.trim()))
-    )
+    if (n.scope === 'episode' && noteMarksWatched(c))
       markEpisodes(db, userId, n.subject_id, n.episode_id, true);
     return getNote(db, userId, id);
   });

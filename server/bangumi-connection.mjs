@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { getNote, object, ServiceError } from './personal.mjs';
 import { InputError } from './catalog.mjs';
+import { bangumiText } from './bangumi-text.mjs';
 
 export const bangumiCallbackPath = '/api/integrations/bangumi/oauth/callback';
 const oauthOrigin = 'https://bgm.tv';
@@ -216,6 +217,8 @@ export function bangumiConnectionService(
         ]),
       )
       .digest('hex');
+    const body = bangumiText(local.body);
+    if (!body) throw new InputError('总评转换后没有可同步的文字');
     return {
       account,
       subjectId: subject.bangumi_id,
@@ -226,7 +229,7 @@ export function bangumiConnectionService(
         username: account.username,
         targetPrivate: remote.private,
         existing,
-        body: local.body,
+        body,
         allowed: remote.private || local.visibility === 'public',
       },
     };
@@ -241,17 +244,17 @@ export function bangumiConnectionService(
       return (await reviewPreview(userId, noteId)).preview;
     },
     async syncReview(userId, noteId, input, revalidate) {
-      object(input, ['token']);
+      object(input, ['token', 'publishedRevisionId']);
       const { account, subjectId, local, version, preview } = await reviewPreview(userId, noteId);
       revalidate();
       const latest = getNote(db, userId, noteId);
       if (
-        input.token !== preview.token ||
+        (input.publishedRevisionId !== local.id && input.token !== preview.token) ||
         latest.version !== version ||
         latest.published?.id !== local.id
       )
         throw new ServiceError(409, '本地总评或 Bangumi 收藏已变化，请重新预览');
-      if (!preview.allowed)
+      if (!preview.allowed && input.publishedRevisionId !== local.id)
         throw new ServiceError(409, '请先在 Bangumi 将此收藏设为仅自己可见，再同步这篇总评');
       if (preview.existing !== preview.body)
         await patchCollection(account, subjectId, {

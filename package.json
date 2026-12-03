@@ -1,6 +1,6 @@
 {
   "name": "anime-note",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -42,7 +42,9 @@
     "react-markdown": "^9.0.3",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.0",
-    "tailwind-merge": "^2.6.0"
+    "remark-parse": "11.0.0",
+    "tailwind-merge": "^2.6.0",
+    "unified": "11.0.5"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

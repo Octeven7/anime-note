@@ -27,6 +27,7 @@ import { feelings, type Episode, type Note, type Content } from './types';
 import { useDraft } from './lib/useDraft';
 import { api, download, useRemote } from './lib/api';
 import { useAccount, usePersonalScope } from './components/Account';
+import { useBangumiConnection } from './components/BangumiConnection';
 import { FeelFace } from './components/common';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
@@ -134,6 +135,8 @@ export default function Recorder({
   const [tick, setTick] = useState(0);
   const scope = episode ? 'episode' : 'overall';
   const account = useAccount();
+  const bangumi = useBangumiConnection();
+  const [syncReview, setSyncReview] = useState(false);
   const personalScope = usePersonalScope();
   const draft = useDraft(
     { subjectId, episodeId: episode?.id, scope, note },
@@ -176,8 +179,21 @@ export default function Recorder({
     setBusy(true);
     setHint('');
     try {
-      await draft.publish(spoiler, undefined, ratingSnapshot);
-      setHint('已保存到数据库。可以关闭，也可以继续编辑。');
+      const saved = await draft.publish(spoiler, undefined, ratingSnapshot);
+      if (scope === 'overall' && syncReview && bangumi.data?.connection && saved.published) {
+        try {
+          const response = await api<{ message: string }>(`/api/me/bangumi/reviews/${saved.id}`, {
+            method: 'POST',
+            accountId: account.accountId,
+            body: { publishedRevisionId: saved.published.id },
+          });
+          setHint('总评已保存。' + response.message);
+        } catch (error) {
+          setHint(
+            '总评已保存，Bangumi 同步失败。' + (error as Error).message + ' 可再次点击保存重试。',
+          );
+        }
+      } else setHint('已保存到数据库。可以关闭，也可以继续编辑。');
     } catch {
     } finally {
       submitting.current = false;
@@ -492,6 +508,19 @@ export default function Recorder({
                   setSpoiler(s);
                 }}
               />
+              {scope === 'overall' && bangumi.data?.connection && (
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={syncReview}
+                    onChange={(e) => setSyncReview(e.target.checked)}
+                  />
+                  同时同步到 Bangumi 收藏短评
+                  <small>
+                    将用纯文本覆盖已有吐槽，按 Bangumi 收藏的可见范围展示，剧透文字也会直接显示。
+                  </small>
+                </label>
+              )}
             </fieldset>
             {(draft.error || hint) && (
               <p

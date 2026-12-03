@@ -143,6 +143,20 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   const publicPreview = await service.previewReview(user, draft.id);
   assert.equal(publicPreview.allowed, false);
   await assert.rejects(
+    service.syncReview(user, draft.id, { publishedRevisionId: 'stale' }, () => {}),
+    { status: 409 },
+  );
+  await service.syncReview(
+    user,
+    draft.id,
+    {
+      publishedRevisionId: db
+        .prepare('SELECT published_revision_id FROM notes WHERE id=?')
+        .get(draft.id).published_revision_id,
+    },
+    () => {},
+  );
+  await assert.rejects(
     service.syncReview(user, draft.id, { token: publicPreview.token }, () => {}),
     { status: 409 },
   );
@@ -156,5 +170,9 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   const updatedPreview = await service.previewReview(user, draft.id);
   assert.equal(updatedPreview.allowed, true);
   await service.syncReview(user, draft.id, { token: updatedPreview.token }, () => {});
-  assert.deepEqual(patches, [{ rate: 9 }, { comment: '私密总评', private: true }]);
+  assert.deepEqual(patches, [
+    { rate: 9 },
+    { comment: '私密总评' },
+    { comment: '私密总评', private: true },
+  ]);
 });

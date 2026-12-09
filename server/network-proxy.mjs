@@ -33,7 +33,7 @@ export function configureNetworkProxy() {
       const imageProxy = proxies['lain.bgm.tv'];
       if (apiProxy && imageProxy && apiProxy !== imageProxy) {
         console.warn(
-          'Windows selected different Bangumi proxies. Set HTTPS_PROXY for Paper Screen.',
+          'Windows selected different Bangumi proxies. Set HTTPS_PROXY for Dango Note.',
         );
         return;
       }
@@ -41,7 +41,7 @@ export function configureNetworkProxy() {
       if (!apiProxy) bypass.push('api.bgm.tv');
       if (!imageProxy) bypass.push('lain.bgm.tv');
     } catch {
-      console.warn('Could not read the Windows system proxy. Paper Screen will connect directly.');
+      console.warn('Could not read the Windows system proxy. Dango Note will connect directly.');
     }
   }
 
@@ -53,6 +53,6 @@ export function configureNetworkProxy() {
       no_proxy: bypass.filter(Boolean).join(','),
     });
   } catch {
-    console.warn('Paper Screen could not enable the configured HTTP proxy.');
+    console.warn('Dango Note could not enable the configured HTTP proxy.');
   }
 }

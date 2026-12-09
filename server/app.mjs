@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { searchCatalog, listCatalogTags, getSubject, storeBundle, InputError } from './catalog.mjs';
+import { importCompanion, companionImages } from './companion.mjs';
+import { searchCatalog, searchCompanionCatalog, listCatalogTags, getSubject, storeBundle, InputError } from './catalog.mjs';
 import { UpstreamError } from './bangumi.mjs';
 import { bangumiImportService } from './bangumi-import.mjs';
 import { bangumiCallbackPath, bangumiConnectionService } from './bangumi-connection.mjs';
@@ -661,6 +662,22 @@ export function createApp({
           send(res, 200, listTrash(db, me.userId, url.searchParams));
           return;
         }
+        if(req.method==='POST' && url.pathname==='/api/me/companion'){
+          const body=await readPersonalJson(req,me,5*1024*1024);
+          send(res,201,importCompanion(db,me.userId,body));
+          return;
+        }
+        const captureImages=url.pathname.match(/^\/api\/me\/companion\/(note_[a-f0-9-]+)\/images$/);
+        if(req.method==='GET' && captureImages){
+          res.setHeader('Cache-Control','no-store');
+          send(res,200,companionImages(db,me.userId,captureImages[1]));
+          return;
+        }
+        const noteImages = url.pathname.match(/^\/api\/me\/notes\/(note_[a-f0-9-]+)\/images$/);
+        if (req.method === 'GET' && noteImages) {
+          send(res, 200, { items: companionImages(db, me.userId, noteImages[1]) });
+          return;
+        }
         if (url.pathname === '/api/me/notes') {
           if (req.method === 'GET') {
             send(res, 200, listNotes(db, me.userId, url.searchParams));
@@ -699,7 +716,10 @@ export function createApp({
             const previous = getNote(db, me.userId, id);
             const saved = saveDraft(db, me.userId, id, body);
             const bangumiSync =
-              saved.episodeId && !noteMarksWatched(previous.draft) && noteMarksWatched(saved.draft)
+              !saved.companion &&
+              saved.episodeId &&
+              !noteMarksWatched(previous.draft) &&
+              noteMarksWatched(saved.draft)
                 ? await bangumiConnection.syncEpisodes(me.userId, saved.subjectId, {
                     episodeId: saved.episodeId,
                     includeEarlier: true,
@@ -711,14 +731,19 @@ export function createApp({
           }
           if (req.method === 'POST' && action === 'publish') {
             const body = await readPersonalJson(req, me);
-            send(
-              res,
-              200,
-              publishNote(db, me.userId, id, body, {
-                allowPublic: runtime.mode === 'local' || communityEnabled,
-                allowFollowers: communityEnabled,
-              }),
-            );
+            const saved = publishNote(db, me.userId, id, body, {
+              allowPublic: runtime.mode === 'local' || communityEnabled,
+              allowFollowers: communityEnabled,
+            });
+            const bangumiSync =
+              saved.companion && saved.episodeId
+                ? await bangumiConnection.syncEpisodes(me.userId, saved.subjectId, {
+                    episodeId: saved.episodeId,
+                    includeEarlier: true,
+                  })
+                : null;
+            if (bangumiSync) revalidatePersonal(req, me);
+            send(res, 200, bangumiSync ? { ...saved, bangumiSync } : saved);
             return;
           }
           if (req.method === 'POST' && ['unpublish', 'restore'].includes(action)) {
@@ -822,7 +847,7 @@ export function createApp({
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/me/backup') {
-          res.setHeader('Content-Disposition', 'attachment; filename="paper-screen-personal.json"');
+          res.setHeader('Content-Disposition', 'attachment; filename="dango-note-personal.json"');
           send(res, 200, exportPersonal(db, me.userId));
           return;
         }
@@ -867,6 +892,10 @@ export function createApp({
         }
         if (req.method === 'GET' && url.pathname === '/api/catalog') {
           send(res, 200, searchCatalog(db, url.searchParams));
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/catalog/companion') {
+          send(res,200,searchCompanionCatalog(db,url.searchParams));
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/catalog/tags') {

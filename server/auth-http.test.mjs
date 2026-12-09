@@ -51,6 +51,23 @@ test('community audience, reactions, profiles and account deletion stay bound to
     const d = await register('viewer_four'),
       e = await register('viewer_five');
     const ratingsPath = `/api/me/subjects/${sid}/ratings`;
+    const image = 'data:image/jpeg;base64,/9j/2Q==';
+    const capture = await a.call('/api/me/companion', 'POST', {
+      id: crypto.randomUUID(),
+      subjectId: sid,
+      episodeId: 'bgm-episode-10',
+      rows: [{ seconds: 3, text: '', image }],
+    });
+    assert.equal(capture.status, 201);
+    const imagesPath = `/api/me/notes/${capture.body.id}/images`;
+    const ownedImages = await a.call(imagesPath);
+    assert.equal(ownedImages.status, 200);
+    assert.equal(ownedImages.headers['cache-control'], 'no-store');
+    assert.deepEqual(ownedImages.body.items, [
+      { time: '00:03', image, sceneId: capture.body.draft.scenes[0].sceneId },
+    ]);
+    assert.equal((await b.call(imagesPath)).status, 404);
+    assert.equal((await request(imagesPath)).status, 401);
     const aggregate = `/api/catalog/${sid}/community-rating`;
     for (const viewer of [a, b, c, d, e])
       assert.equal((await viewer.call(ratingsPath, 'POST', { score: 8 })).status, 201);

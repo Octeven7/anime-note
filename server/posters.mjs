@@ -39,7 +39,7 @@ export function posterService(
       return f ? join(dirname(f), 'posters') : null;
     })(),
     readOnlyCache = false,
-    userAgent = process.env.BANGUMI_USER_AGENT || 'paper-screen/0.2.0',
+    userAgent = process.env.BANGUMI_USER_AGENT || 'DangoNote',
     concurrency = Number(process.env.POSTER_CONCURRENCY || 6),
     backgroundLimit = 2,
     queueTimeoutMs = 15000,

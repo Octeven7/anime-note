@@ -23,6 +23,12 @@ const SORTS: [string, string][] = [
   ['date', '首播日期'],
   ['name', '名称'],
 ];
+// 空字符串表示自动排序：请求省略 sort，有关键词时后端按相关性，无关键词时按评分。
+const RELEVANCE: [string, string] = ['', '相关性'];
+function sortLabel(sort: string, hasKeyword: boolean) {
+  if (!sort) return hasKeyword ? RELEVANCE[1] : '评分';
+  return SORTS.find(([v]) => v === sort)?.[1] || '评分';
+}
 const RECENT_KEY = 'paper-screen:recent-searches';
 const MAX_TAGS = 10;
 
@@ -133,7 +139,7 @@ export default function Catalog({
     [votes, setVotes] = useState(p.get('minVotes') ?? ''),
     [tags, setTags] = useState<string[]>(p.getAll('tag')),
     [tagDraft, setTagDraft] = useState(''),
-    [sort, setSort] = useState(p.get('sort') || 'score'),
+    [sort, setSort] = useState(p.get('sort') || ''),
     [panel, setPanel] = useState<Panel>(null),
     [sheetOpen, setSheetOpen] = useState(false),
     [filterError, setFilterError] = useState(''),
@@ -180,7 +186,7 @@ export default function Catalog({
     if (maxScore) params.set('maxScore', maxScore);
     if (votes !== '') params.set('minVotes', votes);
     for (const t of next.tags ?? tags) params.append('tag', t);
-    params.set('sort', sort);
+    if (sort) params.set('sort', sort);
     if (text) {
       rememberSearch(text);
       setRecent(readRecent());
@@ -225,12 +231,13 @@ export default function Catalog({
           .sort()
           .map((n) => QUARTERS[n - 1])
           .join('·');
+  const hasKeyword = !!q.trim();
   const scoreLabel = score || maxScore ? `${score || 0} – ${maxScore || 10}` : '不限';
-  // 后端规则：无关键词时默认 minVotes=100，有关键词时默认不限；显式传入的值总是优先。
+  // 站内找番默认至少 100 人评分，显式传入的值优先。
   const appliedVotes = p.get('minVotes');
   const effectiveVotes =
-    appliedVotes !== null ? Number(appliedVotes) : p.get('q') ? 0 : DEFAULT_MIN_VOTES;
-  const votesLabel = votes === '' ? (q.trim() ? '不限' : `≥ ${DEFAULT_MIN_VOTES}`) : `≥ ${votes}`;
+    appliedVotes !== null ? Number(appliedVotes) : DEFAULT_MIN_VOTES;
+  const votesLabel = votes === '0' ? '不限' : `≥ ${votes || DEFAULT_MIN_VOTES}`;
   const chips: [Exclude<Panel, null | 'sort'>, string, string, boolean][] = [
     ['year', '年份', year || '不限', !!year],
     ['quarter', '季度', quarterLabel, selectedQuarters.length > 0],
@@ -408,7 +415,7 @@ export default function Catalog({
               <input
                 aria-label="至少评分人数"
                 inputMode="numeric"
-                placeholder={q.trim() ? '不限' : String(DEFAULT_MIN_VOTES)}
+                placeholder={String(DEFAULT_MIN_VOTES)}
                 value={votes}
                 onChange={(e) => setVotes(e.target.value.replace(/\D/g, '').slice(0, 9))}
               />
@@ -438,11 +445,11 @@ export default function Catalog({
           <>
             <span className="filter-panel-label">排序</span>
             <span className="choice-row">
-              {SORTS.map(([value, label]) => (
+              {(hasKeyword ? [RELEVANCE, ...SORTS] : SORTS).map(([value, label]) => (
                 <button
                   type="button"
-                  key={value}
-                  aria-pressed={sort === value}
+                  key={value || 'relevance'}
+                  aria-pressed={sort === value || (!sort && !hasKeyword && value === 'score')}
                   onClick={() => setSort(value)}
                 >
                   {label}
@@ -535,7 +542,7 @@ export default function Catalog({
               {chips
                 .filter(([, , , on]) => on)
                 .map(([, label, value]) => `${label} ${value}`)
-                .concat(`按${SORTS.find(([v]) => v === sort)?.[1] || '评分'}`)
+                .concat(`按${sortLabel(sort, hasKeyword)}`)
                 .join(' · ')}
             </span>
           </span>
@@ -566,7 +573,7 @@ export default function Catalog({
             onClick={() => toggle('sort')}
           >
             <span className="filter-chip-key">排序</span>
-            {SORTS.find(([v]) => v === sort)?.[1] || '评分'}
+            {sortLabel(sort, hasKeyword)}
             <ChevronDown size={14} aria-hidden="true" />
           </button>
         </div>

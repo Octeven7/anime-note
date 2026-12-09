@@ -1,5 +1,6 @@
 import { upsertSubject, InputError } from './catalog.mjs';
 import { LOCAL_USER_ID, object, string, validateContent, ServiceError } from './personal.mjs';
+import { companionHashParts, companionKeyPattern, recoveredCompanionHash } from './companion.mjs';
 
 const names = [
   'subjects',
@@ -16,6 +17,17 @@ export function exportPersonal(db, userId) {
   db.exec('BEGIN');
   try {
     const notes = db.prepare('SELECT * FROM notes WHERE user_id=? ORDER BY id').all(userId);
+    const companionBatches = db
+      .prepare(
+        'SELECT b.* FROM companion_batches b JOIN notes n ON n.id=b.note_id WHERE n.user_id=? ORDER BY b.note_id',
+      )
+      .all(userId);
+    const companionKeys = db.prepare(
+      `SELECT k.key,k.request_hash,k.resource_id AS note_id
+       FROM idempotency_keys k JOIN notes n ON n.id=k.resource_id AND n.user_id=k.user_id
+       JOIN companion_batches b ON b.note_id=n.id WHERE k.user_id=? AND k.key LIKE 'companion:%'
+       ORDER BY k.key`,
+    ).all(userId).filter(({ key }) => companionKeyPattern.test(key));
     const revisions = db
       .prepare(
         'SELECT r.* FROM note_revisions r JOIN notes n ON n.id=r.note_id WHERE n.user_id=? ORDER BY r.note_id,r.version',
@@ -65,6 +77,8 @@ export function exportPersonal(db, userId) {
         episodes,
         notes,
         drafts,
+        ...(companionBatches.length ? { companionBatches } : {}),
+        ...(companionKeys.length ? { companionKeys } : {}),
         revisions,
         collections,
         progress,
@@ -116,7 +130,7 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
   );
   id(backup.owner);
   date(backup.exportedAt);
-  object(backup.data, [...names, 'bangumiPrivateSubjects']);
+  object(backup.data, [...names, 'bangumiPrivateSubjects', 'companionBatches', 'companionKeys']);
   const data = { ...backup.data };
   const privateSubjects = data.bangumiPrivateSubjects ?? [];
   check(Array.isArray(privateSubjects), '私有收藏标记格式');
@@ -293,6 +307,109 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
       );
       merge('note_drafts', { ...d, is_public: 0 }, ['note_id']);
     }
+    const batches = data.companionBatches ?? [];
+    check(Array.isArray(batches) && batches.length <= data.notes.length, '陪看批次无效');
+    const batchNotes = new Map();
+    for (const batch of batches) {
+      fields(batch, ['note_id', 'images']);
+      check(
+        noteMap.has(batch.note_id) &&
+          typeof batch.images === 'string' &&
+          batch.images.length <= 5 * 1024 * 1024,
+        '陪看附件无效',
+      );
+      let images;
+      try {
+        images = JSON.parse(batch.images);
+      } catch {
+        throw new InputError('无效截图');
+      }
+      check(
+        Array.isArray(images) &&
+          images.length <= 25 &&
+          images.every(
+            (p) =>
+              typeof p?.time === 'string' &&
+              /^\d{1,2}:\d{2}(:\d{2})?$/.test(p.time) &&
+              typeof p.image === 'string' &&
+              p.image.length <= 180000 &&
+              /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(p.image),
+          ),
+        '截图格式',
+      );
+      merge('companion_batches', batch, ['note_id']);
+      batchNotes.set(batch.note_id, images);
+    }
+    const keys = data.companionKeys ?? [];
+    check(Array.isArray(keys) && keys.length <= batches.length, '陪看批次标识无效');
+    const originalNotes = new Map(data.notes.map((note) => [note.id, note]));
+    const keyedNotes = new Set();
+    const mergeCompanionKey = (key, value, noteId) => {
+      const original = originalNotes.get(noteId);
+      const note = noteMap.get(noteId);
+      const parts = companionHashParts(value, original.subject_id, original.episode_id);
+      check(parts, '陪看请求摘要无效');
+      const [digest, subjectId, episodeId] = parts;
+      if (digest === recoveredCompanionHash) {
+        const existing = db.prepare(
+          'SELECT resource_id FROM idempotency_keys WHERE user_id=? AND key=?',
+        ).get(userId, key);
+        if (existing?.resource_id === noteId) {
+          unique('idempotency_keys', JSON.stringify([userId, key]));
+          return;
+        }
+      }
+      const hash = subjectId === note.subject_id && episodeId === note.episode_id
+        ? digest
+        : JSON.stringify(parts);
+      merge('idempotency_keys', {
+        user_id: userId, key, request_hash: hash, resource_id: noteId,
+      }, ['user_id', 'key']);
+    };
+    for (const row of keys) {
+      fields(row, ['note_id', 'key', 'request_hash']);
+      const note = noteMap.get(row.note_id);
+      check(batchNotes.has(row.note_id) && note?.scope === 'episode', '陪看批次未关联到单集笔记');
+      check(typeof row.key === 'string' && companionKeyPattern.test(row.key), '陪看批次标识无效');
+      unique('companion-key-note', row.note_id);
+      keyedNotes.add(row.note_id);
+      mergeCompanionKey(row.key, row.request_hash, row.note_id);
+    }
+    // Older exports can still identify a batch if one UUID survives in its scene IDs.
+    const sceneLists = new Map();
+    for (const entry of [...data.drafts, ...data.revisions]) {
+      if (!entry || !batchNotes.has(entry.note_id) || keyedNotes.has(entry.note_id)) continue;
+      let scenes;
+      try {
+        scenes = JSON.parse(entry.scenes);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(scenes)) continue;
+      if (!sceneLists.has(entry.note_id)) sceneLists.set(entry.note_id, new Set());
+      const ids = sceneLists.get(entry.note_id);
+      for (const scene of scenes) {
+        const match = /^capture-([a-f0-9-]{36})-\d+$/.exec(scene?.sceneId);
+        if (match) ids.add(match[1]);
+      }
+    }
+    const knownKeys = new Set(keys.map(({ key }) => key.toLowerCase()));
+    const recovered = new Map();
+    for (const [noteId, images] of batchNotes) {
+      if (keyedNotes.has(noteId) || noteMap.get(noteId).scope !== 'episode') continue;
+      const ids = sceneLists.get(noteId) ?? new Set();
+      for (const image of images) {
+        const match = /^capture-([a-f0-9-]{36})-\d+$/.exec(image.sceneId);
+        if (match) ids.add(match[1]);
+      }
+      if (ids.size !== 1) continue;
+      const [id] = ids;
+      const key = 'companion:' + id;
+      if (knownKeys.has(key)) continue;
+      recovered.set(key, recovered.has(key) ? null : noteId);
+    }
+    for (const [key, noteId] of recovered)
+      if (noteId !== null) mergeCompanionKey(key, recoveredCompanionHash, noteId);
     check(data.drafts.length === data.notes.length, '每条笔记需要一个草稿');
     for (const r of data.revisions) {
       fields(r, [

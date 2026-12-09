@@ -3,6 +3,11 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { backfillRatings } from './ratings.mjs';
 import { compactCatalog } from './compact.mjs';
+import {
+  backfillTitleKeys,
+  customTitleKeys,
+  refreshCustomTitleKeys,
+} from './catalog-title-search.mjs';
 
 export function openDatabase(
   filename = process.env.DATABASE_PATH || resolve('data/anime-note.sqlite'),
@@ -136,9 +141,46 @@ export function openDatabase(
     );
     version = 16;
   }
-  if (version !== 16) {
+  if (version === 16) {
+    transaction(db, () =>
+      db.exec(readFileSync(new URL('./migrations/017_companion.sql', import.meta.url), 'utf8')),
+    );
+    version = 17;
+  }
+  if (version >= 17 && version < 20) {
+    try {
+      version = transaction(db, () => {
+        const current = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version;
+        if (current >= 20) return current;
+        if (current < 18)
+          db.exec(readFileSync(new URL('./migrations/018_catalog_title_search.sql', import.meta.url), 'utf8'));
+        if (current < 19)
+          db.exec(readFileSync(new URL('./migrations/019_catalog_refresh.sql', import.meta.url), 'utf8'));
+        db.exec(readFileSync(new URL('./migrations/020_catalog_subsequence.sql', import.meta.url), 'utf8'));
+        backfillTitleKeys(db);
+        const keys = customTitleKeys(db);
+        if (keys) refreshCustomTitleKeys(db, keys);
+        return 20;
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version !== 20) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
+  }
+  if (customTitleKeys(db)) {
+    try {
+      transaction(db, () => {
+        const keys = customTitleKeys(db);
+        if (keys) refreshCustomTitleKeys(db, keys);
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
   return db;
 }

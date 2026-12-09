@@ -208,7 +208,7 @@ textarea::placeholder {
   gap: 6px;
   flex: 1;
 }
-.main-nav button {
+.main-nav :is(button, a) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -218,11 +218,12 @@ textarea::placeholder {
   background: transparent;
   color: rgb(var(--ink));
   font-weight: 700;
+  white-space: nowrap;
   transition:
     transform 0.2s var(--ease-spring),
     background 0.2s;
 }
-.main-nav button:hover {
+.main-nav :is(button, a):hover {
   transform: translateY(-3px) rotate(-2deg);
   background: var(--pink-soft);
   color: var(--on-sticker);
@@ -308,12 +309,37 @@ textarea::placeholder {
 .tab-bar {
   display: none;
 }
+@media (max-width: 960px) {
+  .header-inner {
+    gap: 10px;
+  }
+  .wordmark {
+    font-size: 24px;
+  }
+  .main-nav :is(button, a) {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 840px) {
+  .companion-download span {
+    display: none;
+  }
+}
 @media (max-width: 760px) {
   .main-nav {
+    flex: 0 0 auto;
+  }
+  .main-nav button {
     display: none;
+  }
+  .main-nav .companion-download {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
   }
   .header-inner {
     padding: 10px 16px;
+    gap: 8px;
   }
   .wordmark {
     font-size: 22px;

@@ -4,7 +4,7 @@
 
 数据库结构 v14 增加社区数据和账号隐私设置。v13 的邀请账号、凭据、会话和本机档案可原地升级。`GET /api/health` 可查询条目数。
 
-Node.js 24 LTS + 内置 SQLite，零新增服务端第三方运行依赖。数据库：`data/anime-note.sqlite`，由迁移自动建立；资料搜索使用本地 FTS5 trigram，1–2 字中文词回退转义后的 LIKE。默认 `APP_MODE=local`，保留原有本机单用户行为；部署时必须显式进入 `invite` 模式。
+Node.js 24 LTS + 内置 SQLite，使用 Markdown 解析库转换 Bangumi 短评。数据库：`data/anime-note.sqlite`，由迁移自动建立；资料搜索使用本地 FTS5 trigram，1–2 字中文词回退转义后的 LIKE。默认 `APP_MODE=local`，保留原有本机单用户行为；部署时必须显式进入 `invite` 模式。
 
 ## 启动与验证
 
@@ -26,7 +26,7 @@ NODE_ENV=production
 APP_MODE=invite
 APP_ORIGIN=https://notes.example.com
 API_PORT=3001
-DATABASE_PATH=/var/lib/paper-screen/anime-note.sqlite
+DATABASE_PATH=/var/lib/dangonote/anime-note.sqlite
 ```
 
 ```caddyfile
@@ -36,7 +36,7 @@ notes.example.com {
     reverse_proxy 127.0.0.1:3001
   }
   handle {
-    root * /srv/paper-screen/dist
+    root * /srv/dangonote/dist
     try_files {path} /index.html
     file_server
   }
@@ -48,6 +48,12 @@ Caddy 默认保留正式域名 Host；服务端只接受与 `APP_ORIGIN` 的 hos
 在用户本机终端运行；网络隔离沙箱的监听端口可能无法被本机浏览器访问。端口冲突直接报错，均仅监听 127.0.0.1。前端开发服务将 `/api` 转发到后端。
 
 生产机先安装锁定的依赖并运行 `pnpm build`，再由进程管理器运行 `node --env-file-if-exists=.env server/index.mjs`。域名解析到服务器公网 IP，Caddy 提供 HTTPS、静态页面和同域 API。数据库文件及海报缓存放在独立于发布目录的持久路径。先用测试数据核对 HTTPS、登录、退出和数据恢复，再迁入实际记录。登录与社区交互的前端控件按前端契约对接。
+
+### 团子陪看安装包发布检查
+
+1. 更新 `companion/manifest.json` 版本后，在工作区运行 `powershell -File scripts/package-companion.ps1`。以 `companion/` 为源生成站内版本 ZIP，并逐文件校验 ZIP 内路径和 SHA-256。复查已有包时加 `-Check`。
+2. 构建网页，确认顶栏下载的是该版本，`dist/` 中的 ZIP 和已校验的 `public/` ZIP 一致。
+3. 从该 ZIP 解压后在独立浏览器配置中加载。在合成 B 站播放页使用标题 `【官方预告】TV动画《冰之城墙》第8话「转回」WEB预告`，确认实际加载的解析器返回 `kind: trailer`。再走一遍截图、选集与待同步卡片，确认安装包内的脚本可以配合运行。
 
 `.env` 已被 Git 忽略。用 `.env.example` 初始化其他环境；Bangumi 请求标识设置为实际开发者 ID，令牌可选且仅留在服务端，不返回浏览器。当前公开条目实测无需 token。
 
@@ -95,12 +101,12 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/old.
 ```sh
 # 源默认取 DATABASE_PATH；未配置时使用 data/anime-note.sqlite
 node --env-file-if-exists=.env server/db-backup-cli.mjs backup \
-  --out /var/lib/paper-screen/backups/anime-note-2026-11-29.sqlite
+  --out /var/lib/dangonote/backups/anime-note-2026-11-29.sqlite
 
 # 显式指定其他源库（只读打开，不会执行迁移）
 node --env-file-if-exists=.env server/db-backup-cli.mjs backup \
-  --source /srv/paper-screen/data/anime-note.sqlite \
-  --out /var/lib/paper-screen/backups/anime-note-2026-11-29.sqlite
+  --source /srv/dangonote/data/anime-note.sqlite \
+  --out /var/lib/dangonote/backups/anime-note-2026-11-29.sqlite
 ```
 
 也可以用 `pnpm backup:db -- --out <文件>`。命令行为：
@@ -117,8 +123,8 @@ node --env-file-if-exists=.env server/db-backup-cli.mjs backup \
 
 ```sh
 node --env-file-if-exists=.env server/db-backup-cli.mjs restore \
-  --snapshot /var/lib/paper-screen/backups/anime-note-2026-11-29.sqlite \
-  --target /var/lib/paper-screen/drills/anime-note-drill-2026-11-29.sqlite
+  --snapshot /var/lib/dangonote/backups/anime-note-2026-11-29.sqlite \
+  --target /var/lib/dangonote/drills/anime-note-drill-2026-11-29.sqlite
 ```
 
 - `--target` 必须不存在，也不能等于 `DATABASE_PATH`；目标目录必须已存在且可写。
@@ -166,7 +172,7 @@ node --test server/db-backup.test.mjs
 
 邀请制内测的部署基线是独立备份挂载点下的 `/var/backups/paper-screen`，目录权限 `0700`，属主使用实际运行备份且能读取数据库的服务账号。每日备份，保留最近 14 天，发布或迁移前额外保留一份。容量至少按保留份数乘以实测快照大小，再预留临时快照、恢复演练和增长空间。按约 1.22 GB 的现有数据库，内测备份卷先预留至少 30 GiB，导入完成后复测。快照放在加密卷，另外保留一份异地加密副本，密钥单独保管。灰度开放前，以非 root 的维护账号验证 `0600`、目录属主和权限，并对不可写演练目录确认 CLI 返回退出码 `6`。
 
-当前工具支持 schema v14 到 v16 的整库备份及离线恢复演练。离线恢复工具保留快照原 schema，由新版服务首次启动时迁移。发布前保留可由旧服务打开的快照。`node:sqlite` 的备份接口要求 Node 24 LTS 或更新版本。
+当前工具支持 schema v14 到 v20 的整库备份及离线恢复演练。离线恢复工具保留快照原 schema，由新版服务首次启动时迁移。发布前保留可由旧服务打开的快照。`node:sqlite` 的备份接口要求 Node 24 LTS 或更新版本。
 
 ## Bangumi OAuth
 
@@ -216,7 +222,9 @@ node --env-file-if-exists=.env server/import.mjs archive path/to/subject.jsonlin
 | `POST /api/integrations/bangumi/subjects/:bangumiId`         | 显式获取作品及关联资料，返回本地内部 ID 和详情               |
 | `POST /api/integrations/bangumi/subjects/:bangumiId/refresh` | 按范围刷新本地已有的公开动画，逐项返回结果                   |
 
-搜索参数：`q`、`year`、`quarter=1..4`、`minScore=0..10`、`maxScore=0..10`（闭区间，最多一位小数）、`minVotes`（浏览默认100，带关键词搜索默认不限人数，显式0不限人数）、重复 `tag`（AND）、`category`（TV/OVA/剧场版/WEB等名称、代码或数字ID）、`sort=score/date/votes/name`、`page`、`limit=1..100`。季度按首播日期划分，不代表跨季在播集合。排序有稳定的 ID 次序；未评分数值可为 null。默认排除 R18。
+搜索参数：`q`、`year`、`quarter=1..4`、`minScore=0..10`、`maxScore=0..10`（闭区间，最多一位小数）、`minVotes`（浏览和关键词搜索默认 100，显式 0 不限人数，仅按声优搜索及陪看候选默认不限人数）、重复 `tag`（AND）、`category`（TV/OVA/剧场版/WEB等名称、代码或数字ID）、`sort=score/date/votes/name`、`page`、`limit=1..100`。季度按首播日期划分，不代表跨季在播集合。关键词搜索默认按相关性，同档按评分人数排序，最后按稳定的 ID 排序。未评分数值可为 null。默认排除 R18。
+
+SQLite v20 为原名、译名和别名建立独立标题键。查询和标题使用相同的繁简、全半角、标点与续作数字归一。FTS5 先找出含全部查询字符的单条标题，随后按完整名、前缀、连续子串及有序跳字计分。同一作品取最佳标题；跳字时优先紧凑、靠前的匹配，对更长的标题扣分。相关性分数相同才比较评分人数。额外社区别名维护在 [custom_aliases.json](custom_aliases.json)，按 Bangumi ID 配置，重启后会同步增删到索引。导入和改名时索引随资料一起更新。
 
 详情和放送表的 `totalEpisodes` 取自资料中明确填写的总话数。详情页的已收录话数来自本地正篇章节条数。放送表从具有有效日期、且日期不晚于日本当地今天的已收录正篇章节中选择最近一话。
 
@@ -275,7 +283,22 @@ node server/catalog-detail-sync-cli.mjs --status
 
 `--workers` 控制同时处理的作品数量，`--interval-ms` 控制所有作品共用的请求发出间隔。默认仍为单作品、间隔 2500 毫秒。收到限流、上游暂不可用或连续失败时，停止发出新请求。冷却从 1 分钟开始，持续失败时依次增至 2、4、8、15 分钟。上游给出的 `Retry-After` 更长时按上游时间等待，鉴权错误至少暂停 24 小时。重试时降低请求速度，每连续成功导入 20 部恢复一档，直至回到配置速率。数据库同目录的 `catalog-detail-sync.sqlite` 保存重试时间、冷却状态和当前恢复档位。
 
-线上使用 `dangonote-catalog-sync.timer` 触发 `dangonote-catalog-sync.service`，同一时间运行一批。当前配置为每批最多 3000 部、8 部并发、全局间隔 60 毫秒，批间等待 30 秒。用 `sudo journalctl -u dangonote-catalog-sync.service -n 30 --no-pager` 查看进度，批次结束时会输出 `elapsedMs` 和剩余作品数。用 `sudo systemctl stop dangonote-catalog-sync.timer` 暂停后续批次。
+线上使用 `dangonote-catalog-sync.timer` 触发 `dangonote-catalog-sync.service`，同一时间运行一批，两批间隔 30 秒。线上已切换到下方的周期刷新模式。用 `sudo journalctl -u dangonote-catalog-sync.service -n 30 --no-pager` 查看进度，批次结束时会输出 `elapsedMs` 和剩余作品数。用 `sudo systemctl stop dangonote-catalog-sync.timer` 暂停后续批次。
+
+### 周期刷新已入库番剧
+
+生产配置为每 20 小时重新到期，每批最多 100 部，4 部并发，全局基础请求间隔 600 毫秒。上游失败时由任务自动退避降速。24 小时覆盖以生产库完整成功记录为准。
+
+周期入口需要 SQLite v19 或更新版本。API、备份工具和目录写入任务部署同一版本后再启用。保留升级前的在线备份。沿用现有 systemd 的服务账号、工作目录和环境文件，先停旧定时器并等正在执行的批次结束，再把服务的 `ExecStart` 切换到带 `--refresh-hours` 的命令。该服务同一时间运行一批。人工试跑时也通过该服务启动，避免两批并发。
+
+```sh
+# 首批试跑的 ExecStart 参数。部署时使用机器上现有的 Node 路径。
+node server/catalog-detail-sync-cli.mjs --refresh-hours=20 --limit=20 --workers=2 --interval-ms=1100
+# 部署后的只读状态查询。使用与服务相同的 DATABASE_PATH 和刷新周期。
+node server/catalog-detail-sync-cli.mjs --refresh-hours=20 --status
+```
+
+核对首次小批次的成功数、耗时、资料写入和前台延迟后，再调节批量、并发及间隔并开启定时器。间隔是发出任意两个后台请求的最短时间，章节分页也计入。建议按上游与前台的稳定吞吐分步调速。日常按服务日志观察 `fresh24h / total`、`neverRefreshed`、`oldestSuccessAt`、`waiting`、`unavailable`、`cooldown` 及批次成功数。时间戳为 Unix 毫秒。停止 timer 后让在途批次结束即可暂停，成功时间和退避状态都保存在主数据库。
 
 ## 模型与权限边界
 

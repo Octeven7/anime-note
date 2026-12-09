@@ -11,7 +11,7 @@ export class BangumiClient {
   constructor({
     baseUrl = 'https://api.bgm.tv',
     fetchImpl = fetch,
-    userAgent = process.env.BANGUMI_USER_AGENT || 'paper-screen/0.1.0 (personal-development)',
+    userAgent = process.env.BANGUMI_USER_AGENT || 'DangoNote (personal-development)',
     token = process.env.BANGUMI_TOKEN,
     intervalMs = 1100,
     pipeline = false,
@@ -60,6 +60,7 @@ export class BangumiClient {
         }
         return await response.json();
       } catch (e) {
+        signal?.throwIfAborted();
         if (e instanceof UpstreamError) throw e;
         throw new UpstreamError('无法连接 Bangumi，请稍后重试');
       }
@@ -82,7 +83,7 @@ export class BangumiClient {
       body: { keyword: '', sort: 'rank', filter: { type: [2], nsfw: false, tag: [tag] } },
     });
   }
-  async subjectBundle(id, signal) {
+  async subjectBundle(id, signal, { strict = false } = {}) {
     if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid Bangumi ID');
     const subject = await this.request(`/v0/subjects/${id}`, { signal });
     if (subject.id !== id) throw new UpstreamError('Bangumi 返回了不匹配的条目 ID');
@@ -99,7 +100,14 @@ export class BangumiClient {
           signal,
         },
       );
-      if (!Array.isArray(result.data)) throw new UpstreamError('Bangumi 章节格式不符合预期');
+      if (
+        !Array.isArray(result.data) ||
+        (strict &&
+          (!Number.isSafeInteger(result.total) ||
+            result.total < offset + result.data.length ||
+            (!result.data.length && offset < result.total)))
+      )
+        throw new UpstreamError('Bangumi 章节格式不符合预期');
       episodes.push(...result.data);
       offset += result.data.length;
       if (!result.data.length || offset >= result.total) break;
@@ -109,6 +117,17 @@ export class BangumiClient {
     const persons = await this.request(`/v0/subjects/${id}/persons`, { signal });
     if (!Array.isArray(characters) || !Array.isArray(persons))
       throw new UpstreamError('Bangumi 关联资料格式不符合预期');
+    if (strict) {
+      const validId = (item) => Number.isSafeInteger(item?.id) && item.id > 0;
+      if (new Set(episodes.map((episode) => episode?.id)).size !== episodes.length)
+        throw new UpstreamError('Bangumi 章节分页返回重复记录');
+      if (
+        characters.some((item) => !validId(item) || !Array.isArray(item.actors) ||
+          !item.actors.every(validId)) ||
+        !persons.every(validId)
+      )
+        throw new UpstreamError('Bangumi 关联资料格式不符合预期');
+    }
     return { subject, episodes, characters, persons };
   }
 }

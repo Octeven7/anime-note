@@ -1,5 +1,5 @@
 import { Component, useEffect, useState, type ReactNode } from 'react';
-import { BookOpen, CalendarDays, Sun, Moon, Search, Database, Bell } from 'lucide-react';
+import { BookOpen, CalendarDays, Sun, Moon, Search, Database, Bell, Download } from 'lucide-react';
 import Catalog from './Catalog';
 import Detail from './Detail';
 import NotesPage from './NotesPage';
@@ -7,6 +7,7 @@ import Schedule from './Schedule';
 import DataSettings from './DataSettings';
 import { AdminInvites } from './AdminInvites';
 import Recorder from './Recorder';
+import Companion, { CompanionImport, CompanionReturn, companionDownload } from './Companion';
 import { api, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
@@ -110,6 +111,9 @@ export default function App() {
     }
   }
   const subjectId = path.startsWith('/subject/') ? path.slice(9) : null;
+  const subjectQuery = new URLSearchParams(query);
+  const watchBatch = subjectQuery.get('watchBatch');
+  const linkedNote = subjectQuery.get('note');
   const profileId = path.startsWith('/user/') ? decodeURIComponent(path.slice(6)) : null;
   const isActive = (url: string) =>
     path === url ||
@@ -187,6 +191,16 @@ export default function App() {
                 <span>{n.label}</span>
               </button>
             ))}
+            <a
+              className="companion-download"
+              href={companionDownload}
+              download
+              aria-label="下载团子陪看"
+              title="下载团子陪看"
+            >
+              <Download size={17} aria-hidden="true" />
+              <span>下载团子陪看</span>
+            </a>
           </nav>
           <div className="header-tools">
             <button
@@ -248,6 +262,22 @@ export default function App() {
             ，原始数据会保留。
           </p>
         )}
+        {subjectId && watchBatch && /^[a-f0-9-]{36}$/i.test(watchBatch) && (
+          <CompanionImport
+            key={watchBatch + account.generation}
+            subjectId={subjectId}
+            id={watchBatch}
+            onEdit={(n) => void editNote(n)}
+          />
+        )}
+        {subjectId && linkedNote && /^note_[a-f0-9-]+$/.test(linkedNote) && (
+          <CompanionReturn
+            key={linkedNote + account.generation}
+            subjectId={subjectId}
+            id={linkedNote}
+            onEdit={(n) => void editNote(n)}
+          />
+        )}
         {subjectId ? (
           <Detail
             key={subjectId}
@@ -257,6 +287,14 @@ export default function App() {
             onRecord={openEditor}
             onEdit={(n) => void editNote(n)}
           />
+        ) : /^\/companion\/note_[a-f0-9-]+$/.test(path) ? (
+          <CompanionReturn
+            key={path + account.generation}
+            id={path.slice(11)}
+            onEdit={(n) => void editNote(n)}
+          />
+        ) : path === '/companion' ? (
+          <Companion key={query + account.generation} id={query} onEdit={(n) => void editNote(n)} />
         ) : path === '/catalog' ? (
           <Catalog key={query} query={query} navigate={navigate} />
         ) : path === '/library' || path.startsWith('/library/') || path === '/notes' ? (
@@ -284,7 +322,7 @@ export default function App() {
         )}
         <footer className="site-footer">
           <span>
-            团子手记 / 把看过的故事，留在纸上。
+            <a href="#/companion">安装说明</a> · 团子手记 / 把看过的故事，留在纸上。
             {APP_VERSION && <span className="site-version">{APP_VERSION}</span>}
           </span>
           <span>

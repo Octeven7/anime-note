@@ -1,0 +1,83 @@
+.companion-page {
+  max-width: 44rem;
+  margin: 2rem auto;
+  display: grid;
+  gap: 1rem;
+  padding: clamp(1rem, 4vw, 2rem);
+}
+.companion-page h1,
+.companion-page h2,
+.companion-page p {
+  margin: 0;
+}
+.companion-page details,
+.companion-page label {
+  padding: 0.75rem 0;
+}
+.companion-page summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.companion-page details p {
+  margin-top: 0.75rem;
+}
+.companion-page label {
+  display: grid;
+  gap: 0.4rem;
+}
+.companion-page :is(input, select, button) {
+  font: inherit;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid currentColor;
+  border-radius: 0.6rem;
+  color: inherit;
+  background: transparent;
+  min-width: 0;
+}
+.companion-page button {
+  justify-self: start;
+  cursor: pointer;
+}
+.companion-page button:disabled {
+  opacity: 0.5;
+}
+
+/* ===== 记录抽屉里的陪看入口：和「已看」并排的次要按钮，提示点击后短暂出现 ===== */
+.companion-entry {
+  position: relative;
+  flex: none;
+}
+.companion-entry-button {
+  gap: 4px;
+  padding-inline: 10px 12px;
+}
+.companion-entry-tip {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  max-width: 220px;
+  padding: 6px 10px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 10px;
+  background: var(--yellow-soft);
+  color: var(--on-sticker);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  box-shadow: 2px 2px 0 var(--shadow);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    opacity 0.2s,
+    transform 0.2s;
+}
+.companion-entry-tip.is-shown {
+  opacity: 1;
+  transform: none;
+}
+.companion-entry-tip:empty {
+  visibility: hidden;
+}

@@ -12,6 +12,7 @@ import {
   Strikethrough,
   Underline,
   Download,
+  Lock,
 } from 'lucide-react';
 import { Button } from './components/ui/button';
 import {
@@ -33,6 +34,7 @@ import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
 import { normalizeTimestamp } from './lib/time';
+import { useCompanionImages, CompanionPrepare } from './Companion';
 type Audience = 'private' | 'followers' | 'public';
 const AUDIENCE: { value: Audience; label: string; hint: string }[] = [
   { value: 'private', label: '仅自己可见', hint: '记录默认私密，公开状态由你单独决定。' },
@@ -133,6 +135,7 @@ export default function Recorder({
   onEditHistory: (n: Note) => void;
 }) {
   const [tick, setTick] = useState(0);
+  const captures = useCompanionImages(note?.companion ? note.id : undefined);
   const scope = episode ? 'episode' : 'overall';
   const account = useAccount();
   const bangumi = useBangumiConnection();
@@ -180,6 +183,11 @@ export default function Recorder({
     setHint('');
     try {
       const saved = await draft.publish(spoiler, undefined, ratingSnapshot);
+      if (saved.companion && saved.published)
+        window.postMessage(
+          { channel: 'dango-request', type: 'noteSaved', noteId: saved.id },
+          location.origin,
+        );
       if (scope === 'overall' && syncReview && bangumi.data?.connection && saved.published) {
         try {
           const response = await api<{ message: string }>(`/api/me/bangumi/reviews/${saved.id}`, {
@@ -193,7 +201,7 @@ export default function Recorder({
             '总评已保存，Bangumi 同步失败。' + (error as Error).message + ' 可再次点击保存重试。',
           );
         }
-      } else setHint('已保存到数据库。可以关闭，也可以继续编辑。');
+      } else setHint(saved.bangumiSync?.message || '已保存到数据库。可以关闭，也可以继续编辑。');
     } catch {
     } finally {
       submitting.current = false;
@@ -281,6 +289,14 @@ export default function Recorder({
                   {watched ? <Check size={16} /> : <Clock size={16} />}
                   {watched ? '已看' : '未看'}
                 </Button>
+              )}
+              {episode && (
+                <CompanionPrepare
+                  subjectId={subjectId}
+                  episodeId={episode.id}
+                  title={subjectTitle}
+                  episodeLabel={'第 ' + episode.sort + ' 话'}
+                />
               )}
             </section>
             {!draft.ready && (
@@ -449,52 +465,75 @@ export default function Recorder({
                       添加
                     </Button>
                   </div>
+                  {captures.error && <p role="status">{captures.error}</p>}
                   {draft.content.scenes.map((s, i) => (
-                    <div className="scene-editor" key={i}>
-                      <input
-                        aria-label={`名场面 ${i + 1} 时间`}
-                        value={s.time}
-                        placeholder="时间可选"
-                        maxLength={32}
-                        onBlur={() => {
-                          const normalized = normalizeTimestamp(s.time);
-                          if (normalized !== null && normalized !== s.time)
+                    <div key={s.sceneId || i}>
+                      <div className="scene-editor">
+                        <input
+                          aria-label={`名场面 ${i + 1} 时间`}
+                          value={s.time}
+                          placeholder="时间可选"
+                          maxLength={32}
+                          onBlur={() => {
+                            const normalized = normalizeTimestamp(s.time);
+                            if (normalized !== null && normalized !== s.time)
+                              patch({
+                                scenes: draft.content.scenes.map((value, index) =>
+                                  index === i ? { ...value, time: normalized } : value,
+                                ),
+                              });
+                          }}
+                          onChange={(e) =>
                             patch({
-                              scenes: draft.content.scenes.map((value, index) =>
-                                index === i ? { ...value, time: normalized } : value,
+                              scenes: draft.content.scenes.map((v, j) =>
+                                j === i ? { ...v, time: e.target.value } : v,
                               ),
-                            });
-                        }}
-                        onChange={(e) =>
-                          patch({
-                            scenes: draft.content.scenes.map((v, j) =>
-                              j === i ? { ...v, time: e.target.value } : v,
-                            ),
-                          })
-                        }
-                      />
-                      <input
-                        aria-label={`名场面 ${i + 1} 描述`}
-                        maxLength={1000}
-                        placeholder="想记住的那个瞬间……"
-                        value={s.text}
-                        onChange={(e) =>
-                          patch({
-                            scenes: draft.content.scenes.map((v, j) =>
-                              j === i ? { ...v, text: e.target.value } : v,
-                            ),
-                          })
-                        }
-                      />
-                      <Button
-                        variant="ghost"
-                        aria-label="删除名场面"
-                        onClick={() =>
-                          patch({ scenes: draft.content.scenes.filter((_, j) => j !== i) })
-                        }
-                      >
-                        <X size={16} />
-                      </Button>
+                            })
+                          }
+                        />
+                        <input
+                          aria-label={`名场面 ${i + 1} 描述`}
+                          maxLength={1000}
+                          placeholder="想记住的那个瞬间……"
+                          value={s.text}
+                          onChange={(e) =>
+                            patch({
+                              scenes: draft.content.scenes.map((v, j) =>
+                                j === i ? { ...v, text: e.target.value } : v,
+                              ),
+                            })
+                          }
+                        />
+                        <Button
+                          variant="ghost"
+                          aria-label="删除名场面"
+                          onClick={() =>
+                            patch({ scenes: draft.content.scenes.filter((_, j) => j !== i) })
+                          }
+                        >
+                          <X size={16} />
+                        </Button>
+                      </div>
+                      {captures.data
+                        ?.filter((p) =>
+                          p.sceneId
+                            ? p.sceneId === s.sceneId
+                            : !s.sceneId &&
+                              p.time === s.time &&
+                              draft.content.scenes.findIndex(
+                                (scene) => !scene.sceneId && scene.time === s.time,
+                              ) === i,
+                        )
+                        .map((p, j) => (
+                          // 截图与时间、描述同一网格，对齐描述列；私密标记贴在图角，不另占一行。
+                          <figure key={j} className="scene-shot">
+                            <img src={p.image} alt={'名场面 ' + s.time + ' 的私密截图'} />
+                            <span className="scene-shot-badge" title="团子陪看截图，仅自己可见">
+                              <Lock size={11} aria-hidden="true" />
+                              仅自己
+                            </span>
+                          </figure>
+                        ))}
                     </div>
                   ))}
                 </section>
@@ -565,7 +604,10 @@ export default function Recorder({
               </div>
             )}
             <p className="footnote">
-              {episode && '有感受内容并保存后，本集及同类此前集数会标记为已看。'}
+              {episode &&
+                (note?.companion
+                  ? '点击保存记录后，将按现有规则更新已看进度。'
+                  : '有感受内容并保存后，本集及同类此前集数会标记为已看。')}
               自动保存只更新草稿，公开版本需明确发布。
             </p>
             <section className="editor-section">

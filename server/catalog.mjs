@@ -3,6 +3,7 @@ import { transaction } from './database.mjs';
 import { animeCategory, animePlatform } from './categories.mjs';
 import { storeRatings } from './ratings.mjs';
 import { compactSubject, compactCharacter, keyStaff } from './compact.mjs';
+import { replaceTitleKeys, titleMatches } from './catalog-title-search.mjs';
 
 export function normalize(value) {
   return String(value ?? '')
@@ -56,7 +57,11 @@ export function normalizeSubject(raw) {
   };
 }
 
-export function upsertSubject(
+export function upsertSubject(db, raw, options) {
+  return transaction(db, () => writeSubject(db, raw, options));
+}
+
+function writeSubject(
   db,
   raw,
   {
@@ -114,6 +119,7 @@ export function upsertSubject(
   db.prepare('DELETE FROM subject_tags WHERE subject_id=?').run(id);
   for (const alias of new Set(s.aliases))
     db.prepare('INSERT INTO subject_aliases VALUES(?,?)').run(id, alias);
+  replaceTitleKeys(db, id, s.bangumiId, s.name, s.nameCn, s.aliases);
   for (const tag of new Set(s.tags.map(normalize).filter(Boolean)))
     db.prepare('INSERT INTO subject_tags VALUES(?,?)').run(id, tag);
   const rowid = db.prepare('SELECT rowid FROM subjects WHERE id=?').get(id).rowid;
@@ -149,6 +155,7 @@ export function upsertSubject(
     );
   if (!ratingsAccepted && savedRating?.source === 'api' && old)
     db.prepare('UPDATE subjects SET rank=? WHERE id=?').run(old.rank, id);
+  db.prepare('UPDATE catalog_refresh SET revision=revision+1 WHERE subject_id=?').run(id);
   return id;
 }
 
@@ -158,6 +165,8 @@ export function storeBundle(db, bundle, { sections = null, preserveEmptyRelation
       ? db.prepare('SELECT id FROM subjects WHERE bangumi_id=?').get(bundle.subject.id)?.id
       : upsertSubject(db, bundle.subject, { detailComplete: true });
     if (!id) throw new InputError('本地资料库中没有该作品');
+    if (sections)
+      db.prepare('UPDATE catalog_refresh SET revision=revision+1 WHERE subject_id=?').run(id);
     if (sections?.includes('ratings'))
       if (!storeRatings(db, id, bundle.subject, new Date().toISOString(), 'api'))
         throw new InputError('评分分布数据不完整');
@@ -171,7 +180,7 @@ export function storeBundle(db, bundle, { sections = null, preserveEmptyRelation
     }
     for (const ep of sections && !sections.includes('episodes') ? [] : bundle.episodes) {
       if (
-        !Number.isSafeInteger(ep.id) ||
+        !Number.isSafeInteger(ep?.id) ||
         ep.id < 1 ||
         !Number.isFinite(ep.sort) ||
         !Number.isInteger(ep.type)
@@ -238,7 +247,11 @@ export function storeBundle(db, bundle, { sections = null, preserveEmptyRelation
 }
 
 export function rebuildSubjectIndex(db, id) {
-  const subject = db.prepare('SELECT rowid,name,name_cn FROM subjects WHERE id=?').get(id);
+  return transaction(db, () => writeSubjectIndex(db, id));
+}
+
+function writeSubjectIndex(db, id) {
+  const subject = db.prepare('SELECT rowid,bangumi_id,name,name_cn FROM subjects WHERE id=?').get(id);
   if (!subject) throw new Error('Unknown subject');
   const tags = [
     ...new Set(
@@ -257,6 +270,7 @@ export function rebuildSubjectIndex(db, id) {
     .prepare('SELECT name FROM subject_aliases WHERE subject_id=?')
     .all(id)
     .map((row) => row.name);
+  replaceTitleKeys(db, id, subject.bangumi_id, subject.name, subject.name_cn, aliases);
   const value = normalize([subject.name, subject.name_cn, ...aliases, ...tags].join(' '));
   db.prepare('UPDATE subjects SET search_text=? WHERE id=?').run(value, id);
   db.prepare('DELETE FROM subject_search WHERE rowid=?').run(subject.rowid);
@@ -269,10 +283,12 @@ export function rebuildSubjectIndex(db, id) {
 
 export function storeTagSnapshot(db, id, source, tags, fetchedAt = new Date().toISOString()) {
   const values = [...new Set(tags.map((value) => normalize(value).trim()).filter(Boolean))];
-  db.prepare(
-    'INSERT INTO subject_tag_sets VALUES(?,?,?,?) ON CONFLICT(subject_id,source) DO UPDATE SET tags=excluded.tags,fetched_at=excluded.fetched_at',
-  ).run(id, source, JSON.stringify(values), fetchedAt);
-  rebuildSubjectIndex(db, id);
+  return transaction(db, () => {
+    db.prepare(
+      'INSERT INTO subject_tag_sets VALUES(?,?,?,?) ON CONFLICT(subject_id,source) DO UPDATE SET tags=excluded.tags,fetched_at=excluded.fetched_at',
+    ).run(id, source, JSON.stringify(values), fetchedAt);
+    writeSubjectIndex(db, id);
+  });
 }
 
 export class InputError extends Error {
@@ -294,7 +310,7 @@ export function searchCatalog(db, params) {
   const year = number('year', 1900, 2200, null),
     minScore = number('minScore', 0, 10, null),
     maxScore = number('maxScore', 0, 10, null),
-    minVotes = number('minVotes', 0, 1e9, q || voice ? null : 100);
+    minVotes = number('minVotes', 0, 1e9, voice && !q ? null : 100);
   const page = number('page', 1, 100000, 1),
     limit = number('limit', 1, 100, 20);
   if ([year, page, limit, minVotes].some((n) => n !== null && !Number.isInteger(n)))
@@ -323,15 +339,6 @@ export function searchCatalog(db, params) {
   if (category) {
     clauses.push('s.platform=?');
     args.push(category.name);
-  }
-  if (q) {
-    if ([...q].length >= 3) {
-      clauses.push('s.id IN (SELECT subject_id FROM subject_search WHERE text MATCH ?)');
-      args.push(`"${q.replaceAll('"', '""')}"`);
-    } else {
-      clauses.push("s.search_text LIKE ? ESCAPE '\\'");
-      args.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`);
-    }
   }
   if (voice) {
     clauses.push(`EXISTS (SELECT 1 FROM character_voices v JOIN persons p ON p.id=v.person_id
@@ -372,17 +379,89 @@ export function searchCatalog(db, params) {
     votes: 's.rating_count DESC,s.bangumi_id',
     name: 's.name_cn,s.name,s.bangumi_id',
   };
-  const sort = params.get('sort') || 'score';
-  if (!Object.hasOwn(sorts, sort)) throw new InputError('无效排序方式');
+  const sort = params.get('sort') || '';
+  if (sort && !Object.hasOwn(sorts, sort)) throw new InputError('无效排序方式');
   const where = clauses.join(' AND ');
+  const offset = (page - 1) * limit;
+  const response = { page, limit, scope: 'local-catalog', query: q };
+  if (q) {
+    const matching = titleMatches(db, q);
+    const from = `FROM (${matching.sql}) m JOIN subjects s ON s.id=m.subject_id WHERE ${where}`;
+    const bindings = [...matching.args, ...args];
+    const order = sort ? sorts[sort] : `m.match_rank,${sorts.votes}`;
+    const rows = db
+      .prepare(
+        `SELECT s.*,count(*) OVER () AS search_total ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      )
+      .all(...bindings, limit, offset);
+    // A page beyond the end has no row carrying the window count.
+    const total = rows[0]?.search_total ?? (offset
+      ? db.prepare(`SELECT count(*) AS total ${from}`).get(...bindings).total
+      : 0);
+    const items = rows.map(({ search_total, ...s }) => serialize(db, s));
+    return { items, total, ...response };
+  }
   const total = db
     .prepare(`SELECT count(*) AS total FROM subjects s WHERE ${where}`)
     .get(...args).total;
   const items = db
-    .prepare(`SELECT s.* FROM subjects s WHERE ${where} ORDER BY ${sorts[sort]} LIMIT ? OFFSET ?`)
-    .all(...args, limit, (page - 1) * limit)
+    .prepare(`SELECT s.* FROM subjects s WHERE ${where} ORDER BY ${sorts[sort || 'score']} LIMIT ? OFFSET ?`)
+    .all(...args, limit, offset)
     .map((s) => serialize(db, s));
-  return { items, total, page, limit, scope: 'local-catalog', query: q };
+  return { items, total, ...response };
+}
+
+export function searchCompanionCatalog(db, params) {
+  const exact = searchCatalog(
+    db,
+    new URLSearchParams({ q: params.get('q') || '', limit: '10', minVotes: '0' }),
+  );
+  if (exact.items.length || [...exact.query].length < 8) return exact;
+  const trigrams = (value) => {
+    const terms = normalize(value).match(/[\p{L}\p{N}]+/gu) || [];
+    return new Set(
+      terms.flatMap((term) => {
+        const letters = [...term];
+        return letters.slice(2).map((_, i) => letters.slice(i, i + 3).join(''));
+      }),
+    );
+  };
+  const wanted = [...trigrams(exact.query)];
+  if (wanted.length < 5) return exact;
+  const stride = Math.max(1, Math.ceil(wanted.length / 24));
+  const query = wanted
+    .filter((_, i) => i % stride === 0)
+    .map((term) => '"' + term + '"')
+    .join(' OR ');
+  const rows = db
+    .prepare(
+      `SELECT s.* FROM subject_search JOIN subjects s ON s.rowid=subject_search.rowid
+    WHERE subject_search MATCH ? AND s.nsfw=0 ORDER BY bm25(subject_search),s.bangumi_id LIMIT 100`,
+    )
+    .all(query);
+  const aliases = db.prepare('SELECT name FROM subject_aliases WHERE subject_id=?');
+  const scores = rows
+    .map((subject) => {
+      const score = Math.max(
+        ...[subject.name, subject.name_cn, ...aliases.all(subject.id).map((r) => r.name)].map(
+          (title) => {
+            const tokens = trigrams(title);
+            const hits = wanted.filter((term) => tokens.has(term)).length;
+            return hits >= Math.max(3, Math.ceil(wanted.length * 0.17))
+              ? hits / Math.sqrt(tokens.size * wanted.length)
+              : 0;
+          },
+        ),
+      );
+      return { subject, score };
+    })
+    .filter((item) => item.score >= 0.15)
+    .sort((a, b) => b.score - a.score);
+  return {
+    ...exact,
+    items: scores.slice(0, 10).map(({ subject }) => serialize(db, subject)),
+    total: scores.length,
+  };
 }
 
 export function listCatalogTags(db, params) {

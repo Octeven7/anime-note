@@ -34,10 +34,10 @@ const inviteConfig = () =>
     APP_ORIGIN: 'https://notes.example.com',
   });
 
-test('v16 migrates from empty and v12 databases and keeps local-user credential-free', () => {
+test('v20 migrates from empty and v12 databases and keeps local-user credential-free', () => {
   const empty = openDatabase(':memory:');
   try {
-    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 16);
+    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 20);
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='auth_sessions'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='invite_codes'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='account_credentials'").get());
@@ -59,6 +59,13 @@ test('v16 migrates from empty and v12 databases and keeps local-user credential-
     let db = openDatabase(file);
     db.exec(`
       PRAGMA foreign_keys=OFF;
+      DROP TABLE catalog_refresh;
+      DROP TABLE detail_failures;
+      DROP TABLE detail_cooldown;
+      DROP TABLE detail_recovery;
+      DROP TABLE subject_title_search;
+      DROP TABLE subject_title_keys;
+      DROP TABLE companion_batches;
       DROP TABLE bangumi_private_subjects;
       DROP TABLE bangumi_connections;
       DROP TABLE community_notifications;
@@ -73,12 +80,12 @@ test('v16 migrates from empty and v12 databases and keeps local-user credential-
       DROP TABLE invite_codes;
       DROP TABLE account_credentials;
       ALTER TABLE users DROP COLUMN role;
-      DELETE FROM schema_migrations WHERE version IN (13,14,15,16);
+      DELETE FROM schema_migrations WHERE version > 12;
       PRAGMA foreign_keys=ON;
     `);
     db.close();
     db = openDatabase(file);
-    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 16);
+    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 20);
     assert.equal(db.prepare('SELECT id FROM users').all().length, 1);
     assert.equal(db.prepare('SELECT count(*) n FROM account_credentials').get().n, 0);
     db.close();

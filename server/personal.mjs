@@ -18,7 +18,7 @@ const now = () => new Date().toISOString();
 const feelings = ['awful', 'weak', 'fair', 'good', 'masterpiece'];
 const trimWhitespace = (value) =>
   `trim(${value},char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))`;
-const meaningfulDraft = `(${trimWhitespace('d.title')}<>'' OR ${trimWhitespace('d.body')}<>'' OR d.feeling IS NOT NULL OR EXISTS(SELECT 1 FROM json_each(d.scenes) scene WHERE ${trimWhitespace("json_extract(scene.value,'$.text')")}<>'') OR n.published_revision_id IS NOT NULL)`;
+const meaningfulDraft = `(${trimWhitespace('d.title')}<>'' OR ${trimWhitespace('d.body')}<>'' OR d.feeling IS NOT NULL OR EXISTS(SELECT 1 FROM json_each(d.scenes) scene WHERE ${trimWhitespace("json_extract(scene.value,'$.text')")}<>'') OR n.published_revision_id IS NOT NULL OR (json_array_length(d.scenes)>0 AND EXISTS(SELECT 1 FROM companion_batches b WHERE b.note_id=n.id)))`;
 const revisionScore = (alias) =>
   `COALESCE(${alias}.score_snapshot,(SELECT o.score FROM overall_ratings o JOIN note_revisions scored ON scored.id=o.revision_id WHERE scored.note_id=${alias}.note_id AND scored.version<=${alias}.version ORDER BY scored.version DESC LIMIT 1))`;
 export function object(value, keys) {
@@ -69,7 +69,12 @@ export function validateContent(value, scope) {
   if (typeof isPublic !== 'boolean') throw new InputError('isPublic 必须是布尔值');
   if (!Array.isArray(scenes) || scenes.length > 50) throw new InputError('名场面最多 50 条');
   for (const s of scenes) {
-    object(s, ['time', 'text']);
+    object(s, ['time', 'text', 'sceneId']);
+    if (
+      s.sceneId !== undefined &&
+      (typeof s.sceneId !== 'string' || !/^capture-[a-f0-9-]{36}-\d+$/.test(s.sceneId))
+    )
+      throw new InputError('无效的名场面标识');
     if (
       typeof s.time !== 'string' ||
       normalizeTimestamp(s.time) === null ||
@@ -122,8 +127,20 @@ export function getNote(db, userId, id) {
   const e = n.episode_id
     ? db.prepare('SELECT sort,name,name_cn,type FROM episodes WHERE id=?').get(n.episode_id)
     : null;
+  const companion = db.prepare('SELECT images FROM companion_batches WHERE note_id=?').get(n.id);
+  const draftScenes = d ? JSON.parse(d.scenes) : [];
+  if (companion) {
+    for (const [index, image] of JSON.parse(companion.images).entries()) {
+      if (image.sceneId) continue;
+      const sceneId = 'capture-' + n.id.slice(5) + '-' + index;
+      if (draftScenes.some((scene) => scene.sceneId === sceneId)) continue;
+      const match = draftScenes.find((scene) => !scene.sceneId && scene.time === image.time);
+      if (match) match.sceneId = sceneId;
+    }
+  }
   return {
     id: n.id,
+    companion: !!companion,
     subjectId: n.subject_id,
     subjectTitle: s.name_cn || s.name,
     episodeId: n.episode_id,
@@ -137,7 +154,7 @@ export function getNote(db, userId, id) {
           body: d.body,
           title: d.title || '',
           feeling: d.feeling,
-          scenes: JSON.parse(d.scenes),
+          scenes: draftScenes,
           isPublic: !!d.is_public,
           visibility: d.is_public ? 'public' : d.followers ? 'followers' : 'private',
           spoiler: null,
@@ -179,6 +196,20 @@ export function noteMarksWatched(content) {
   );
 }
 
+export function noteRequestHash(subjectId, episodeId, scope, content, visibility) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        subjectId,
+        episodeId ?? null,
+        scope,
+        content,
+        ...(visibility === 'followers' ? [visibility] : []),
+      ]),
+    )
+    .digest('hex');
+}
+
 export function createNote(db, userId, input, { updateProgress = true } = {}) {
   object(input, [
     'subjectId',
@@ -205,17 +236,7 @@ export function createNote(db, userId, input, { updateProgress = true } = {}) {
   const c = validateContent({ ...input, isPublic: visibility === 'public' }, input.scope),
     key = input.idempotencyKey;
   if (key !== undefined) string(key, '幂等键', 128);
-  const hash = createHash('sha256')
-    .update(
-      JSON.stringify([
-        input.subjectId,
-        input.episodeId ?? null,
-        input.scope,
-        c,
-        ...(visibility === 'followers' ? [visibility] : []),
-      ]),
-    )
-    .digest('hex');
+  const hash = noteRequestHash(input.subjectId, input.episodeId, input.scope, c, visibility);
   return transaction(db, () => {
     if (key) {
       const previous = db
@@ -261,7 +282,11 @@ export function saveDraft(db, userId, id, input) {
       id,
       userId,
     );
-    if (n.scope === 'episode' && noteMarksWatched(c))
+    if (
+      n.scope === 'episode' &&
+      noteMarksWatched(c) &&
+      !db.prepare('SELECT 1 FROM companion_batches WHERE note_id=?').get(id)
+    )
       markEpisodes(db, userId, n.subject_id, n.episode_id, true);
     return getNote(db, userId, id);
   });
@@ -277,8 +302,11 @@ export function publishNote(
   return transaction(db, () => {
     const n = ownNote(db, userId, id);
     version(n, input.expectedVersion);
-    const c = getNote(db, userId, id).draft;
+    const note = getNote(db, userId, id);
+    const c = note.draft;
     if (!c) throw new InputError('没有可发布的草稿');
+    const privateCapture = note.companion && c.visibility === 'private';
+    const hasScene = (s) => s.text.trim() || (privateCapture && s.time);
     if ((!allowPublic && c.isPublic) || (!allowFollowers && c.visibility === 'followers'))
       throw new ServiceError(403, '邀请制内测暂不开放公开发布', 'FEATURE_DISABLED');
     if (
@@ -293,11 +321,11 @@ export function publishNote(
       !c.title.trim() &&
       !c.body.trim() &&
       !c.feeling &&
-      !c.scenes.some((s) => s.text.trim()) &&
+      !c.scenes.some(hasScene) &&
       input.score === undefined
     )
       throw new InputError('不能发布空白记录');
-    if (c.scenes.some((s) => !s.text.trim())) throw new InputError('名场面描述不能为空');
+    if (c.scenes.some((s) => !hasScene(s))) throw new InputError('名场面描述不能为空');
     if (c.visibility !== 'private' && typeof input.spoiler !== 'boolean')
       throw new InputError('公开发布必须重新声明有无剧透');
     if (input.spoiler !== undefined && typeof input.spoiler !== 'boolean')

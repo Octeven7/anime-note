@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { openDatabase } from './database.mjs';
 import { BangumiClient, UpstreamError } from './bangumi.mjs';
-import { getSubject, upsertSubject } from './catalog.mjs';
-import { syncCatalogDetails } from './catalog-detail-sync.mjs';
+import { getSubject, storeBundle, upsertSubject } from './catalog.mjs';
+import { detailSyncStatus, syncCatalogDetails } from './catalog-detail-sync.mjs';
 
 function raw(id, votes) {
   return { id, type: 2, name: `作品 ${id}`, rating: { total: votes } };
@@ -13,6 +16,101 @@ function raw(id, votes) {
 function bundle(id) {
   return { subject: { ...raw(id, 1), tags: ['恋爱'] }, episodes: [], characters: [], persons: [] };
 }
+
+function refreshBundle(id) {
+  const fresh = bundle(id);
+  fresh.subject.rating = {
+    total: 1,
+    count: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, Number(i === 9)])),
+  };
+  return fresh;
+}
+
+test('周期刷新覆盖已补齐条目，重启后按最早到期顺序继续', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dango-catalog-refresh-'));
+  const file = join(dir, 'catalog.sqlite');
+  let db = openDatabase(file);
+  let time = 86_400_000;
+  const refreshMs = 20 * 3600000;
+  const options = { refreshMs, now: () => time, limit: 1 };
+  const calls = [];
+  const client = { subjectBundle: async (id) => {
+    calls.push(id);
+    return refreshBundle(id);
+  } };
+  try {
+    storeBundle(db, refreshBundle(2));
+    storeBundle(db, refreshBundle(1));
+    upsertSubject(db, { ...raw(3, 20), nsfw: true });
+    assert.equal((await syncCatalogDetails(db, db, client, options)).fresh24h, 1);
+    db.close();
+    db = openDatabase(file);
+    time += 30000;
+    const finished = await syncCatalogDetails(db, db, client, options);
+    assert.deepEqual([finished.total, finished.fresh24h, finished.remaining], [2, 2, 0]);
+    assert.equal((await syncCatalogDetails(db, db, client, options)).processed, 0);
+    time += refreshMs - 30000;
+    assert.equal((await syncCatalogDetails(db, db, client, options)).succeeded, 1);
+    assert.deepEqual(calls, [1, 2, 1]);
+    time += 4 * 3600000 + 30000;
+    assert.equal(detailSyncStatus(db, db, time, refreshMs).fresh24h, 1);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('周期任务保留不可访问作品和并发更新，并在限流冷却后继续', async () => {
+  const db = openDatabase(':memory:');
+  let time = 86_400_000;
+  const options = { refreshMs: 3600000, now: () => time, random: () => 0 };
+  const calls = [];
+  const client = { subjectBundle: async (id) => {
+    calls.push(id);
+    if (id === 1) throw new UpstreamError('不可访问', 404);
+    if (id === 2 && calls.length === 2) {
+      upsertSubject(db, { ...raw(id, 100), name: '管理员已更新' });
+    }
+    if (id === 3 && calls.length === 3)
+      throw new UpstreamError('限流', 429, { retryAt: time + 120000 });
+    return refreshBundle(id);
+  } };
+  try {
+    const first = storeBundle(db, refreshBundle(1));
+    const second = storeBundle(db, refreshBundle(2));
+    storeBundle(db, refreshBundle(3));
+    const paused = await syncCatalogDetails(db, db, client, options);
+    assert.equal(paused.unavailable, 1);
+    assert.equal(paused.fresh24h, 0);
+    assert.equal(paused.cooldown.until, time + 120000);
+    assert.equal(getSubject(db, second).name, '管理员已更新');
+    assert.equal(getSubject(db, first).name, '作品 1');
+    assert.equal((await syncCatalogDetails(db, db, client, options)).processed, 0);
+    time += 120000;
+    const resumed = await syncCatalogDetails(db, db, client, options);
+    assert.equal(resumed.fresh24h, 2);
+    assert.deepEqual(calls, [1, 2, 3, 2, 3]);
+  } finally {
+    db.close();
+  }
+});
+
+test('周期任务完整资料未能保存时不记录成功，保留之前的资料', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    const id = storeBundle(db, refreshBundle(1));
+    const broken = refreshBundle(1);
+    broken.subject.name = '无效更新';
+    broken.episodes = [{ id: -1 }];
+    const result = await syncCatalogDetails(db, db, { subjectBundle: async () => broken }, {
+      now: () => 86_400_000, refreshMs: 3600000,
+    });
+    assert.deepEqual([result.failed, result.fresh24h, result.waiting], [1, 0, 1]);
+    assert.equal(getSubject(db, id).name, '作品 1');
+  } finally {
+    db.close();
+  }
+});
 
 test('优先补热门作品，续跑跳过已完成条目和限制条目，并保留空响应对应的归档关联', async () => {
   const db = openDatabase(':memory:');

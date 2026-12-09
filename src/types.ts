@@ -7,6 +7,7 @@ export const feelings: { value: Feeling; label: string }[] = [
   { value: 'masterpiece', label: '神回' },
 ];
 export interface Scene {
+  sceneId?: string;
   time: string;
   text: string;
 }
@@ -64,6 +65,7 @@ export interface Subject {
   persons?: { id: string; name: string; relation: string }[];
 }
 export interface Note {
+  companion?: boolean;
   id: string;
   subjectId: string;
   subjectTitle: string;

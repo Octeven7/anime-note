@@ -630,3 +630,53 @@
 .share-preview.is-loading .share-canvas {
   opacity: 0.45;
 }
+
+/* 团子陪看截图：与名场面描述列对齐，描边与输入框一致，私密标记贴在图角 */
+.scene-shot {
+  position: relative;
+  width: min(calc(100% - 96px - 8px - 44px - 8px), 360px);
+  margin: 8px 0 4px calc(96px + 8px);
+  padding: 0;
+}
+.scene-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 12px;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.scene-shot-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px;
+  border: 1.5px solid rgb(var(--outline));
+  border-radius: 7px;
+  background: var(--yellow-soft);
+  color: var(--on-sticker);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 18px;
+}
+@media (max-width: 760px) {
+  .scene-shot {
+    width: min(calc(100% - 80px - 8px - 44px - 8px), 360px);
+    margin-left: calc(80px + 8px);
+  }
+}
+@media (max-width: 480px) {
+  /* 标题、已看和陪看挤不下时，按钮换到下一行靠右 */
+  .episode-heading {
+    flex-wrap: wrap;
+  }
+  .episode-heading-text {
+    flex-basis: calc(100% - 90px);
+  }
+  .episode-heading .watched-button {
+    margin-left: auto;
+  }
+}

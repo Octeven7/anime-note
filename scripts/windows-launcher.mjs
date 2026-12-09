@@ -54,7 +54,7 @@ async function start() {
     }
 
     if (!child) {
-      console.log('Starting Paper Screen in the background ...');
+      console.log('Starting Dango Note in the background ...');
       mkdirSync(join(root, '.local'), { recursive: true });
       const output = openSync(log, 'a');
       try {

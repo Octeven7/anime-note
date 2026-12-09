@@ -43,3 +43,5 @@
 [去团子手记看看](https://dangonote.com/)
 
 番剧资料与放送信息来自 [Bangumi](https://bgm.tv/)。自建与维护见 [项目维护文档](server/README.md)。
+
+项目协作见 [项目状态、问题与功能清单](project-docs/STATUS.md) 和 [Agent 交接](project-docs/handoffs/README.md)。

@@ -112,7 +112,7 @@ if (mode === '--status') {
       signal: controller.signal,
       intervalMs: Math.max(10, Math.min(4000, Number(base.intervalMs) || 10)),
       userAgent:
-        process.env.BANGUMI_USER_AGENT || 'paper-screen/0.2.0',
+        process.env.BANGUMI_USER_AGENT || 'DangoNote',
       onProgress: (progress) => {
         publish({ state: 'running', ...cumulative(progress) });
         if (progress.processed % 100 === 0)

@@ -45,7 +45,7 @@ export async function startDev() {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid API_PORT');
     if (port === webPort) throw new Error('WEB_PORT and API_PORT must be different');
     const url = `http://127.0.0.1:${webPort}/`;
-    console.log(`Starting Paper Screen at ${url} ...`);
+    console.log(`Starting Dango Note at ${url} ...`);
     step = 'opening the SQLite database';
     db = openDatabase();
     step = `starting the API on 127.0.0.1:${port}`;

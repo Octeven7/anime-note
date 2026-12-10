@@ -18,6 +18,207 @@ const config = () =>
     AUTH_ALLOW_INSECURE_LOOPBACK: 'true',
   });
 
+test('public email enrollment, existing-account binding, and password reset keep tokens and accounts isolated', async () => {
+  let time = Date.now();
+  const messages = [];
+  const { db, request, cookie, close } = await setup({
+    publicSignupEnabled: true,
+    emailOptions: {
+      apiKey: 'fake-resend-key',
+      from: 'Test <accounts@mail.example.com>',
+      now: () => time,
+      fetchImpl: async (url, options) => {
+        assert.equal(url, 'https://api.resend.com/emails');
+        const body = JSON.parse(options.body);
+        const link = new URL(body.text.split('\n\n')[1]);
+        assert.equal(link.origin, ADMIN_ORIGIN);
+        assert.equal(link.search, '');
+        const params = new URLSearchParams(link.hash.split('?')[1]);
+        messages.push({
+          email: body.to[0],
+          token: params.get('token'),
+          intent: params.get('intent'),
+        });
+        return Response.json({ id: 'mock' });
+      },
+    },
+  });
+  const call = (path, body, session, origin = ADMIN_ORIGIN) =>
+    request(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      body,
+      headers: {
+        Origin: origin,
+        ...(session ? { Cookie: cookie(session), 'X-Expected-User-Id': session.body.user.id } : {}),
+      },
+    });
+  const registerPath = '/api/auth/register';
+  const recoveryPath = '/api/auth/password-reset';
+  const bindPath = '/api/me/account/email';
+  const email = 'first@example.com';
+  const fields = { username: 'first_user', password: PASSWORD, confirmPassword: PASSWORD };
+  try {
+    assert.deepEqual((await call('/api/auth/email/status')).body, {
+      emailEnabled: true,
+      publicRegistrationEnabled: true,
+    });
+    assert.equal(
+      (await call(registerPath + '/request', { email }, null, 'https://elsewhere.example')).status,
+      403,
+    );
+    assert.equal(
+      (await call(registerPath + '/request', { email: 'FIRST@example.COM' })).status,
+      202,
+    );
+    assert.equal((await call(registerPath + '/request', { email })).status, 202);
+    assert.equal(messages.length, 1);
+    const registration = messages[0];
+    assert.equal(registration.email, email);
+    assert.equal(registration.intent, 'register');
+    assert.equal(db.prepare('SELECT count(*) n FROM account_credentials').get().n, 1);
+    const tokenHash = db.prepare('SELECT token_hash FROM auth_email_challenges').get().token_hash;
+    assert.match(tokenHash, /^[a-f0-9]{64}$/);
+    assert.notEqual(tokenHash, registration.token);
+    const registerBody = { ...fields, token: registration.token };
+    assert.equal(
+      (await call(registerPath + '/confirm', { ...registerBody, username: 'root_admin' })).body
+        .code,
+      'USERNAME_TAKEN',
+    );
+    assert.equal(
+      (
+        await call(recoveryPath + '/confirm', {
+          token: registration.token,
+          newPassword: PASSWORD,
+          confirmNewPassword: PASSWORD,
+        })
+      ).body.code,
+      'INVALID_EMAIL_TOKEN',
+    );
+    const registrations = await Promise.all([
+      call(registerPath + '/confirm', registerBody),
+      call(registerPath + '/confirm', { ...registerBody, username: 'second_user' }),
+    ]);
+    const created = registrations.find((response) => response.status === 201);
+    assert.ok(created);
+    assert.equal(created.body.user.role, 'member');
+    assert.equal(registrations.find((r) => r.status !== 201).body.code, 'INVALID_EMAIL_TOKEN');
+    assert.equal((await call(bindPath, undefined, created)).body.email, email);
+    assert.equal(
+      (await call(registerPath + '/confirm', registerBody)).body.code,
+      'INVALID_EMAIL_TOKEN',
+    );
+    assert.equal(db.prepare('SELECT count(*) n FROM account_credentials').get().n, 2);
+
+    const admin = await call('/api/auth/login', { username: 'root_admin', password: PASSWORD });
+    assert.equal(admin.status, 200);
+    assert.equal((await call(bindPath, undefined, admin)).body.email, null);
+    const adminEmail = 'admin-test@example.com';
+    assert.equal(
+      (
+        await call(
+          bindPath + '/request',
+          { email: adminEmail, password: 'incorrect password' },
+          admin,
+        )
+      ).status,
+      401,
+    );
+    assert.equal(messages.length, 1);
+    assert.equal(
+      (await call(bindPath + '/request', { email: adminEmail, password: PASSWORD }, admin)).status,
+      202,
+    );
+    const binding = { token: messages.at(-1).token };
+    assert.equal(
+      (await call(bindPath + '/confirm', binding, created)).body.code,
+      'INVALID_EMAIL_TOKEN',
+    );
+    assert.equal((await call(bindPath + '/confirm', binding, admin)).body.email, adminEmail);
+    assert.equal(
+      (
+        await call(
+          bindPath + '/request',
+          { email: 'another@example.com', password: PASSWORD },
+          admin,
+        )
+      ).body.code,
+      'EMAIL_ALREADY_BOUND',
+    );
+
+    time += 61_000;
+    const unknown = await call(recoveryPath + '/request', { email: 'unknown@example.com' });
+    const known = await call(recoveryPath + '/request', { email });
+    assert.equal(known.status, unknown.status);
+    assert.deepEqual(known.body, unknown.body);
+    assert.equal(messages.length, 3);
+    const firstReset = messages.at(-1).token;
+    time += 61_000;
+    await call(recoveryPath + '/request', { email });
+    const reset = {
+      token: messages.at(-1).token,
+      newPassword: 'a new private test password',
+      confirmNewPassword: 'a new private test password',
+    };
+    const recovered = await call(recoveryPath + '/confirm', reset);
+    assert.deepEqual(recovered.body, { changed: true, username: created.body.user.username });
+    assert.equal(
+      (await call(recoveryPath + '/confirm', { ...reset, token: firstReset })).body.code,
+      'INVALID_EMAIL_TOKEN',
+    );
+    assert.equal((await call('/api/auth/session', undefined, created)).body.user, null);
+    assert.equal(
+      (await call('/api/auth/session', undefined, admin)).body.user.username,
+      'root_admin',
+    );
+    assert.equal(
+      (await call('/api/auth/login', { username: created.body.user.username, password: PASSWORD }))
+        .status,
+      401,
+    );
+    assert.equal(
+      (
+        await call('/api/auth/login', {
+          username: created.body.user.username,
+          password: reset.newPassword,
+        })
+      ).status,
+      200,
+    );
+
+    await call(registerPath + '/request', { email: 'expires@example.com' });
+    time += 31 * 60_000;
+    assert.equal(
+      (await call(registerPath + '/confirm', { ...fields, token: messages.at(-1).token })).body
+        .code,
+      'INVALID_EMAIL_TOKEN',
+    );
+  } finally {
+    await close();
+  }
+});
+
+test('public registration stays closed without delivery configuration', async () => {
+  const { request, close } = await setup({
+    publicSignupEnabled: true,
+    emailOptions: { apiKey: '', from: '' },
+  });
+  try {
+    assert.deepEqual((await request('/api/auth/email/status')).body, {
+      emailEnabled: false,
+      publicRegistrationEnabled: false,
+    });
+    const response = await request('/api/auth/register/request', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { email: 'test@example.com' },
+    });
+    assert.equal(response.status, 403);
+  } finally {
+    await close();
+  }
+});
+
 test('community audience, reactions, profiles and account deletion stay bound to the active account', async () => {
   const { db, request, cookie, close, sid } = await setup({ communityEnabled: true });
   try {
@@ -247,7 +448,13 @@ test('community audience, reactions, profiles and account deletion stay bound to
     await close();
   }
 });
-async function setup({ communityEnabled = false, clientOverrides = {}, bangumiOptions } = {}) {
+async function setup({
+  communityEnabled = false,
+  clientOverrides = {},
+  bangumiOptions,
+  emailOptions,
+  publicSignupEnabled = false,
+} = {}) {
   const db = openDatabase(':memory:');
   const sid = storeBundle(db, {
     subject: { id: 1, type: 2, name: '测试动画', date: '2023-01-01' },
@@ -276,9 +483,10 @@ async function setup({ communityEnabled = false, clientOverrides = {}, bangumiOp
   const app = createApp({
     db,
     client,
-    config: { ...config(), communityEnabled },
+    config: { ...config(), communityEnabled, publicSignupEnabled },
     authOptions: { kdfOptions: FAST_KDF },
     bangumiOptions,
+    emailOptions,
     posterOptions: {
       cacheDir: null,
       fetchImpl: async () => {

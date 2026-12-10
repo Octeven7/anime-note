@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 21;
+export const SUPPORTED_SCHEMA_VERSION = 22;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -244,6 +244,10 @@ function inspectAppDatabase(db, { exitCode, label }) {
     throw fail(exitCode, `无法读取${label}的表结构`, { cause: error });
   }
   const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
+  if (version >= 22) {
+    for (const name of ['account_emails', 'auth_email_challenges', 'auth_email_deliveries'])
+      if (!tables.has(name)) missing.push(name);
+  }
   if (version >= 21) {
       for (const name of ['bangumi_watched_retries', 'bangumi_rating_retries', 'catalog_score_order'])
       if (!tables.has(name)) missing.push(name);

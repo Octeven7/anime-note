@@ -26,6 +26,9 @@ export type ApiCode =
   | 'NOT_FOUND'
   | 'USERNAME_TAKEN'
   | 'RATE_LIMITED'
+  | 'INVALID_EMAIL_TOKEN'
+  | 'EMAIL_ALREADY_BOUND'
+  | 'EMAIL_UNAVAILABLE'
   | (string & {});
 export class ApiError extends Error {
   constructor(
@@ -168,6 +171,70 @@ export function changePassword(
     accountId,
   });
 }
+/** 邮箱功能开关：emailEnabled 控制绑定和找回，publicRegistrationEnabled 控制自助注册。 */
+export interface EmailStatus {
+  emailEnabled: boolean;
+  publicRegistrationEnabled: boolean;
+}
+export const emailDisabled: EmailStatus = { emailEnabled: false, publicRegistrationEnabled: false };
+export function getEmailStatus(signal?: AbortSignal) {
+  return api<EmailStatus>('/api/auth/email/status', { signal });
+}
+/** 发信类接口统一返回 202，不区分邮箱是否已注册或已绑定。 */
+export function requestRegistration(email: string) {
+  return api<{ accepted: true }>('/api/auth/register/request', { method: 'POST', body: { email } });
+}
+export function confirmRegistration(body: {
+  token: string;
+  username: string;
+  displayName?: string;
+  password: string;
+  confirmPassword: string;
+}) {
+  return api<Session>('/api/auth/register/confirm', { method: 'POST', body });
+}
+export function requestPasswordReset(email: string) {
+  return api<{ accepted: true }>('/api/auth/password-reset/request', {
+    method: 'POST',
+    body: { email },
+  });
+}
+export function confirmPasswordReset(body: {
+  token: string;
+  newPassword: string;
+  confirmNewPassword: string;
+}) {
+  return api<{ changed: true; username: string }>('/api/auth/password-reset/confirm', {
+    method: 'POST',
+    body,
+  });
+}
+export interface AccountEmail {
+  email: string | null;
+  emailEnabled: boolean;
+}
+export function getAccountEmail(accountId: string | null, signal?: AbortSignal) {
+  return api<AccountEmail>('/api/me/account/email', { accountId, signal });
+}
+export function requestEmailBinding(
+  accountId: string | null,
+  body: { email: string; password: string },
+) {
+  return api<{ accepted: true }>('/api/me/account/email/request', {
+    method: 'POST',
+    body,
+    accountId,
+  });
+}
+export function confirmEmailBinding(accountId: string | null, token: string) {
+  return api<AccountEmail>('/api/me/account/email/confirm', {
+    method: 'POST',
+    body: { token },
+    accountId,
+  });
+}
+/** 邮件发出后的统一提示：不透露邮箱是否存在。 */
+export const EMAIL_SENT_HINT = '如果几分钟内没收到，请检查垃圾邮件，或约一分钟后重新发送。';
 /** 与服务端一致的新密码规则：至少 8 个 Unicode 码点，最多 512 个 UTF-8 字节，原样比较。 */
 export function newPasswordProblem(password: string) {
   if ([...password].length < 8) return '密码至少 8 个字符。';

@@ -91,12 +91,16 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version === 20) {
+  if (version === 20 || version === 21) {
     try {
       version = transaction(db, () => {
         if (applied() === 20)
           db.exec(
             readFileSync(new URL('./migrations/021_watched_retries.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 21)
+          db.exec(
+            readFileSync(new URL('./migrations/022_account_email.sql', import.meta.url), 'utf8'),
           );
         return applied();
       });
@@ -105,7 +109,7 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 21) {
+  if (version !== 22) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

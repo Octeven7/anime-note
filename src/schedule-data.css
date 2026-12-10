@@ -814,6 +814,92 @@
   padding: 0 14px;
   font-weight: 400;
 }
+/* 邮箱注册、找回密码与邮件链接确认 */
+.login-forgot {
+  align-self: flex-end;
+  margin-top: -8px;
+  font-size: 13px;
+}
+.login-alt {
+  align-self: center;
+  font-size: 14px;
+}
+.login-note {
+  margin: 0;
+  text-align: center;
+}
+.email-request,
+.email-confirm-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.email-request > p,
+.email-confirm-form > p,
+.email-confirm p {
+  margin: 0;
+  line-height: 1.6;
+}
+.email-confirm-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.email-confirm-lead svg {
+  flex: none;
+  margin-top: 2px;
+  color: rgb(var(--brand));
+}
+.email-sent,
+.email-confirm-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.email-sent p,
+.email-confirm-done p {
+  margin: 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.email-sent-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 16px;
+  background: var(--green-soft);
+  color: var(--on-sticker);
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.email-sent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 16px;
+}
+.email-confirm-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.email-confirm-links a {
+  color: rgb(var(--brand));
+}
+.email-confirm-expired {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.recovery-email strong {
+  overflow-wrap: anywhere;
+}
 
 /* ---------- 通知铃铛与通知页 ---------- */
 .bell-button {

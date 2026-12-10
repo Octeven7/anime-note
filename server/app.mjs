@@ -42,6 +42,7 @@ import {
   revokeUnusedInvite,
 } from './auth.mjs';
 import { shareCardData } from './share-card.mjs';
+import { accountEmailService } from './auth-email.mjs';
 import * as community from './community.mjs';
 
 const MAX_BODY = 4096;
@@ -60,6 +61,9 @@ const AUTH_ERROR_CODES = new Set([
   'FEATURE_DISABLED',
   'NOT_FOUND',
   'USERNAME_TAKEN',
+  'INVALID_EMAIL_TOKEN',
+  'EMAIL_ALREADY_BOUND',
+  'EMAIL_UNAVAILABLE',
   'RATE_LIMITED',
   'HOST_FORBIDDEN',
   'IMPORT_PREVIEW_STALE',
@@ -104,9 +108,11 @@ export function createApp({
   config,
   authOptions,
   bangumiOptions,
+  emailOptions,
 }) {
   const runtime = completeRuntimeConfig(config);
   const auth = createAuthService(db, { ...authOptions, config: runtime });
+  const accountEmail = accountEmailService(db, auth, emailOptions);
   const communityEnabled = runtime.mode === 'invite' && runtime.communityEnabled;
   function requireCommunity() {
     if (!communityEnabled)
@@ -295,6 +301,39 @@ export function createApp({
           }
           const payload = auth.sessionResponse(req);
           send(res, 200, payload);
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/auth/email/status') {
+          send(res, 200, accountEmail.status());
+          return;
+        }
+        const publicEmail = url.pathname.match(
+          /^\/api\/auth\/(register|password-reset)\/(request|confirm)$/,
+        );
+        if (publicEmail) {
+          if (req.method !== 'POST') {
+            send(res, 405, { error: '请求方法不允许', code: 'METHOD_NOT_ALLOWED' });
+            return;
+          }
+          const [, flow, action] = publicEmail;
+          const body = await readJson(req, AUTH_BODY);
+          if (action === 'request') {
+            if (flow === 'register') await accountEmail.requestRegistration(body);
+            else await accountEmail.requestReset(body);
+            send(res, 202, { accepted: true });
+          } else if (flow === 'register') {
+            const result = await accountEmail.confirmRegistration(
+              body,
+              requestSessionToken(req, runtime),
+            );
+            res.setHeader('Set-Cookie', auth.cookieFor(result.token));
+            send(res, 201, { mode: 'invite', user: result.user });
+          } else {
+            const previous = auth.sessionFromRequest(req)?.user.id;
+            const { username, userId } = await accountEmail.confirmReset(body);
+            if (previous === userId) res.setHeader('Set-Cookie', auth.clearCookie());
+            send(res, 200, { changed: true, username });
+          }
           return;
         }
         if (url.pathname === '/api/auth/redeem' || url.pathname === '/api/auth/login') {
@@ -570,6 +609,21 @@ export function createApp({
           const token = await auth.changePassword(body, me.token);
           res.setHeader('Set-Cookie', auth.cookieFor(token));
           send(res, 200, { changed: true });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/me/account/email') {
+          send(res, 200, accountEmail.profile(me.userId));
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/account/email/request') {
+          const body = await readPersonalJson(req, me, AUTH_BODY);
+          await accountEmail.requestBinding(me.userId, body, () => revalidatePersonal(req, me));
+          send(res, 202, { accepted: true });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/account/email/confirm') {
+          const body = await readPersonalJson(req, me, AUTH_BODY);
+          send(res, 200, accountEmail.confirmBinding(me.userId, body));
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/me/account/delete') {
@@ -1031,6 +1085,7 @@ export function createApp({
     watchedTimer.unref();
     try {
       auth.cleanup();
+      accountEmail.cleanup();
     } catch (error) {
       console.error('Auth cleanup failed:', error.message);
     }
@@ -1038,6 +1093,7 @@ export function createApp({
       () => {
         try {
           auth.cleanup();
+        accountEmail.cleanup();
         } catch (error) {
           console.error('Auth cleanup failed:', error.message);
         }

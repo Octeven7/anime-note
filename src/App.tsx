@@ -24,6 +24,8 @@ import { ErrorNotice } from './components/common';
 import { Bubbles, DangoLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
+import EmailConfirm from './EmailConfirm';
+import { readPendingLink, useEmailStatus } from './lib/account-email';
 import { Welcome, welcomeSeen } from './components/Welcome';
 import NotificationsPage from './NotificationsPage';
 import ProfilePage from './ProfilePage';
@@ -162,11 +164,12 @@ export default function App() {
     { ...personalScope, enabled: personalScope.enabled && account.mode === 'invite' },
   );
   const unread = notices.data?.unreadCount ?? 0;
+  const emailStatus = useEmailStatus();
   // 首登引导：账号就绪且本机未记过完成或跳过时主动打开一次；帮助按钮和页脚可随时重开。
   const [welcome, setWelcome] = useState(false);
   const welcomeAccount = account.canPersonal ? account.accountId : undefined;
   useEffect(() => {
-    if (welcomeAccount === undefined || path === '/login') return;
+    if (welcomeAccount === undefined || path === '/login' || path === '/auth/email') return;
     if (!welcomeSeen(welcomeAccount)) setWelcome(true);
   }, [welcomeAccount, path]);
   let legacyNotice = false;
@@ -335,7 +338,20 @@ export default function App() {
         ) : path === '/schedule' ? (
           <Schedule revision={revision} onChanged={reload} />
         ) : path === '/login' ? (
-          <LoginPage onDone={() => navigate('/library')} />
+          <LoginPage
+            key={query}
+            query={query}
+            onDone={() =>
+              navigate(
+                // 绑定邮箱的链接要求先登录，登录后回到确认页继续。
+                new URLSearchParams(query).get('next') === 'email' && readPendingLink('bind')
+                  ? '/auth/email?intent=bind'
+                  : '/library',
+              )
+            }
+          />
+        ) : path === '/auth/email' ? (
+          <EmailConfirm key={query} query={query} navigate={navigate} />
         ) : path === '/notifications' ? (
           <NotificationsPage onRead={() => setNoticeNonce((n) => n + 1)} />
         ) : profileId ? (
@@ -356,7 +372,12 @@ export default function App() {
             {APP_VERSION && <span className="site-version">{APP_VERSION}</span>}
           </span>
           <span>
-            {account.mode === 'local' ? '个人本机版' : '邀请制内测'} · 资料来自{' '}
+            {account.mode === 'local'
+              ? '个人本机版'
+              : emailStatus.publicRegistrationEnabled
+                ? '公开测试'
+                : '邀请制内测'}{' '}
+            · 资料来自{' '}
             <a href="https://bgm.tv" target="_blank" rel="noreferrer">
               Bangumi
             </a>{' '}

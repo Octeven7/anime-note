@@ -78,6 +78,27 @@ type ApiFailure = { error: string; code?: string }
 
 `GET /api/me/stats?year=2026` 返回 `{ year, total, distribution, masterpieceRanking }`。年份默认当前 UTC 年。每集取当年最近更新的、带观感的未删除记录。榜单按神回集数排序，每项含 `subjectId`、`title`、`count`。
 
+## 公开注册与账号邮箱
+
+数据库 v22 增加可选找回邮箱。自助注册只在邀请环境启用，与原邀请码入口并存。旧账号继续用用户名和密码登录，可在登录后绑定一个找回邮箱。邮箱仅向账号本人显示。已绑定的邮箱暂时没有自助更换入口。
+
+| 接口 | 请求 | 成功结果 |
+| --- | --- | --- |
+| `GET /api/auth/email/status` | 无 | `{ emailEnabled, publicRegistrationEnabled }` |
+| `POST /api/auth/register/request` | `{ email }` | `202 { accepted: true }` |
+| `POST /api/auth/register/confirm` | `{ token, username, displayName?, password, confirmPassword }` | `201 { mode: "invite", user }`，签发登录 Cookie |
+| `GET /api/me/account/email` | 会话和 `X-Expected-User-Id` | `{ email, emailEnabled }`，未绑定时邮箱为 `null` |
+| `POST /api/me/account/email/request` | `{ email, password }`，使用当前账号密码 | `202 { accepted: true }` |
+| `POST /api/me/account/email/confirm` | `{ token }`，使用发起绑定的同一账号 | `200 { email, emailEnabled }` |
+| `POST /api/auth/password-reset/request` | `{ email }` | `202 { accepted: true }` |
+| `POST /api/auth/password-reset/confirm` | `{ token, newPassword, confirmNewPassword }` | `200 { changed: true, username }`，该账号所有旧会话失效 |
+
+- 邮件打开 `/#/auth/email?intent=register|bind|reset&token=…`。前端接收此 hash 路由，解析 `intent` 和 `token`。注册确认页面收集用户名、可选显示名、密码与确认密码，提交后更新会话及进入首登引导。邮箱验证放在设置用户名和密码之前，避免他人替用户填写邮箱并预设密码。
+- 绑定确认页面要求先登录发起绑定的同一账号。短期在页面流程内保留确认地址，以便用户登录后返回。密码重置页面输入两次新密码，完成后前往登录，可用响应里的 `username` 预填。处理完成后清掉地址中的令牌。令牌经 POST 正文提交，打开链接本身不会消耗令牌。
+- 发信入口的 `202` 表示请求已受理。对注册已使用的邮箱或找回未绑定的邮箱使用相同提示，告知可检查垃圾邮件或约一分钟后重试。遇到 `429` 按 `Retry-After` 提示。
+- 注册和绑定链接有效期 30 分钟，重置链接有效期 15 分钟。遇到 `INVALID_EMAIL_TOKEN` 提供重新申请入口。用户名冲突 `USERNAME_TAKEN` 可继续用当前有效链接修改。绑定时还可能返回 `EMAIL_ALREADY_BOUND` 或 `EMAIL_UNAVAILABLE`。
+- 通过状态开关分别显示自助注册、邮箱绑定和找回入口。邮箱不会进入公开资料或会话响应。既有登录和邀请码兑换接口保持兼容。
+
 ## 社区接口
 
 邀请环境通过 `APP_COMMUNITY_ENABLED=true` 开启社区接口。默认关闭，私密发布、年度统计和账号注销仍可用。所有个人路径继续遵循账号头、JSON 和同源约定。支持个性化的公共路径带账号头时也执行会话与账号匹配。

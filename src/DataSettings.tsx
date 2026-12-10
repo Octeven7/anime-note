@@ -9,6 +9,7 @@ import {
   UserX,
   ExternalLink,
   Share2,
+  Mail,
 } from 'lucide-react';
 import {
   api,
@@ -20,7 +21,11 @@ import {
   newPasswordProblem,
   rateLimitMessage,
   isApiCode,
+  getAccountEmail,
+  requestEmailBinding,
+  EMAIL_SENT_HINT,
 } from './lib/api';
+import { useEmailStatus } from './lib/account-email';
 import { legacyBackup, readLegacyBrowser, validateLegacyFile } from './lib/legacy';
 import type { Page, Subject } from './types';
 import {
@@ -239,6 +244,7 @@ export default function DataSettings({
             退出登录
           </Button>
           <ChangePassword accountId={account.accountId} />
+          <RecoveryEmail />
           <DeleteAccount />
           {account.user.role === 'admin' && (
             <Button variant="outline" asChild>
@@ -548,6 +554,140 @@ export default function DataSettings({
         <Empty title="登录后管理自己的记录" description="统计、备份和回收站都跟随账号。" />
       )}
     </section>
+  );
+}
+
+/** 找回邮箱：未绑定时用当前密码发起绑定，邮件链接回到 #/auth/email 完成。邮箱只显示给本人。 */
+function RecoveryEmail() {
+  const account = useAccount();
+  const status = useEmailStatus();
+  const scope = usePersonalScope();
+  const current = useRemote(
+    'account-email',
+    (signal, ctx) => getAccountEmail(ctx.accountId, signal),
+    { ...scope, enabled: scope.enabled && status.emailEnabled },
+  );
+  const [open, setOpen] = useState(false),
+    [email, setEmail] = useState(''),
+    [password, setPassword] = useState(''),
+    [passwordError, setPasswordError] = useState(''),
+    [error, setError] = useState(''),
+    [sentTo, setSentTo] = useState(''),
+    [busy, setBusy] = useState(false);
+
+  if (!status.emailEnabled || !current.data?.emailEnabled) return null;
+  const bound = current.data.email;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setPasswordError('');
+    setError('');
+    setBusy(true);
+    try {
+      await requestEmailBinding(account.accountId, { email: email.trim(), password });
+      setSentTo(email.trim());
+      setPassword('');
+      setOpen(false);
+    } catch (err) {
+      if (isApiCode(err, 'INVALID_CREDENTIALS')) setPasswordError('密码不正确。');
+      else if (isApiCode(err, 'EMAIL_ALREADY_BOUND')) {
+        setError('这个账号已经绑定了找回邮箱。');
+        current.reload();
+      } else if (isApiCode(err, 'RATE_LIMITED')) setError(rateLimitMessage(err));
+      else if (isApiCode(err, 'VALIDATION_ERROR')) setError('请输入有效的邮箱地址。');
+      else setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (bound)
+    return (
+      <div className="password-toggle recovery-email">
+        <Mail size={16} aria-hidden="true" />
+        <span>
+          找回邮箱 <strong>{bound}</strong>
+        </span>
+        <span className="side-sub">忘记密码时可在登录页用它找回。</span>
+      </div>
+    );
+  if (!open)
+    return (
+      <div className="password-toggle recovery-email">
+        <Button variant="outline" onClick={() => setOpen(true)}>
+          <Mail size={16} />
+          {sentTo ? '重新发送绑定邮件' : '绑定找回邮箱'}
+        </Button>
+        {sentTo ? (
+          <span className="side-sub" role="status">
+            验证邮件已发往 {sentTo}，30 分钟内打开邮件里的链接完成绑定。{EMAIL_SENT_HINT}
+          </span>
+        ) : (
+          <span className="side-sub">还没有找回邮箱。绑定后，忘记密码时可以自己重置。</span>
+        )}
+      </div>
+    );
+  return (
+    <form className="password-form" onSubmit={submit}>
+      <label className="login-field">
+        找回邮箱
+        <input
+          required
+          type="email"
+          inputMode="email"
+          autoComplete="email"
+          maxLength={320}
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            setError('');
+          }}
+        />
+      </label>
+      <label className="login-field">
+        当前密码
+        <input
+          required
+          type="password"
+          autoComplete="current-password"
+          aria-invalid={!!passwordError}
+          aria-describedby={passwordError ? 'recovery-password-error' : undefined}
+          value={password}
+          onChange={(e) => {
+            setPassword(e.target.value);
+            setPasswordError('');
+          }}
+        />
+        {passwordError && (
+          <span id="recovery-password-error" className="filter-error" role="alert">
+            {passwordError}
+          </span>
+        )}
+      </label>
+      <p className="side-sub">邮箱只显示给你自己。绑定后暂时不能自行更换。</p>
+      {error && (
+        <p className="filter-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="password-actions">
+        <Button type="submit" disabled={busy}>
+          {busy ? '请稍候…' : '发送验证邮件'}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            setOpen(false);
+            setPassword('');
+            setPasswordError('');
+            setError('');
+          }}
+        >
+          收起
+        </Button>
+      </div>
+    </form>
   );
 }
 

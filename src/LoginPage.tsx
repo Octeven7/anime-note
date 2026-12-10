@@ -1,14 +1,35 @@
-import { useState, type FormEvent } from 'react';
-import { login, redeemInvite, isApiCode, newPasswordProblem, rateLimitMessage } from './lib/api';
+import { useEffect, useState, type FormEvent } from 'react';
+import { MailCheck } from 'lucide-react';
+import {
+  login,
+  redeemInvite,
+  isApiCode,
+  newPasswordProblem,
+  rateLimitMessage,
+  requestPasswordReset,
+  requestRegistration,
+  EMAIL_SENT_HINT,
+} from './lib/api';
+import { useEmailStatus } from './lib/account-email';
 import { Button } from './components/ui/button';
 import { DangoLogo } from './components/Brand';
 import { useAccount } from './components/Account';
 
-/** 邀请制登录：已有账号登录，或用维护者发的邀请码创建账号。本机模式不会进入这里。 */
-export default function LoginPage({ onDone }: { onDone: () => void }) {
+type Mode = 'login' | 'register' | 'redeem' | 'forgot';
+
+/**
+ * 邀请部署的登录页：已有账号登录、邮箱注册（公开注册开启时）、邀请码注册和忘记密码。
+ * 地址可带 mode=register|redeem|forgot 和 username（重置密码后预填）。本机模式不会进入这里。
+ */
+export default function LoginPage({ query = '', onDone }: { query?: string; onDone: () => void }) {
   const account = useAccount();
-  const [mode, setMode] = useState<'login' | 'redeem'>('login'),
-    [username, setUsername] = useState(''),
+  const email = useEmailStatus();
+  const params = new URLSearchParams(query);
+  const [mode, setMode] = useState<Mode>(() => {
+      const m = params.get('mode');
+      return m === 'register' || m === 'redeem' || m === 'forgot' ? m : 'login';
+    }),
+    [username, setUsername] = useState(params.get('username') || ''),
     [password, setPassword] = useState(''),
     [confirmPassword, setConfirmPassword] = useState(''),
     [confirmError, setConfirmError] = useState(''),
@@ -17,10 +38,27 @@ export default function LoginPage({ onDone }: { onDone: () => void }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
 
+  // 开关读到后，把不可用的入口退回登录。
+  useEffect(() => {
+    if (email.loading) return;
+    if (
+      (mode === 'register' && !email.publicRegistrationEnabled) ||
+      (mode === 'forgot' && !email.emailEnabled)
+    )
+      setMode('login');
+  }, [email.loading, email.publicRegistrationEnabled, email.emailEnabled, mode]);
+
+  function switchMode(next: Mode) {
+    setMode(next);
+    setError('');
+    setConfirmError('');
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError('');
     setConfirmError('');
+    if (mode === 'register' || mode === 'forgot') return;
     if (mode === 'redeem') {
       const problem = newPasswordProblem(password);
       if (problem) return setError(problem);
@@ -80,22 +118,66 @@ export default function LoginPage({ onDone }: { onDone: () => void }) {
       </div>
     );
 
+  const open = email.publicRegistrationEnabled;
+  const brand = (
+    <div className="login-brand">
+      <DangoLogo size={64} />
+      <h1 className="font-display">团子手记</h1>
+      <p className="side-sub">
+        {open ? '公开测试' : '邀请制内测'} · 番剧资料可以直接浏览，个人记录需要登录
+      </p>
+    </div>
+  );
+  const tabs = (
+    <nav className="segmented login-switch" aria-label="登录方式">
+      <button type="button" aria-pressed={mode === 'login'} onClick={() => switchMode('login')}>
+        登录
+      </button>
+      {open ? (
+        <button
+          type="button"
+          aria-pressed={mode === 'register'}
+          onClick={() => switchMode('register')}
+        >
+          注册
+        </button>
+      ) : (
+        <button type="button" aria-pressed={mode === 'redeem'} onClick={() => switchMode('redeem')}>
+          用邀请码注册
+        </button>
+      )}
+    </nav>
+  );
+
+  if (mode === 'register' || mode === 'forgot')
+    return (
+      <section className="login-page">
+        <div className="card login-card">
+          {brand}
+          {mode === 'register' && tabs}
+          <EmailRequest
+            key={mode}
+            kind={mode}
+            onBack={() => switchMode('login')}
+            onInvite={() => switchMode('redeem')}
+          />
+        </div>
+      </section>
+    );
+
   return (
     <section className="login-page">
       <form className="card login-card" onSubmit={submit}>
-        <div className="login-brand">
-          <DangoLogo size={64} />
-          <h1 className="font-display">团子手记</h1>
-          <p className="side-sub">邀请制内测 · 番剧资料可以直接浏览，个人记录需要登录</p>
-        </div>
-        <nav className="segmented login-switch" aria-label="登录方式">
-          <button type="button" aria-pressed={mode === 'login'} onClick={() => setMode('login')}>
-            登录
-          </button>
-          <button type="button" aria-pressed={mode === 'redeem'} onClick={() => setMode('redeem')}>
-            用邀请码注册
-          </button>
-        </nav>
+        {brand}
+        {tabs}
+        {mode === 'login' && params.get('reset') === '1' && (
+          <p className="inline-notice" role="status">
+            密码已重置，这个账号在所有设备上的登录都已退出。请用新密码登录。
+          </p>
+        )}
+        {open && mode === 'redeem' && (
+          <p className="side-sub login-note">用维护者发的邀请码创建账号，不需要邮箱。</p>
+        )}
         {mode === 'redeem' && (
           <label className="login-field drop-in">
             邀请码
@@ -162,6 +244,15 @@ export default function LoginPage({ onDone }: { onDone: () => void }) {
             )}
           </label>
         )}
+        {mode === 'login' && email.emailEnabled && (
+          <button
+            type="button"
+            className="link-button login-forgot"
+            onClick={() => switchMode('forgot')}
+          >
+            忘记密码？
+          </button>
+        )}
         {error && (
           <p className="filter-error" role="alert">
             {error}
@@ -170,7 +261,161 @@ export default function LoginPage({ onDone }: { onDone: () => void }) {
         <Button type="submit" disabled={busy}>
           {busy ? '请稍候…' : mode === 'login' ? '登录' : '创建账号'}
         </Button>
+        {open && mode === 'login' && (
+          <button
+            type="button"
+            className="link-button login-alt"
+            onClick={() => switchMode('redeem')}
+          >
+            有邀请码？用邀请码注册
+          </button>
+        )}
       </form>
     </section>
+  );
+}
+
+const RESEND_SECONDS = 60;
+
+/** 注册和找回密码的发信表单。发出后统一提示，不透露邮箱是否已注册或已绑定。 */
+function EmailRequest({
+  kind,
+  onBack,
+  onInvite,
+}: {
+  kind: 'register' | 'forgot';
+  onBack: () => void;
+  onInvite: () => void;
+}) {
+  const [address, setAddress] = useState(''),
+    [sentTo, setSentTo] = useState(''),
+    [until, setUntil] = useState(0),
+    [wait, setWait] = useState(0),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  // 按截止时间倒数：后台标签页的计时器会被限速，逐秒递减会越走越慢。
+  useEffect(() => {
+    if (!until) return;
+    const tick = () => {
+      const left = Math.ceil((until - Date.now()) / 1000);
+      setWait(Math.max(0, left));
+      if (left <= 0) setUntil(0);
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [until]);
+  const holdFor = (seconds: number) => setUntil(Date.now() + seconds * 1000);
+
+  async function send(e?: FormEvent) {
+    e?.preventDefault();
+    setError('');
+    const value = address.trim();
+    setBusy(true);
+    try {
+      if (kind === 'register') await requestRegistration(value);
+      else await requestPasswordReset(value);
+      setSentTo(value);
+      holdFor(RESEND_SECONDS);
+    } catch (err) {
+      if (isApiCode(err, 'RATE_LIMITED')) {
+        setError(rateLimitMessage(err));
+        if (err.retryAfter) holdFor(err.retryAfter);
+      } else if (isApiCode(err, 'VALIDATION_ERROR')) setError('请输入有效的邮箱地址。');
+      else if (isApiCode(err, 'FEATURE_DISABLED')) setError('这个功能暂时没有开放。');
+      else setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const minutes = kind === 'register' ? 30 : 15;
+  if (sentTo)
+    return (
+      <div className="email-sent drop-in" role="status">
+        <span className="email-sent-icon" aria-hidden="true">
+          <MailCheck size={26} />
+        </span>
+        <p>
+          {kind === 'register' ? '如果这个邮箱可以注册' : '如果这个邮箱绑定了账号'}，我们已向{' '}
+          <strong>{sentTo}</strong> 发送一封邮件。打开其中的链接继续，{minutes} 分钟内有效。
+        </p>
+        <p className="side-sub">{EMAIL_SENT_HINT}</p>
+        {error && (
+          <p className="filter-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="email-sent-actions">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy || wait > 0}
+            onClick={() => void send()}
+          >
+            {wait > 0 ? `${wait} 秒后可重发` : busy ? '请稍候…' : '重新发送'}
+          </Button>
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => {
+              setSentTo('');
+              setError('');
+            }}
+          >
+            换一个邮箱
+          </button>
+        </div>
+        <button type="button" className="link-button login-alt" onClick={onBack}>
+          返回登录
+        </button>
+      </div>
+    );
+  return (
+    <form className="email-request" onSubmit={send}>
+      <p className="side-sub">
+        {kind === 'register'
+          ? '先验证邮箱，再在邮件链接里设置用户名和密码。邮箱只用于验证和找回密码，不会公开。'
+          : '输入账号绑定的找回邮箱，我们会发一封重置密码的邮件。'}
+      </p>
+      <label className="login-field">
+        邮箱
+        <input
+          required
+          type="email"
+          inputMode="email"
+          autoComplete="email"
+          maxLength={320}
+          value={address}
+          onChange={(e) => setAddress(e.target.value)}
+        />
+      </label>
+      {error && (
+        <p className="filter-error" role="alert">
+          {error}
+        </p>
+      )}
+      <Button type="submit" disabled={busy || wait > 0}>
+        {busy
+          ? '请稍候…'
+          : wait > 0
+            ? `${wait} 秒后可重试`
+            : kind === 'register'
+              ? '发送验证邮件'
+              : '发送重置邮件'}
+      </Button>
+      {kind === 'forgot' ? (
+        <>
+          <p className="side-sub login-note">没有绑定过找回邮箱的旧账号，请联系维护者重置。</p>
+          <button type="button" className="link-button login-alt" onClick={onBack}>
+            返回登录
+          </button>
+        </>
+      ) : (
+        <button type="button" className="link-button login-alt" onClick={onInvite}>
+          有邀请码？用邀请码注册
+        </button>
+      )}
+    </form>
   );
 }

@@ -209,7 +209,7 @@ test('整库备份可恢复，两个账号的数据与关联完整', async () =>
     seed.db.close();
 
     const backup = await backupDatabase({ source: live, output: snapshot });
-    assert.equal(backup.schemaVersion, 21);
+    assert.equal(backup.schemaVersion, 22);
     assert.ok(backup.pages > 0);
     assert.ok(backup.size > 0);
     if (process.platform !== 'win32') assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
@@ -220,7 +220,7 @@ test('整库备份可恢复，两个账号的数据与关联完整', async () =>
       target: restored,
       protectedPath: live,
     });
-    assert.equal(drill.schemaVersion, 21);
+    assert.equal(drill.schemaVersion, 22);
     assert.ok(drill.size > 0);
     if (process.platform !== 'win32') assert.equal((await stat(restored)).mode & 0o777, 0o600);
     assert.deepEqual(noTemporaryArtifacts(await readdir(directory)), []);
@@ -361,7 +361,7 @@ test('运行中的 WAL 写入可被一致性快照捕获', async () => {
     writer.close();
     seed.db.close();
 
-    assert.equal(result.schemaVersion, 21);
+    assert.equal(result.schemaVersion, 22);
     const restored = new DatabaseSync(snapshot, { readOnly: true });
     try {
       const snapshotCount = restored.prepare('SELECT count(*) AS n FROM calendar_cache').get().n;
@@ -533,7 +533,7 @@ test('输出目录不存在时失败，修复后可重试', async () => {
     assert.deepEqual(noTemporaryArtifacts(await readdir(directory)), []);
     await mkdir(missing);
     const result = await backupDatabase({ source: live, output: join(missing, 'backup.sqlite') });
-    assert.equal(result.schemaVersion, 21);
+    assert.equal(result.schemaVersion, 22);
     assert.deepEqual(noTemporaryArtifacts(await readdir(missing)), []);
   });
 });

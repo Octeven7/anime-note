@@ -394,6 +394,46 @@ export function createAuthService(
       )
       .get(inviteHash, nowIso(now()));
     if (!available) throw new ServiceError(400, '邀请码无效、已过期或已使用', 'INVALID_INVITE');
+    const createdAccount = await createMember(
+      username,
+      displayName,
+      password,
+      oldToken,
+      (userId, created) => {
+        const result = db
+          .prepare(
+            `UPDATE invite_codes SET used_at=?,used_by=? WHERE id=? AND used_at IS NULL
+         AND revoked_at IS NULL AND expires_at>?`,
+          )
+          .run(created, userId, available.id, created);
+        if (Number(result.changes) !== 1)
+          throw new ServiceError(400, '邀请码无效、已过期或已使用', 'INVALID_INVITE');
+      },
+    );
+    limiter.reset(limitKey);
+    return createdAccount;
+  }
+
+  async function registerVerified(input, oldToken, bindVerifiedEmail) {
+    assertInviteMode();
+    object(input, ['username', 'displayName', 'password', 'confirmPassword']);
+    const username = normalizeUsername(input.username);
+    const displayName = validateDisplayName(input.displayName ?? username);
+    const password = validatePasswordConfirmation(input.password, input.confirmPassword);
+    const limitKey = 'register:' + username;
+    limiter.take(limitKey);
+    const account = await createMember(
+      username,
+      displayName,
+      password,
+      oldToken,
+      bindVerifiedEmail,
+    );
+    limiter.reset(limitKey);
+    return account;
+  }
+
+  async function createMember(username, displayName, password, oldToken, complete) {
     if (db.prepare('SELECT 1 FROM account_credentials WHERE username=?').get(username))
       throw new ServiceError(409, '用户名已被使用', 'USERNAME_TAKEN');
     const hashed = await gate.run(() => hashPassword(password, kdfOptions));
@@ -402,13 +442,6 @@ export function createAuthService(
     const created = now();
     try {
       transaction(db, () => {
-        const fresh = db
-          .prepare(
-            `SELECT id FROM invite_codes WHERE code_hash=? AND used_at IS NULL
-             AND revoked_at IS NULL AND expires_at>?`,
-          )
-          .get(inviteHash, nowIso(created));
-        if (!fresh) throw new ServiceError(400, '邀请码无效、已过期或已使用', 'INVALID_INVITE');
         db.prepare("INSERT INTO users(id,display_name,created_at,role) VALUES(?,?,?,'member')").run(
           userId,
           displayName,
@@ -428,34 +461,21 @@ export function createAuthService(
           hashed.kdfP,
           nowIso(created),
         );
-        const consumed = db
-          .prepare(
-            `UPDATE invite_codes SET used_at=?,used_by=? WHERE id=? AND used_at IS NULL
-             AND revoked_at IS NULL AND expires_at>?`,
-          )
-          .run(nowIso(created), userId, fresh.id, nowIso(created));
-        if (Number(consumed.changes) !== 1)
-          throw new ServiceError(400, '邀请码无效、已过期或已使用', 'INVALID_INVITE');
+        complete(userId, nowIso(created));
         revokeToken(oldToken, nowIso(created));
         insertSession(userId, tokenValue, created);
       });
     } catch (error) {
-      if (error instanceof ServiceError || error instanceof InputError) throw error;
       if (/UNIQUE constraint failed: account_credentials\.username/i.test(error.message))
         throw new ServiceError(409, '用户名已被使用', 'USERNAME_TAKEN');
       throw error;
     }
-    limiter.reset(limitKey);
     return {
-      user: publicUser({
-        id: userId,
-        username,
-        display_name: displayName,
-        role: 'member',
-      }),
+      user: publicUser({ id: userId, username, display_name: displayName, role: 'member' }),
       token: tokenValue,
     };
   }
+
   function logout(expectedUserId, tokenValue = null) {
     const session = tokenValue ? sessionRecord(tokenValue) : null;
     if (!session) return { alreadySignedOut: true, user: null };
@@ -494,31 +514,57 @@ export function createAuthService(
     const replacementToken = token(SESSION_BYTES);
     transaction(db, () => {
       if (!sessionRecord(tokenValue)) throw new ServiceError(401, '需要先登录', 'AUTH_REQUIRED');
-      const updated = db
-        .prepare(
-          `UPDATE account_credentials SET password_hash=?,password_salt=?,
-           kdf_version=?,kdf_n=?,kdf_r=?,kdf_p=? WHERE user_id=? AND password_salt=?`,
-        )
-        .run(
-          hashed.passwordHash,
-          hashed.passwordSalt,
-          hashed.kdfVersion,
-          hashed.kdfN,
-          hashed.kdfR,
-          hashed.kdfP,
-          userId,
-          credential.password_salt,
-        );
-      if (Number(updated.changes) !== 1) throw new ServiceError(401, '需要先登录', 'AUTH_REQUIRED');
+      if (!replacePassword(userId, credential.password_salt, hashed))
+        throw new ServiceError(401, '需要先登录', 'AUTH_REQUIRED');
       const created = now();
-      db.prepare(
-        'UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL',
-      ).run(nowIso(created), userId);
       insertSession(userId, replacementToken, created);
     });
     limiter.reset(key);
     return replacementToken;
   }
+  function replacePassword(userId, previousSalt, hashed) {
+    const updated = db
+      .prepare(
+        `UPDATE account_credentials SET password_hash=?,password_salt=?,
+       kdf_version=?,kdf_n=?,kdf_r=?,kdf_p=? WHERE user_id=? AND password_salt=?`,
+      )
+      .run(
+        hashed.passwordHash,
+        hashed.passwordSalt,
+        hashed.kdfVersion,
+        hashed.kdfN,
+        hashed.kdfR,
+        hashed.kdfP,
+        userId,
+        previousSalt,
+      );
+    if (!updated.changes) return false;
+    db.prepare('UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL').run(
+      nowIso(now()),
+      userId,
+    );
+    return true;
+  }
+
+  async function resetVerified(input, userId, consume) {
+    assertInviteMode();
+    object(input, ['newPassword', 'confirmNewPassword']);
+    const password = validatePasswordConfirmation(input.newPassword, input.confirmNewPassword);
+    const key = 'reset:' + userId;
+    limiter.take(key);
+    const credential = db
+      .prepare('SELECT username,password_salt FROM account_credentials WHERE user_id=?')
+      .get(userId);
+    const hashed = await gate.run(() => hashPassword(password, kdfOptions));
+    transaction(db, () => {
+      consume();
+      if (!credential || !replacePassword(userId, credential.password_salt, hashed))
+        throw new ServiceError(400, '链接已过期或已使用', 'INVALID_EMAIL_TOKEN');
+    });
+    limiter.reset(key);
+    return credential.username;
+  }
+
   return {
     config,
     sessionFromRequest,
@@ -527,6 +573,8 @@ export function createAuthService(
     requireAdmin,
     login,
     redeem,
+    registerVerified,
+    resetVerified,
     logout,
     confirmPassword,
     changePassword,

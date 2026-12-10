@@ -77,6 +77,7 @@ export function loadRuntimeConfig(env = process.env) {
     appHost: origin.host,
     secureCookies: origin.protocol === 'https:',
     communityEnabled: truthy(env.APP_COMMUNITY_ENABLED),
+    publicSignupEnabled: truthy(env.APP_PUBLIC_SIGNUP_ENABLED),
     allowInsecureLoopback,
     sessionCookieName:
       origin.protocol === 'https:' ? SESSION_COOKIE_SECURE : SESSION_COOKIE_DEVELOPMENT,

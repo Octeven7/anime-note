@@ -125,6 +125,10 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
       DROP TABLE subject_title_search;
       DROP TABLE subject_title_keys;
       DROP TRIGGER clear_disabled_watched;
+      DROP TRIGGER auth_email_invalidate_password_change;
+      DROP TABLE auth_email_deliveries;
+      DROP TABLE auth_email_challenges;
+      DROP TABLE account_emails;
       DROP INDEX public_catalog_votes;
       DROP TRIGGER catalog_score_new;
       DROP TRIGGER catalog_score_subject;
@@ -146,7 +150,7 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
     db.close();
     db = openDatabase(join(dir, 'test.sqlite'));
     assert.equal(getSubject(db, id).name_cn, '葬送的芙莉莲');
-    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 21);
+    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 22);
     assert.equal(search(db, 'q=CLANNAD+AFTER+STORY').items[0].id, id);
     assert.equal(search(db, 'q=FRIEREN').items[0].id, id);
     assert.equal(search(db, 'q=骨王').items[0].id, overlord);

@@ -18,12 +18,13 @@ export function detailSyncStatus(db, state, now = Date.now(), refreshMs = null) 
     ).get()
     : db.prepare(
       `SELECT count(*) AS total, count(*) FILTER (WHERE c.succeeded_at>?) AS fresh24h,
+        count(*) FILTER (WHERE c.succeeded_at>?) AS freshHour,
         count(*) FILTER (WHERE c.succeeded_at IS NULL) AS neverRefreshed,
         count(*) FILTER (WHERE c.succeeded_at IS NULL OR c.succeeded_at<=?) AS count,
         count(*) FILTER (WHERE c.unavailable=1) AS unavailable,
         min(c.succeeded_at) AS oldestSuccessAt
       FROM subjects s LEFT JOIN catalog_refresh c ON c.subject_id=s.id WHERE s.nsfw=0`,
-    ).get(now - DAY, now - refreshMs);
+    ).get(now - DAY, now - HOUR, now - refreshMs);
   const { count: remaining, ...metrics } = coverage;
   const waiting = (refreshMs === null ? state : db)
     .prepare('SELECT count(*) AS count FROM detail_failures WHERE retry_at>?')

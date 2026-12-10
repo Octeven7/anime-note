@@ -520,6 +520,7 @@ test('ordinary members can preview and apply public Bangumi imports only to thei
 
 test('Bangumi OAuth sync covers manual progress, first impressions, and repair for the active account', async () => {
   const writes = [];
+  let failNext = false;
   const { request, cookie, close, db } = await setup({
     bangumiOptions: {
       clientId: 'test-client',
@@ -533,6 +534,17 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
             expires_in: 3600,
           });
         if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
+        if (options.method !== 'PATCH') {
+          const ids = writes.at(-1)?.episode_id || [];
+          return Response.json({
+            total: ids.length,
+            data: ids.map((id) => ({ episode: { id }, type: 2 })),
+          });
+        }
+        if (failNext) {
+          failNext = false;
+          return new Response(null, { status: 503 });
+        }
         writes.push(JSON.parse(options.body));
         return new Response(null, { status: 204 });
       },
@@ -541,7 +553,7 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
   try {
     const sid = storeBundle(db, {
       subject: { id: 345, name: '同步测试', type: 2 },
-      episodes: Array.from({ length: 11 }, (_, i) => ({ id: 100 + i, sort: i + 1, type: 0 })),
+      episodes: Array.from({ length: 12 }, (_, i) => ({ id: 100 + i, sort: i + 1, type: 0 })),
       characters: [],
       persons: [],
     });
@@ -602,7 +614,10 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
         headers,
         body: { expectedVersion, feeling },
       });
-    const saved = await draft(create.body.version, 'good');
+    failNext = true;
+    const failure = await draft(create.body.version, 'good');
+    assert.equal(failure.body.bangumiSync.ok, false);
+    const saved = await draft(failure.body.version, 'good');
     assert.equal(saved.body.bangumiSync.ok, true);
     assert.equal((await draft(saved.body.version, 'masterpiece')).body.bangumiSync, undefined);
     const quick = await request(`/api/me/subjects/${sid}/episodes/bgm-episode-110/quick-record`, {
@@ -624,6 +639,22 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
       { episode_id: [110], type: 2 },
       { episode_id: [100, 103, 104, 105, 106, 107, 109, 110], type: 2 },
     ]);
+    const titleOnly = await request('/api/me/notes', {
+      method: 'POST',
+      headers,
+      body: { subjectId: sid, episodeId: 'bgm-episode-111', scope: 'episode', title: '第 12 集' },
+    });
+    assert.equal(titleOnly.body.bangumiSync, undefined);
+    const published = await request(`/api/me/notes/${titleOnly.body.id}/publish`, {
+      method: 'POST',
+      headers,
+      body: { expectedVersion: titleOnly.body.version },
+    });
+    assert.equal(published.body.bangumiSync?.ok, true, JSON.stringify(published.body));
+    assert.deepEqual(writes.at(-1), {
+      episode_id: [100, 103, 104, 105, 106, 107, 109, 110, 111],
+      type: 2,
+    });
   } finally {
     await close();
   }

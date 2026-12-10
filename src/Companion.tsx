@@ -5,6 +5,7 @@ import { Button } from './components/ui/button';
 import { api, ApiError, useRemote } from './lib/api';
 import { useAccount, usePersonalScope } from './components/Account';
 import { DangoLogo } from './components/Brand';
+import CompanionGuide from './CompanionGuide';
 import type { Note, Page, Subject } from './types';
 
 export const companionDownload = `${import.meta.env.BASE_URL}dango-companion-${companionManifest.version}.zip`;
@@ -162,6 +163,7 @@ export function CompanionImport({
               noteId: note.id,
               subjectId: note.subjectId,
               account: account.accountId || 'local',
+              saved: !!note.published,
             },
             location.origin,
           );
@@ -235,8 +237,19 @@ export function CompanionReturn({
     scope,
   );
   useEffect(() => {
-    if (state.data && (!subjectId || state.data.subjectId === subjectId)) onEdit(state.data);
-  }, [state.data, subjectId]);
+    if (!state.data || (subjectId && state.data.subjectId !== subjectId)) return;
+    if (state.data.companion && state.data.published)
+      window.postMessage(
+        {
+          channel: 'dango-request',
+          type: 'noteSaved',
+          noteId: id,
+          account: account.accountId || 'local',
+        },
+        location.origin,
+      );
+    onEdit(state.data);
+  }, [state.data, subjectId, id, account.accountId]);
   if (subjectId) {
     if (account.status === 'ready' && !account.canPersonal)
       return (
@@ -357,6 +370,7 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
           noteId: note.id,
           subjectId: note.subjectId,
           account: account.accountId || 'local',
+          saved: !!note.published,
         },
         location.origin,
       );
@@ -389,30 +403,12 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
     if (matches?.length === 1) setEpisode(matches[0].id);
   }, [detail.data, batch, subject]);
   const candidates = query ? catalog.data?.items : shelf.data?.items;
+  if (!id)
+    return <CompanionGuide download={companionDownload} version={companionManifest.version} />;
   return (
     <section className="page-shell companion-page">
       <h1>团子陪看</h1>
-      {!id ? (
-        <>
-          <p>在播放页按快捷键留下时间点和画面，看完回到本集手记。</p>
-          {['Chrome', 'Edge'].map((name) => (
-            <details key={name}>
-              <summary>{name} 内测版安装</summary>
-              <p>
-                <a href={companionDownload} download>
-                  下载团子陪看 ZIP
-                </a>
-                ，解压后在 {name === 'Chrome' ? 'chrome://extensions' : 'edge://extensions'}{' '}
-                打开开发者模式，选择「加载已解压的扩展程序」并选中含 manifest.json 的目录。
-              </p>
-            </details>
-          ))}
-          <p>
-            在播放页点击扩展图标授权本站。默认快捷键 Alt + Shift +
-            D，可在浏览器扩展快捷键设置中修改。使用本地版时先在插件内选择对应的同步地址。
-          </p>
-        </>
-      ) : saved ? (
+      {saved ? (
         <>
           <p>本集草稿已同步</p>
           <button onClick={() => onEdit(saved)}>打开本集手记</button>

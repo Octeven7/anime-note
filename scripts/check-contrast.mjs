@@ -24,7 +24,7 @@ function luminance(color) {
 }
 let failed = false;
 for (const selector of [':root', '[data-theme=dark]']) {
-  const c = values(selector);
+  const c = { ...values(':root'), ...values(selector) };
   for (const [text, bg, min] of [
     ['ink', 'canvas', 4.5],
     ['muted', 'canvas', 4.5],

@@ -1,5 +1,6 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getNote, object, ServiceError } from './personal.mjs';
+import { transaction } from './database.mjs';
 import { InputError } from './catalog.mjs';
 import { bangumiText } from './bangumi-text.mjs';
 
@@ -59,7 +60,15 @@ export function bangumiConnectionService(
       redirect: 'error',
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     });
-    if (!response.ok) throw new ServiceError(response.status, 'Bangumi 请求未成功');
+    if (!response.ok) {
+      const error = new ServiceError(response.status, 'Bangumi 请求未成功');
+      const header = response.headers.get('Retry-After');
+      if (header)
+        error.retryAt = /^\d+$/.test(header)
+          ? Date.now() + Number(header) * 1000
+          : Date.parse(header);
+      throw error;
+    }
     return response.status === 204 ? null : response.json();
   }
 
@@ -235,11 +244,116 @@ export function bangumiConnectionService(
     };
   }
 
+  async function deliverWatched(userId, subjectId, requestId) {
+    const started = Date.now();
+    try {
+      const account = await linkedAccount(userId);
+      if (!account.current().sync_watched) return null;
+      const rows = db
+        .prepare(
+          `SELECT e.bangumi_id FROM bangumi_watched_retries q
+        JOIN episodes e ON e.id=q.episode_id WHERE q.user_id=? AND q.request_id=?
+        ORDER BY e.sort,e.id`,
+        )
+        .all(userId, requestId);
+      if (!rows.length) return null;
+      const ids = rows.map((row) => row.bangumi_id);
+      const path = `/v0/users/-/collections/${subjectId}/episodes`;
+      await account.request(path, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ episode_id: ids, type: 2 }),
+      });
+      const waiting = new Set(ids);
+      for (let offset = 0; waiting.size;) {
+        const page = await account.request(path + '?limit=1000&offset=' + offset);
+        if (!Array.isArray(page?.data) || !page.data.length) break;
+        for (const entry of page.data) if (entry.type === 2) waiting.delete(entry.episode?.id);
+        offset += page.data.length;
+        if (!Number.isSafeInteger(page.total) || offset >= page.total) break;
+      }
+      if (waiting.size) throw new ServiceError(502, '章节读回尚未确认');
+      db.prepare('DELETE FROM bangumi_watched_retries WHERE user_id=? AND request_id=?').run(
+        userId,
+        requestId,
+      );
+      return { ok: true, message: `已向 Bangumi 同步 ${ids.length} 集。` };
+    } catch (error) {
+      console.warn('Bangumi watched sync incomplete', {
+        requestId,
+        status: error.status ?? null,
+        ms: Date.now() - started,
+      });
+      const transient = !error.status || error.status >= 500 || error.status === 429;
+      db.prepare(
+        `UPDATE bangumi_watched_retries SET attempts=attempts+1,
+        retry_at=CASE WHEN ? THEN max(?, ? + 60000 * (1 << min(attempts, 6))) END
+        WHERE user_id=? AND request_id=?`,
+      ).run(
+        Number(transient),
+        Number.isFinite(error.retryAt) ? error.retryAt : 0,
+        Date.now(),
+        userId,
+        requestId,
+      );
+      const reason = transient
+        ? '系统将稍后重试。'
+        : [401, 403].includes(error.status)
+          ? '请到数据页重新授权。'
+          : '请确认这部番已加入 Bangumi 收藏，再从章节页补同步。';
+      return {
+        ok: false,
+        reference: requestId,
+        message: '已在团子手记保存观看进度，Bangumi 同步未完成。' + reason,
+      };
+    }
+  }
+
   const ratingsPending = new Map();
+  const forgetRating = db.prepare(
+    'DELETE FROM bangumi_rating_retries WHERE user_id=? AND subject_id=? AND rating_id=?',
+  );
 
   return {
     status,
     linkedAccount,
+    async retryDueWatched() {
+      if (!configured) return;
+      const job = db
+        .prepare(
+          `SELECT q.user_id,q.request_id,s.bangumi_id
+        FROM bangumi_watched_retries q JOIN episodes e ON e.id=q.episode_id
+        JOIN subjects s ON s.id=e.subject_id WHERE q.retry_at<=? ORDER BY q.retry_at LIMIT 1`,
+        )
+        .get(Date.now());
+      if (!job) return;
+      const claimed = db
+        .prepare(
+          'UPDATE bangumi_watched_retries SET retry_at=? WHERE user_id=? AND request_id=? AND retry_at<=?',
+        )
+        .run(Date.now() + 120000, job.user_id, job.request_id, Date.now());
+      if (!claimed.changes) return;
+      await deliverWatched(job.user_id, job.bangumi_id, job.request_id);
+    },
+    async retryDueRating() {
+      if (!configured) return;
+      const job = db
+        .prepare('SELECT * FROM bangumi_rating_retries WHERE retry_at<=? ORDER BY retry_at LIMIT 1')
+        .get(Date.now());
+      if (!job) return;
+      const claimed = db
+        .prepare(
+          'UPDATE bangumi_rating_retries SET retry_at=? WHERE user_id=? AND subject_id=? AND rating_id=? AND retry_at<=?',
+        )
+        .run(Date.now() + 120000, job.user_id, job.subject_id, job.rating_id, Date.now());
+      if (!claimed.changes) return;
+      await this.syncRating(job.user_id, job.subject_id, job.rating_id);
+    },
+    pendingWatched(userId, episodeId) {
+      return !!db
+        .prepare('SELECT 1 FROM bangumi_watched_retries WHERE user_id=? AND episode_id=?')
+        .get(userId, episodeId);
+    },
     async previewReview(userId, noteId) {
       return (await reviewPreview(userId, noteId)).preview;
     },
@@ -256,11 +370,29 @@ export function bangumiConnectionService(
         throw new ServiceError(409, '本地总评或 Bangumi 收藏已变化，请重新预览');
       if (!preview.allowed && input.publishedRevisionId !== local.id)
         throw new ServiceError(409, '请先在 Bangumi 将此收藏设为仅自己可见，再同步这篇总评');
-      if (preview.existing !== preview.body)
-        await patchCollection(account, subjectId, {
-          comment: preview.body,
-          ...(preview.targetPrivate ? { private: true } : {}),
-        });
+      if (preview.existing !== preview.body) {
+        const started = Date.now();
+        try {
+          await patchCollection(account, subjectId, {
+            comment: preview.body,
+            ...(preview.targetPrivate ? { private: true } : {}),
+          });
+          const confirmed = await readCollection(account, subjectId);
+          if (confirmed?.comment !== preview.body)
+            throw new ServiceError(502, 'Bangumi 尚未返回刚保存的短评，请稍后核对。');
+        } catch (error) {
+          const reference = randomUUID();
+          console.warn('Bangumi review sync incomplete', {
+            reference,
+            status: error.status ?? null,
+            ms: Date.now() - started,
+          });
+          throw new ServiceError(
+            error.status || 502,
+            '短评同步未确认，请稍后核对。参考编号 ' + reference,
+          );
+        }
+      }
       return { ok: true, message: '已同步为 Bangumi 收藏短评。' };
     },
     async syncRating(userId, subjectId, ratingId, { manual = false } = {}) {
@@ -269,6 +401,14 @@ export function bangumiConnectionService(
       const subject = db.prepare('SELECT bangumi_id,nsfw FROM subjects WHERE id=?').get(subjectId);
       if (!subject?.bangumi_id || subject.nsfw)
         return { ok: false, message: '该作品无法同步到 Bangumi。' };
+      if (!manual)
+        db.prepare(
+          `INSERT INTO bangumi_rating_retries(user_id,subject_id,rating_id,retry_at)
+        SELECT user_id,subject_id,id,? FROM overall_ratings WHERE id=? AND id=(
+          SELECT id FROM overall_ratings WHERE user_id=? AND subject_id=? ORDER BY rated_at DESC,rowid DESC LIMIT 1
+        ) ON CONFLICT(user_id,subject_id) DO UPDATE SET rating_id=excluded.rating_id,
+        retry_at=excluded.retry_at,attempts=CASE WHEN rating_id=excluded.rating_id THEN attempts ELSE 0 END`,
+        ).run(Date.now() + 120000, ratingId, userId, subjectId);
       const lockKey = JSON.stringify([userId, subjectId]);
       const work = (ratingsPending.get(lockKey) || Promise.resolve()).then(async () => {
         try {
@@ -280,12 +420,30 @@ export function bangumiConnectionService(
               'SELECT id,score FROM overall_ratings WHERE user_id=? AND subject_id=? ORDER BY rated_at DESC,rowid DESC LIMIT 1',
             )
             .get(userId, subjectId);
-          if (rating?.id !== ratingId) return null;
+          if (rating?.id !== ratingId) {
+            forgetRating.run(userId, subjectId, ratingId);
+            return null;
+          }
           await patchCollection(account, subject.bangumi_id, { rate: rating.score });
+          forgetRating.run(userId, subjectId, ratingId);
           return { ok: true, message: '评分已同步到 Bangumi。' };
         } catch (error) {
-          const reason =
-            error.status === 404
+          const retry = !manual && (!error.status || error.status >= 500 || error.status === 429);
+          if (retry)
+            db.prepare(
+              `UPDATE bangumi_rating_retries SET attempts=attempts+1,
+              retry_at=max(?, ? + 60000 * (1 << min(attempts,6))) WHERE user_id=? AND subject_id=? AND rating_id=?`,
+            ).run(
+              Number.isFinite(error.retryAt) ? error.retryAt : 0,
+              Date.now(),
+              userId,
+              subjectId,
+              ratingId,
+            );
+          else if (!manual) forgetRating.run(userId, subjectId, ratingId);
+          const reason = retry
+            ? '系统将稍后重试。'
+            : error.status === 404
               ? '请先在 Bangumi 收藏这部作品。'
               : [401, 403].includes(error.status)
                 ? '请到数据页重新授权。'
@@ -398,24 +556,20 @@ export function bangumiConnectionService(
       if (!link?.sync_watched) return null;
       const subject = db.prepare('SELECT bangumi_id FROM subjects WHERE id=?').get(subjectId);
       if (!subject?.bangumi_id) return null;
-      try {
-        const token = await accessFor(link);
-        const current = select.get(userId);
-        if (!current?.sync_watched || current.credentials !== token.credentials) return null;
-        const target = episodeId
-          ? db
-              .prepare(
-                `SELECT e.type,e.sort FROM episodes e
+      const target = episodeId
+        ? db
+            .prepare(
+              `SELECT e.type,e.sort FROM episodes e
               JOIN episode_progress p ON p.episode_id=e.id
               WHERE e.id=? AND e.subject_id=? AND p.user_id=? AND p.watched=1`,
-              )
-              .get(episodeId, subjectId, userId)
-          : null;
-        if (episodeId && !target) return null;
-        // Imported progress has no corresponding local watch event.
-        const episodes = db
-          .prepare(
-            `SELECT e.bangumi_id FROM episodes e
+            )
+            .get(episodeId, subjectId, userId)
+        : null;
+      if (episodeId && !target) return null;
+      // Imported progress has no corresponding local watch event.
+      const episodes = db
+        .prepare(
+          `SELECT e.id,e.bangumi_id FROM episodes e
             JOIN episode_progress p ON p.episode_id=e.id
             WHERE e.subject_id=? AND p.user_id=? AND p.watched=1 AND e.type=?
               AND (? IS NULL OR e.sort<=?)
@@ -424,35 +578,26 @@ export function bangumiConnectionService(
                   AND w.subject_id=p.subject_id AND w.episode_id=e.id AND w.watched_at=p.updated_at
               )))
             ORDER BY e.sort,e.id`,
-          )
-          .all(
-            subjectId,
-            userId,
-            target?.type ?? 0,
-            target?.sort ?? null,
-            target?.sort ?? null,
-            episodeId,
-            Number(includeEarlier || !episodeId),
-          );
-        if (!episodes.length) return null;
-        await api(`/v0/users/-/collections/${subject.bangumi_id}/episodes`, token.access, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            episode_id: episodes.map((episode) => episode.bangumi_id),
-            type: 2,
-          }),
-        });
-        return { ok: true, message: `已向 Bangumi 同步 ${episodes.length} 集。` };
-      } catch (error) {
-        const reason =
-          error.status === 401 || error.status === 403
-            ? '请到数据页重新授权。'
-            : error.status === 400 || error.status === 404
-              ? '请确认这部番已加入 Bangumi 收藏。'
-              : '请稍后重试。';
-        return { ok: false, message: `已在团子手记保存观看进度，Bangumi 同步未完成。${reason}` };
-      }
+        )
+        .all(
+          subjectId,
+          userId,
+          target?.type ?? 0,
+          target?.sort ?? null,
+          target?.sort ?? null,
+          episodeId,
+          Number(includeEarlier || !episodeId),
+        );
+      if (!episodes.length) return null;
+      const requestId = randomUUID();
+      transaction(db, () => {
+        const enqueue =
+          db.prepare(`INSERT INTO bangumi_watched_retries(user_id,episode_id,request_id,retry_at)
+            VALUES(?,?,?,?) ON CONFLICT(user_id,episode_id) DO UPDATE SET
+            request_id=excluded.request_id,retry_at=excluded.retry_at`);
+        for (const ep of episodes) enqueue.run(userId, ep.id, requestId, Date.now() + 120000);
+      });
+      return deliverWatched(userId, subject.bangumi_id, requestId);
     },
   };
 }

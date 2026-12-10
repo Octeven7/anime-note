@@ -1,0 +1,266 @@
+/* ===== 首登引导：三步弹窗，沿用贴纸描边和纸色页眉 ===== */
+.welcome-dialog {
+  position: fixed;
+  z-index: 51;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(560px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius-lg);
+  box-shadow: 6px 6px 0 var(--shadow);
+  outline: none;
+  animation: dialog-pop 0.28s var(--ease-spring) both;
+}
+.welcome-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px 14px 20px;
+  border-bottom: 2px solid rgb(var(--outline));
+  background: var(--paper);
+}
+.welcome-head-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.welcome-kicker {
+  color: rgb(var(--muted));
+  font-size: 13px;
+  font-weight: 700;
+}
+.welcome-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 400;
+  line-height: 1.2;
+}
+.welcome-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 14px 20px 0;
+}
+.welcome-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 6px 6px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 999px;
+  background: rgb(var(--surface));
+  color: rgb(var(--muted));
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.welcome-tabs button[aria-current='step'] {
+  background: var(--yellow);
+  color: var(--on-sticker);
+  box-shadow: 2px 2px 0 var(--shadow);
+}
+.welcome-tab-num {
+  line-height: 1;
+  /* 字形墨迹比行框中心低约 0.08em，底部补白把内容区中心上移同样距离 */
+  padding-bottom: 0.16em;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  font-size: 12px;
+  font-weight: 900;
+}
+.welcome-body {
+  flex: 1;
+  /* 三步内容高度接近，固定下限让翻页时底部按钮不跳动 */
+  min-height: min(350px, 50dvh);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 18px;
+}
+.welcome-lead {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.65;
+}
+.welcome-points {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.welcome-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.welcome-points li > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: rgb(var(--muted));
+  font-size: 14px;
+  line-height: 1.6;
+}
+.welcome-points strong,
+.welcome-flow strong,
+.welcome-steps strong {
+  color: rgb(var(--ink));
+  font-size: 15px;
+  font-weight: 900;
+}
+.welcome-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 12px;
+  background: var(--pink-soft);
+  color: var(--on-sticker);
+}
+.welcome-icon.is-yellow {
+  background: var(--yellow-soft);
+}
+.welcome-icon.is-green {
+  background: var(--green-soft);
+}
+.welcome-icon.is-purple {
+  background: var(--purple-soft);
+}
+.welcome-flows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.welcome-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius);
+  background: var(--blue-soft);
+  color: var(--on-sticker);
+  font-size: 13px;
+  line-height: 1.55;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.welcome-flow.is-yellow {
+  background: var(--yellow-soft);
+}
+.welcome-flow strong {
+  color: inherit;
+}
+.welcome-flow-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 900;
+  opacity: 0.8;
+}
+.welcome-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: welcome;
+}
+.welcome-steps li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 40px;
+  color: rgb(var(--muted));
+  font-size: 14px;
+  line-height: 1.6;
+  counter-increment: welcome;
+}
+.welcome-steps li::before {
+  line-height: 1;
+  /* 字形墨迹比行框中心低约 0.08em，底部补白把内容区中心上移同样距离 */
+  padding-bottom: 0.16em;
+  content: counter(welcome);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 50%;
+  background: var(--yellow);
+  color: var(--on-sticker);
+  font-size: 13px;
+  font-weight: 900;
+}
+.welcome-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgb(var(--surface-2));
+  color: rgb(var(--muted));
+  font-size: 13px;
+  line-height: 1.55;
+}
+.welcome-actions-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.welcome-inline-link {
+  align-self: flex-start;
+  color: rgb(var(--brand));
+  font-size: 14px;
+  font-weight: 700;
+}
+.welcome-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px 16px;
+  border-top: 2px dashed rgb(var(--line));
+}
+@media (max-width: 560px) {
+  .welcome-title {
+    font-size: 22px;
+  }
+  .welcome-flows {
+    grid-template-columns: 1fr;
+  }
+  .welcome-tabs {
+    padding-inline: 16px;
+  }
+  .welcome-tabs button {
+    padding-right: 10px;
+    font-size: 13px;
+  }
+  .welcome-body {
+    padding-inline: 16px;
+  }
+  .welcome-foot {
+    padding-inline: 16px;
+  }
+}

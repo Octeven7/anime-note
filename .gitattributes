@@ -1,2 +1,7 @@
 /start.cmd text eol=crlf
 /stop.cmd text eol=crlf
+
+/companion/*.js text eol=lf
+/companion/*.css text eol=lf
+/companion/*.html text eol=lf
+/companion/*.json text eol=lf

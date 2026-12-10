@@ -218,6 +218,10 @@
       return mark();
     }
     if (!result?.ok) throw Error(result?.error || '保存失败');
+    if (result.imageDropped) {
+      row.image = '';
+      notice('扩展存储空间不足，已保留时间点，可继续记随想');
+    }
     if (!result.focus) edit(row, id, result.limit);
     else {
       const stamp = Math.floor(row.seconds / 60) + ':' + String(row.seconds % 60).padStart(2, '0');

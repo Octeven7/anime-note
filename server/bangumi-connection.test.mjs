@@ -16,6 +16,7 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
   t.after(() => db.close());
   const requests = [];
   let syncStatus = 204;
+  let readbackType = 2;
   const config = {
     origin: 'https://notes.example.com',
     clientId: 'test-client',
@@ -38,6 +39,8 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
         });
       }
       if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
+      if (url.includes('episodes?') && syncStatus === 204)
+        return Response.json({ total: 1, data: [{ episode: { id: 70 }, type: readbackType }] });
       return new Response(null, { status: syncStatus });
     },
   };
@@ -82,15 +85,28 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
   assert.equal(await restarted.syncEpisodes(user, sid, { episodeId: eid }), null);
   restarted.setPreferences(user, { syncWatched: true });
   assert.equal((await restarted.syncEpisodes(user, sid, { episodeId: eid })).ok, true);
-  assert.equal(requests.at(-1).url, 'https://api.bgm.tv/v0/users/-/collections/1/episodes');
-  assert.equal(requests.at(-1).options.method, 'PATCH');
-  assert.deepEqual(JSON.parse(requests.at(-1).options.body), { episode_id: [70], type: 2 });
+  assert.equal(requests.at(-2).url, 'https://api.bgm.tv/v0/users/-/collections/1/episodes');
+  assert.equal(requests.at(-2).options.method, 'PATCH');
+  assert.deepEqual(JSON.parse(requests.at(-2).options.body), { episode_id: [70], type: 2 });
   db.exec('UPDATE bangumi_connections SET expires_at=0');
   syncStatus = 404;
   const failed = await restarted.syncEpisodes(user, sid, { episodeId: eid });
   assert.match(failed.message, /同步未完成/);
   assert.equal(requests.at(-1).options.headers.Authorization, 'Bearer refreshed-access');
   assert.equal(db.prepare('SELECT watched FROM episode_progress').get().watched, 1);
+  syncStatus = 503;
+  await restarted.syncEpisodes(user, sid, { episodeId: eid });
+  assert.equal(restarted.pendingWatched(user, eid), true);
+  syncStatus = 204;
+  db.exec('UPDATE bangumi_watched_retries SET retry_at=0');
+  const recovered = bangumiConnectionService(db, config);
+  await recovered.retryDueWatched();
+  assert.equal(recovered.pendingWatched(user, eid), false);
+  readbackType = 1;
+  assert.equal((await recovered.syncEpisodes(user, sid, { episodeId: eid })).ok, false);
+  assert.equal(recovered.pendingWatched(user, eid), true);
+  recovered.setPreferences(user, { syncWatched: false });
+  assert.equal(recovered.pendingWatched(user, eid), false);
   assert.equal(restarted.unlink(user).connection, null);
   assert.equal(await restarted.syncEpisodes(user, sid, { episodeId: eid }), null);
 });
@@ -99,6 +115,8 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   const db = openDatabase(':memory:');
   t.after(() => db.close());
   let remote = { private: false, comment: '原短评' };
+  let unavailable = false;
+  let discardPatch = false;
   const patches = [];
   const service = bangumiConnectionService(db, {
     origin: 'https://notes.example.com',
@@ -110,7 +128,9 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
         return Response.json({ access_token: 'access', expires_in: 3600 });
       if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
       if (options.method === 'PATCH') {
+        if (unavailable) return new Response(null, { status: 503 });
         patches.push(JSON.parse(options.body));
+        if (!discardPatch) Object.assign(remote, patches.at(-1));
         return new Response(null, { status: 204 });
       }
       return Response.json(remote);
@@ -175,4 +195,24 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
     { comment: '私密总评' },
     { comment: '私密总评', private: true },
   ]);
+  const pendingRating = () =>
+    db.prepare('SELECT rating_id FROM bangumi_rating_retries').get()?.rating_id;
+  unavailable = true;
+  assert.equal((await service.syncRating(user, id, rating.id)).ok, false);
+  const newer = addRating(db, user, id, { score: 8 }).current;
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, false);
+  assert.equal(await service.syncRating(user, id, rating.id), null);
+  assert.equal(pendingRating(), newer.id);
+  db.exec('UPDATE bangumi_rating_retries SET retry_at=0');
+  unavailable = false;
+  await service.retryDueRating();
+  assert.deepEqual(patches.at(-1), { rate: 8 });
+  assert.equal(pendingRating(), undefined);
+  remote.comment = '旧短评';
+  discardPatch = true;
+  const preview = await service.previewReview(user, draft.id);
+  await assert.rejects(
+    service.syncReview(user, draft.id, { token: preview.token }, () => {}),
+    { status: 502 },
+  );
 });

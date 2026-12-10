@@ -26,7 +26,9 @@
     "auth:invite": "node --env-file-if-exists=.env server/auth-cli.mjs invite",
     "auth:sessions": "node --env-file-if-exists=.env server/auth-cli.mjs sessions",
     "format": "prettier --write src server scripts README.md index.html *.json *.ts *.js",
-    "check:contrast": "node scripts/check-contrast.mjs"
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "companion:restore-legacy": "node scripts/companion-packages.mjs --restore-legacy",
+    "check:companion": "node scripts/companion-packages.mjs --check"
   },
   "dependencies": {
     "@fontsource/zcool-kuaile": "^5.1.0",
@@ -52,6 +54,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "fflate": "0.8.2",
     "postcss": "^8.4.49",
     "prettier": "^3.10.1",
     "tailwindcss": "^3.4.17",

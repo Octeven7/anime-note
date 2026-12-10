@@ -1,22 +1,44 @@
 const store = chrome.storage.local;
 void store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-const sites = ['https://dangonote.com', 'http://localhost:5173', 'http://127.0.0.1:5173'];
+const syncOrigin = 'https://dangonote.com';
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const batchLimit = 5;
+const catalogRequests = new Map();
 async function get(key) {
   return (await store.get(key))[key];
+}
+chrome.runtime.onInstalled.addListener(async () => {
+  const recent = await get('recent');
+  await store.remove(
+    recent && (!recent.draft || !recent.url?.startsWith(syncOrigin + '/#/'))
+      ? ['site', 'recent']
+      : 'site',
+  );
+});
+function noteUrl({ noteId, subjectId }) {
+  return (
+    syncOrigin +
+    (subjectId ? '/#/subject/' + subjectId + '?note=' + noteId : '/#/companion/' + noteId)
+  );
 }
 async function openBatch(id, active = true) {
   const batch = await get('batch:' + id);
   if (!batch) throw Error('这批记录已同步');
-  batch.sealed = true;
-  await store.set({ ['batch:' + id]: batch });
-  void chrome.tabs.sendMessage(batch.tab, { type: 'sealed', id }).catch(() => {});
-  if (!batch.binding) {
-    await chrome.action.setBadgeText({ tabId: batch.tab, text: '…' }).catch(() => {});
+  if (batch.site !== syncOrigin) throw Error('请为这条记录重新选择正式站的集数');
+  if (batch.receipt) {
+    await chrome.tabs.create({ url: noteUrl(batch.receipt), active });
     return;
   }
-  const url = batch.site + '/#/subject/' + batch.binding.subjectId + '?watchBatch=' + id;
+  batch.sealed = true;
+  await store.set({ ['batch:' + id]: batch });
+  if (Number.isInteger(batch.tab))
+    void chrome.tabs.sendMessage(batch.tab, { type: 'sealed', id }).catch(() => {});
+  if (!batch.binding) {
+    if (Number.isInteger(batch.tab))
+      await chrome.action.setBadgeText({ tabId: batch.tab, text: '…' }).catch(() => {});
+    return;
+  }
+  const url = syncOrigin + '/#/subject/' + batch.binding.subjectId + '?watchBatch=' + id;
   await chrome.tabs.create({ url, active });
   if (batch.selectionId) {
     const key = 'attach:' + batch.tab;
@@ -49,11 +71,7 @@ async function inspectTab(tab) {
   }
 }
 chrome.tabs.onUpdated.addListener((_, change, tab) => {
-  if (
-    change.status === 'complete' &&
-    tab.url &&
-    !sites.some((site) => tab.url.startsWith(site + '/'))
-  )
+  if (change.status === 'complete' && tab.url && !tab.url.startsWith(syncOrigin + '/'))
     void inspectTab(tab).catch(() => {});
 });
 async function pageFingerprint(url) {
@@ -99,9 +117,8 @@ async function selectionFor(tab, playback) {
   const key = 'attach:' + tab.id;
   const entry = (await chrome.storage.session.get(key))[key];
   if (!entry?.id) return null;
-  const site = (await get('site')) || sites[0];
   if (
-    entry.binding.site !== site ||
+    entry.binding.site !== syncOrigin ||
     entry.page !== (await pageFingerprint(tab.url)) ||
     (entry.playback && playback && entry.playback !== playback)
   ) {
@@ -110,8 +127,8 @@ async function selectionFor(tab, playback) {
   }
   return entry;
 }
-function availablePrepared(prepared, site) {
-  return prepared?.site === site && Date.now() - prepared.preparedAt < 30 * 60 * 1000
+function availablePrepared(prepared) {
+  return prepared?.site === syncOrigin && Date.now() - prepared.preparedAt < 30 * 60 * 1000
     ? prepared
     : null;
 }
@@ -120,7 +137,7 @@ async function current() {
 }
 async function run(msg, sender) {
   // 播放页浮窗 panel.html 与弹窗共用界面，按弹窗身份处理（URL 会带 #record=… 的 hash）。
-  const page = String(sender.url || '').split('#')[0];
+  const page = String(sender.url || '').split(/[?#]/)[0];
   const popup = ['popup.html', 'panel.html'].some((p) => page === chrome.runtime.getURL(p));
   const id = String(msg.id || ''),
     key = 'batch:' + id;
@@ -128,12 +145,12 @@ async function run(msg, sender) {
     const site = new URL(sender.url).origin,
       b = msg.binding;
     if (
-      !sites.includes(site) ||
+      site !== syncOrigin ||
       !/^subject_[a-f0-9-]+$/.test(b?.subjectId) ||
       !/^bgm-episode-\d+$/.test(b?.episodeId)
     )
       throw Error('选集无效');
-    await store.set({ prepared: { ...b, site, preparedAt: Date.now() }, site });
+    await store.set({ prepared: { ...b, site, preparedAt: Date.now() } });
     return {};
   }
   if (popup) {
@@ -142,16 +159,18 @@ async function run(msg, sender) {
       const tab = await tabForPopup();
       const detection = await inspectTab(tab).catch(() => null);
       const selection = await selectionFor(tab, detection?.playback);
-      const site = (await get('site')) || sites[0];
       return {
         tab: { id: tab?.id, url: tab?.url },
         detection,
         chosen: selection?.binding || null,
-        prepared: availablePrepared(await get('prepared'), site),
+        prepared: availablePrepared(await get('prepared')),
       };
     }
+    if (msg.type === 'cancelCatalog') {
+      catalogRequests.get(msg.requestId)?.abort();
+      return {};
+    }
     if (msg.type === 'catalog') {
-      const site = sites.includes(msg.site) ? msg.site : sites[0];
       const subject = /^subject_[a-f0-9-]+$/.test(msg.subjectId || '') ? msg.subjectId : '';
       const path = subject
         ? '/api/catalog/' + subject
@@ -161,19 +180,26 @@ async function run(msg, sender) {
               .trim()
               .slice(0, 100),
           );
-      const options = {
-        credentials: 'omit',
-        redirect: 'error',
-        signal: AbortSignal.timeout(10000),
-      };
-      let reply = await fetch(site + path, options);
-      if (!subject && reply.status === 404)
-        reply = await fetch(
-          site + path.replace('/api/catalog/companion?', '/api/catalog?limit=10&minVotes=0&'),
-          options,
-        );
-      if (!reply.ok) throw Error('暂时无法读取团子手记目录');
-      return { result: await reply.json() };
+      const controller = new AbortController();
+      catalogRequests.set(msg.requestId, controller);
+      try {
+        const options = {
+          credentials: 'omit',
+          redirect: 'error',
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        };
+        let reply = await fetch(syncOrigin + path, options);
+        if (!subject && reply.status === 404)
+          reply = await fetch(
+            syncOrigin +
+              path.replace('/api/catalog/companion?', '/api/catalog?limit=10&minVotes=0&'),
+            options,
+          );
+        if (!reply.ok) throw Error('暂时无法读取团子手记目录');
+        return { result: await reply.json() };
+      } finally {
+        catalogRequests.delete(msg.requestId);
+      }
     }
     if (msg.type === 'currentBinding') {
       const tab = await tabForPopup();
@@ -181,16 +207,14 @@ async function run(msg, sender) {
       const attachKey = 'attach:' + tab.id;
       if (!msg.binding) {
         await chrome.storage.session.remove(attachKey);
-        const site = (await get('site')) || sites[0];
-        if (availablePrepared(await get('prepared'), site)) await store.remove('prepared');
+        if (availablePrepared(await get('prepared'))) await store.remove('prepared');
         return {};
       }
       if (!tab.url) throw Error('先授权当前播放页');
       const b = msg.binding;
       if (!/^subject_[a-f0-9-]+$/.test(b.subjectId) || !/^bgm-episode-\d+$/.test(b.episodeId))
         throw Error('请选择作品和章节');
-      const site = await get('site');
-      await pendingBinding(tab, { ...b, site: sites.includes(site) ? site : sites[0] });
+      await pendingBinding(tab, { ...b, site: syncOrigin });
       return {};
     }
     if (['choose', 'bind'].includes(msg.type) && uuid.test(id)) {
@@ -202,10 +226,17 @@ async function run(msg, sender) {
       )
         throw Error('请选择作品和章节');
       if (
+        batch.site === syncOrigin &&
         batch.binding &&
         (batch.binding.subjectId !== msg.subjectId || batch.binding.episodeId !== msg.episodeId)
       )
         throw Error('这批记录已有确定的分集，请重试同步');
+      if (batch.site !== syncOrigin) {
+        delete batch.binding;
+        delete batch.receipt;
+        delete batch.selectionId;
+      }
+      batch.site = syncOrigin;
       batch.binding = {
         ...batch.binding,
         subjectId: msg.subjectId,
@@ -218,8 +249,7 @@ async function run(msg, sender) {
     }
     if (msg.type === 'attach') {
       const tab = await tabForPopup();
-      const site = (await get('site')) || sites[0];
-      const binding = availablePrepared(await get('prepared'), site);
+      const binding = availablePrepared(await get('prepared'));
       if (!binding) throw Error('网页选集已失效，请重新选择');
       if (!tab?.url) throw Error('先授权当前播放页');
       await pendingBinding(tab, { ...binding, fromWeb: true });
@@ -264,12 +294,14 @@ async function run(msg, sender) {
       await openBatch(id);
       return {};
     }
-    if (msg.type === 'deleteBatch' && uuid.test(id)) {
+    if (msg.type === 'deleteBatch' && typeof msg.id === 'string' && id) {
       const batch = await get(key);
       if (batch) {
         await store.remove(key);
-        void chrome.tabs.sendMessage(batch.tab, { type: 'deleted', id }).catch(() => {});
-        await chrome.action.setBadgeText({ tabId: batch.tab, text: '' }).catch(() => {});
+        if (Number.isInteger(batch.tab)) {
+          void chrome.tabs.sendMessage(batch.tab, { type: 'deleted', id }).catch(() => {});
+          await chrome.action.setBadgeText({ tabId: batch.tab, text: '' }).catch(() => {});
+        }
       }
       return {};
     }
@@ -278,27 +310,32 @@ async function run(msg, sender) {
     ['noteSaved', 'noteMissing'].includes(msg.type) &&
     sender.tab &&
     sender.frameId === 0 &&
+    new URL(sender.url).origin === syncOrigin &&
     /^note_[a-f0-9-]+$/.test(msg.noteId)
   ) {
-    const recent = await get('recent');
-    if (recent?.url) {
-      const expected = new URL(recent.url);
-      const route = new URL(sender.url);
+    const data = await store.get(null);
+    for (const [batchKey, batch] of Object.entries(data)) {
       if (
-        expected.origin === route.origin &&
-        (expected.hash.endsWith('?note=' + msg.noteId) ||
-          expected.hash === '#/companion/' + msg.noteId)
-      ) {
-        if (msg.type === 'noteSaved' && recent.draft)
-          await store.set({ recent: { ...recent, draft: false } });
-        if (
-          msg.type === 'noteMissing' &&
-          expected.hash === route.hash &&
-          (!recent.account || recent.account === msg.account)
-        )
-          await store.remove('recent');
+        !batchKey.startsWith('batch:') ||
+        batch?.site !== syncOrigin ||
+        batch.receipt?.noteId !== msg.noteId ||
+        batch.receipt.account !== msg.account
+      )
+        continue;
+      if (msg.type === 'noteSaved') await store.remove(batchKey);
+      else {
+        delete batch.receipt;
+        await store.set({ [batchKey]: batch });
       }
     }
+    const recent = data.recent;
+    if (
+      recent?.url?.startsWith(syncOrigin + '/#/') &&
+      (recent.url.endsWith('?note=' + msg.noteId) ||
+        recent.url.endsWith('/companion/' + msg.noteId)) &&
+      (!recent.account || recent.account === msg.account)
+    )
+      await store.remove('recent');
     return {};
   }
   if (msg.type === 'playing' && sender.tab && sender.frameId === 0) {
@@ -314,7 +351,8 @@ async function run(msg, sender) {
     if (
       !batch ||
       sender.frameId !== 0 ||
-      new URL(sender.url).origin !== batch.site ||
+      batch.site !== syncOrigin ||
+      new URL(sender.url).origin !== syncOrigin ||
       !['/companion?' + id, '/subject/' + batch.binding?.subjectId + '?watchBatch=' + id].includes(
         sender.url.split('#')[1],
       )
@@ -325,38 +363,34 @@ async function run(msg, sender) {
       const subjectId = /^subject_[a-f0-9-]+$/.test(msg.subjectId)
         ? msg.subjectId
         : batch.binding?.subjectId;
-      await store.set({
-        recent: {
-          url:
-            batch.site +
-            (subjectId
-              ? '/#/subject/' + subjectId + '?note=' + msg.noteId
-              : '/#/companion/' + msg.noteId),
-          title: batch.binding?.label || batch.meta.title,
-          draft: true,
-          account: typeof msg.account === 'string' ? msg.account : null,
-        },
-      });
-      await store.remove(key);
+      if (msg.saved === true) await store.remove(key);
+      else {
+        batch.receipt = {
+          noteId: msg.noteId,
+          subjectId,
+          account: typeof msg.account === 'string' ? msg.account : 'local',
+        };
+        batch.sealed = true;
+        await store.set({ [key]: batch });
+      }
       return {};
     }
     return { batch };
   }
   if (batch && batch.tab !== sender.tab.id) throw Error('标签页与记录不匹配');
   if (msg.type === 'add') {
-    const pendingCount = Object.keys(await store.get(null)).filter((key) =>
-      key.startsWith('batch:'),
-    ).length;
+    const keys = store.getKeys ? await store.getKeys() : Object.keys(await store.get(null));
+    const pendingCount = keys.filter((key) => key.startsWith('batch:')).length;
     if (pendingCount >= batchLimit) {
       await chrome.action.setBadgeText({ tabId: sender.tab.id, text: '!' }).catch(() => {});
       return { limit: 'blocked' };
     }
-    if (batch?.sealed || batch?.rows.length >= 25) return { sealed: true };
-    const site = await get('site');
+    if ((batch && batch.site !== syncOrigin) || batch?.sealed || batch?.rows.length >= 25)
+      return { sealed: true };
     const data = batch || {
       id,
       tab: sender.tab.id,
-      site: sites.includes(site) ? site : sites[0],
+      site: syncOrigin,
       meta: msg.meta,
       playback: msg.playback,
       rows: [],
@@ -375,10 +409,24 @@ async function run(msg, sender) {
       data.binding = pending.binding;
       data.selectionId = pending.id;
     }
-    data.rows.push(msg.row);
-    await store.set({ [key]: data });
+    const row = { ...msg.row };
+    if (
+      row.image &&
+      store.getBytesInUse &&
+      (await store.getBytesInUse(null)) + row.image.length + 512 * 1024 > store.QUOTA_BYTES
+    )
+      row.image = '';
+    data.rows.push(row);
+    try {
+      await store.set({ [key]: data });
+    } catch (error) {
+      if (!row.image || !/quota/i.test(error.message)) throw error;
+      row.image = '';
+      await store.set({ [key]: data });
+    }
     await chrome.action.setBadgeText({ tabId: sender.tab.id, text: String(data.rows.length) });
     return {
+      imageDropped: !!msg.row.image && !row.image,
       focus: !!(await get('focus')),
       limit: !batch && pendingCount + 1 === batchLimit ? 'reached' : null,
     };
@@ -402,12 +450,13 @@ async function run(msg, sender) {
 }
 let queue = Promise.resolve();
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
-  queue = queue
-    .then(() => run(msg, sender))
-    .then(
-      (value) => respond({ ok: true, ...value }),
-      (e) => respond({ error: e.message }),
-    );
+  const independent = msg.type === 'catalog' || msg.type === 'cancelCatalog';
+  const work = independent ? run(msg, sender) : queue.then(() => run(msg, sender));
+  if (!independent) queue = work.catch(() => {});
+  work.then(
+    (value) => respond({ ok: true, ...value }),
+    (error) => respond({ error: error.message }),
+  );
   return true;
 });
 chrome.commands.onCommand.addListener(async (command) => {

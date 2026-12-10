@@ -185,7 +185,12 @@ export default function Recorder({
       const saved = await draft.publish(spoiler, undefined, ratingSnapshot);
       if (saved.companion && saved.published)
         window.postMessage(
-          { channel: 'dango-request', type: 'noteSaved', noteId: saved.id },
+          {
+            channel: 'dango-request',
+            type: 'noteSaved',
+            noteId: saved.id,
+            account: account.accountId || 'local',
+          },
           location.origin,
         );
       if (scope === 'overall' && syncReview && bangumi.data?.connection && saved.published) {

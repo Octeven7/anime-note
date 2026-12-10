@@ -1,5 +1,15 @@
 import { Component, useEffect, useState, type ReactNode } from 'react';
-import { BookOpen, CalendarDays, Sun, Moon, Search, Database, Bell, Download } from 'lucide-react';
+import {
+  BookOpen,
+  CalendarDays,
+  Sun,
+  Moon,
+  Search,
+  Database,
+  Bell,
+  Download,
+  CircleHelp,
+} from 'lucide-react';
 import Catalog from './Catalog';
 import Detail from './Detail';
 import NotesPage from './NotesPage';
@@ -14,6 +24,7 @@ import { ErrorNotice } from './components/common';
 import { Bubbles, DangoLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
+import { Welcome, welcomeSeen } from './components/Welcome';
 import NotificationsPage from './NotificationsPage';
 import ProfilePage from './ProfilePage';
 import { isCommunityDisabled, type NotificationPage } from './lib/community';
@@ -151,6 +162,13 @@ export default function App() {
     { ...personalScope, enabled: personalScope.enabled && account.mode === 'invite' },
   );
   const unread = notices.data?.unreadCount ?? 0;
+  // 首登引导：账号就绪且本机未记过完成或跳过时主动打开一次；帮助按钮和页脚可随时重开。
+  const [welcome, setWelcome] = useState(false);
+  const welcomeAccount = account.canPersonal ? account.accountId : undefined;
+  useEffect(() => {
+    if (welcomeAccount === undefined || path === '/login') return;
+    if (!welcomeSeen(welcomeAccount)) setWelcome(true);
+  }, [welcomeAccount, path]);
   let legacyNotice = false;
   try {
     legacyNotice =
@@ -203,6 +221,15 @@ export default function App() {
             </a>
           </nav>
           <div className="header-tools">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="使用引导"
+              title="使用引导"
+              onClick={() => setWelcome(true)}
+            >
+              <CircleHelp size={20} />
+            </button>
             <button
               className="icon-button"
               aria-label={dark ? '切换亮色模式' : '切换暗色模式'}
@@ -322,7 +349,10 @@ export default function App() {
         )}
         <footer className="site-footer">
           <span>
-            <a href="#/companion">安装说明</a> · 团子手记 / 把看过的故事，留在纸上。
+            <button type="button" className="link-button" onClick={() => setWelcome(true)}>
+              使用引导
+            </button>{' '}
+            · <a href="#/companion">团子陪看教程</a> · 团子手记 / 把看过的故事，留在纸上。
             {APP_VERSION && <span className="site-version">{APP_VERSION}</span>}
           </span>
           <span>
@@ -346,6 +376,15 @@ export default function App() {
           </button>
         ))}
       </nav>
+      {welcome && (
+        <Welcome
+          key={welcomeAccount ?? 'guest'}
+          accountId={welcomeAccount}
+          name={account.mode === 'invite' ? account.user?.displayName : undefined}
+          companionDownload={companionDownload}
+          onClose={() => setWelcome(false)}
+        />
+      )}
       {editor && (
         <EditorSurface
           key={editor.key}

@@ -1,4 +1,7 @@
 import http from 'node:http';
+import { existsSync } from 'node:fs';
+if (existsSync('.env')) process.loadEnvFile('.env');
+const port = Number(process.env.WEB_PORT || 5173);
 
 // Checks the entry and Vite-transformed modules, not just an open TCP port.
 const paths = [
@@ -19,7 +22,7 @@ let failed = false;
 for (const path of paths) {
   try {
     const result = await new Promise((resolve, reject) => {
-      const request = http.get(`http://127.0.0.1:5173${path}`, { timeout: 15000 }, (response) => {
+      const request = http.get(`http://127.0.0.1:${port}${path}`, { timeout: 15000 }, (response) => {
         let body = '';
         response.setEncoding('utf8');
         response.on('data', (chunk) => (body += chunk));

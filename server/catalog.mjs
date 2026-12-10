@@ -294,7 +294,46 @@ export function storeTagSnapshot(db, id, source, tags, fetchedAt = new Date().to
 export class InputError extends Error {
   status = 400;
 }
+// Only public catalog pages enter this cache. PRAGMA detects commits from other
+// connections; total_changes also catches writes on this connection.
+const catalogCaches = new WeakMap();
 export function searchCatalog(db, params) {
+  if (db.isTransaction) return queryCatalog(db, params);
+  let cache = catalogCaches.get(db);
+  if (!cache) {
+    cache = {
+      pages: new Map(),
+      stamp: db.prepare(
+        'SELECT total_changes() local, data_version external FROM pragma_data_version',
+      ),
+    };
+    catalogCaches.set(db, cache);
+  }
+  const stamp = cache.stamp.get();
+  if (stamp.local !== cache.local || stamp.external !== cache.external) {
+    cache.pages.clear();
+    Object.assign(cache, stamp);
+  }
+  const key = params.toString();
+  const hit = cache.pages.get(key);
+  if (hit !== undefined) return JSON.parse(hit);
+  db.exec('BEGIN');
+  let page;
+  try {
+    page = queryCatalog(db, params);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  const encoded = JSON.stringify(page);
+  if (key.length <= 2048 && encoded.length <= 131072) {
+    if (cache.pages.size >= 64) cache.pages.delete(cache.pages.keys().next().value);
+    cache.pages.set(key, encoded);
+  }
+  return page;
+}
+function queryCatalog(db, params) {
   const q = normalize(params.get('q') || '').trim();
   const voice = (params.get('voice') || '').trim();
   if (q.length > 100) throw new InputError('搜索词最多 100 字');
@@ -384,6 +423,7 @@ export function searchCatalog(db, params) {
   const where = clauses.join(' AND ');
   const offset = (page - 1) * limit;
   const response = { page, limit, scope: 'local-catalog', query: q };
+  const hydrate = db.prepare('SELECT * FROM subjects WHERE rowid=?');
   if (q) {
     const matching = titleMatches(db, q);
     const from = `FROM (${matching.sql}) m JOIN subjects s ON s.id=m.subject_id WHERE ${where}`;
@@ -391,23 +431,37 @@ export function searchCatalog(db, params) {
     const order = sort ? sorts[sort] : `m.match_rank,${sorts.votes}`;
     const rows = db
       .prepare(
-        `SELECT s.*,count(*) OVER () AS search_total ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,
+        `SELECT s.rowid AS subject_rowid,count(*) OVER () AS search_total ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,
       )
       .all(...bindings, limit, offset);
     // A page beyond the end has no row carrying the window count.
-    const total = rows[0]?.search_total ?? (offset
-      ? db.prepare(`SELECT count(*) AS total ${from}`).get(...bindings).total
-      : 0);
-    const items = rows.map(({ search_total, ...s }) => serialize(db, s));
+    const total =
+      rows[0]?.search_total ??
+      (offset ? db.prepare(`SELECT count(*) AS total ${from}`).get(...bindings).total : 0);
+    const items = rows.map((row) => serialize(db, hydrate.get(row.subject_rowid)));
     return { items, total, ...response };
   }
   const total = db
     .prepare(`SELECT count(*) AS total FROM subjects s WHERE ${where}`)
     .get(...args).total;
+  const ranked =
+    (!sort || sort === 'score') &&
+    !year &&
+    !voice &&
+    !category &&
+    !tags.length &&
+    minScore === null &&
+    maxScore === null;
+  // Scan the exact rating index in page order. Visibility is still checked on the
+  // original subject; the projection contains no user-specific information.
+  const pageSql = ranked
+    ? `SELECT s.rowid AS subject_rowid FROM catalog_score_order o CROSS JOIN subjects s ON s.id=o.id
+       WHERE s.nsfw=0 ${minVotes > 0 ? 'AND o.votes>=?' : ''} ORDER BY o.score DESC,o.votes DESC,o.bangumi_id`
+    : `SELECT s.rowid AS subject_rowid FROM subjects s WHERE ${where} ORDER BY ${sorts[sort || 'score']}`;
   const items = db
-    .prepare(`SELECT s.* FROM subjects s WHERE ${where} ORDER BY ${sorts[sort || 'score']} LIMIT ? OFFSET ?`)
+    .prepare(pageSql + ' LIMIT ? OFFSET ?')
     .all(...args, limit, offset)
-    .map((s) => serialize(db, s));
+    .map((row) => serialize(db, hydrate.get(row.subject_rowid)));
   return { items, total, ...response };
 }
 
@@ -489,9 +543,19 @@ export function listCatalogTags(db, params) {
         .all(limit);
   return { items };
 }
+const subjectQueries = new WeakMap();
 export function serialize(db, s) {
   const { search_text, ...subject } = s;
-  const rating = db.prepare('SELECT * FROM subject_ratings WHERE subject_id=?').get(s.id);
+  let queries = subjectQueries.get(db);
+  if (!queries) {
+    queries = {
+      rating: db.prepare('SELECT * FROM subject_ratings WHERE subject_id=?'),
+      tags: db.prepare('SELECT tag FROM subject_tags WHERE subject_id=? ORDER BY tag'),
+      aliases: db.prepare('SELECT name FROM subject_aliases WHERE subject_id=?'),
+    };
+    subjectQueries.set(db, queries);
+  }
+  const rating = queries.rating.get(s.id);
   return {
     ...subject,
     rating_distribution: rating
@@ -500,14 +564,8 @@ export function serialize(db, s) {
     score_exact: rating?.total ? rating.sum / rating.total : null,
     rating_updated_at: rating?.fetched_at ?? null,
     category: animeCategory(s.platform),
-    tags: db
-      .prepare('SELECT tag FROM subject_tags WHERE subject_id=? ORDER BY tag')
-      .all(s.id)
-      .map((t) => t.tag),
-    aliases: db
-      .prepare('SELECT name FROM subject_aliases WHERE subject_id=?')
-      .all(s.id)
-      .map((t) => t.name),
+    tags: queries.tags.all(s.id).map((t) => t.tag),
+    aliases: queries.aliases.all(s.id).map((t) => t.name),
   };
 }
 export function declaredEpisodeCount(...infoboxes) {

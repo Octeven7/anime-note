@@ -469,19 +469,58 @@ export function listNotes(db, userId, p) {
     return { items, total, page, limit };
   }
   const total = db.prepare(`SELECT count(*) n FROM ${join} WHERE ${where}`).get(...args).n;
+  if (p.get('view') === 'index') {
+    const rows = db
+      .prepare(
+        `SELECT n.id,n.subject_id subjectId,n.episode_id episodeId,n.scope,
+      n.version,n.created_at createdAt,n.updated_at updatedAt,coalesce(nullif(s.name_cn,''),s.name) subjectTitle,
+      e.sort,e.name,e.name_cn,e.type,d.title,d.feeling,d.is_public,d.updated_at draftUpdatedAt,
+      f.note_id IS NOT NULL followers, b.note_id IS NOT NULL companion
+      FROM ${join} JOIN subjects s ON s.id=n.subject_id LEFT JOIN episodes e ON e.id=n.episode_id
+      LEFT JOIN follower_drafts f ON f.note_id=n.id LEFT JOIN companion_batches b ON b.note_id=n.id
+      WHERE ${where} ORDER BY n.updated_at DESC,n.id LIMIT ? OFFSET ?`,
+      )
+      .all(...args, limit, (page - 1) * limit);
+    const items = rows.map(
+      ({
+        sort,
+        name,
+        name_cn,
+        type,
+        title,
+        feeling,
+        is_public,
+        draftUpdatedAt,
+        followers,
+        companion,
+        ...note
+      }) => ({
+        ...note,
+        companion: !!companion,
+        episode: note.episodeId ? { sort, name, name_cn, type } : null,
+        draft: {
+          title:
+            title.trim() ||
+            `${note.subjectTitle} · ${note.scope === 'overall' ? '整体评价' : `第 ${sort ?? '?'} 话感想`}`,
+          body: '',
+          scenes: [],
+          feeling,
+          isPublic: !!is_public,
+          visibility: is_public ? 'public' : followers ? 'followers' : 'private',
+          spoiler: null,
+          updatedAt: draftUpdatedAt,
+        },
+        published: null,
+      }),
+    );
+    return { items, total, page, limit };
+  }
   const items = db
     .prepare(
       `SELECT n.id FROM ${join} WHERE ${where} ORDER BY n.updated_at DESC,n.id LIMIT ? OFFSET ?`,
     )
     .all(...args, limit, (page - 1) * limit)
-    .map((n) => {
-      const note = getNote(db, userId, n.id);
-      if (p.get('view') !== 'index') return note;
-      const title =
-        note.draft.title.trim() ||
-        `${note.subjectTitle} · ${note.scope === 'overall' ? '整体评价' : `第 ${note.episode?.sort ?? '?'} 话感想`}`;
-      return { ...note, draft: { ...note.draft, title, body: '', scenes: [] }, published: null };
-    });
+    .map((row) => getNote(db, userId, row.id));
   return { items, total, page, limit };
 }
 export function listTrash(db, userId, p) {

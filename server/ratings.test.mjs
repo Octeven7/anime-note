@@ -31,6 +31,13 @@ test('精确均分优先于同分人数；保存十档分布、未评分及归�
     assert.equal(distribution({ rating: { count: counts(1, 1), total: 3 } }), null);
     const z = upsertSubject(db, raw(3, counts(0, 0)));
     assert.equal(getSubject(db, z).score_exact, null);
+    const ranked = () => searchCatalog(db, new URLSearchParams()).items.map((s) => s.id);
+    db.prepare('DELETE FROM subject_ratings WHERE subject_id=?').run(b);
+    assert.deepEqual(ranked(), [a, b]); // Same rounded score, votes now break the tie.
+    db.prepare('UPDATE subjects SET score=10 WHERE id=?').run(b);
+    assert.deepEqual(ranked(), [b, a]);
+    db.prepare('UPDATE subjects SET nsfw=1 WHERE id=?').run(b);
+    assert.deepEqual(ranked(), [a]);
   } finally {
     db.close();
   }

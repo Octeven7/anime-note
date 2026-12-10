@@ -34,10 +34,10 @@ const inviteConfig = () =>
     APP_ORIGIN: 'https://notes.example.com',
   });
 
-test('v20 migrates from empty and v12 databases and keeps local-user credential-free', () => {
+test('v21 migrates from empty and v12 databases and keeps local-user credential-free', () => {
   const empty = openDatabase(':memory:');
   try {
-    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 20);
+    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 21);
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='auth_sessions'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='invite_codes'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='account_credentials'").get());
@@ -59,6 +59,18 @@ test('v20 migrates from empty and v12 databases and keeps local-user credential-
     let db = openDatabase(file);
     db.exec(`
       PRAGMA foreign_keys=OFF;
+      DROP INDEX public_catalog_votes;
+      DROP TRIGGER catalog_score_new;
+      DROP TRIGGER catalog_score_subject;
+      DROP TRIGGER catalog_score_distribution;
+      DROP TRIGGER catalog_score_revised;
+      DROP TRIGGER catalog_score_removed;
+      DROP TABLE catalog_score_order;
+      DROP VIEW catalog_score_source;
+      DROP TRIGGER clear_unwatched_retry;
+      DROP TRIGGER clear_disabled_rating;
+      DROP TABLE bangumi_rating_retries;
+      DROP TABLE bangumi_watched_retries;
       DROP TABLE catalog_refresh;
       DROP TABLE detail_failures;
       DROP TABLE detail_cooldown;
@@ -85,7 +97,7 @@ test('v20 migrates from empty and v12 databases and keeps local-user credential-
     `);
     db.close();
     db = openDatabase(file);
-    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 20);
+    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 21);
     assert.equal(db.prepare('SELECT id FROM users').all().length, 1);
     assert.equal(db.prepare('SELECT count(*) n FROM account_credentials').get().n, 0);
     db.close();

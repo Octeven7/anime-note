@@ -18,3 +18,8 @@ data/
 /poster-benchmark*.cmd
 /scripts/poster-benchmark*
 /scripts/seed-e2e.mjs
+
+# Historical unpacked extensions are rebuilt from their versioned ZIPs.
+/public/dango-companion/
+/public/dango-companion-0.3.2/
+/public/dango-companion-0.3.4/

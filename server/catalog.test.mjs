@@ -124,6 +124,19 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
     db.exec(`
       DROP TABLE subject_title_search;
       DROP TABLE subject_title_keys;
+      DROP TRIGGER clear_disabled_watched;
+      DROP INDEX public_catalog_votes;
+      DROP TRIGGER catalog_score_new;
+      DROP TRIGGER catalog_score_subject;
+      DROP TRIGGER catalog_score_distribution;
+      DROP TRIGGER catalog_score_revised;
+      DROP TRIGGER catalog_score_removed;
+      DROP TABLE catalog_score_order;
+      DROP VIEW catalog_score_source;
+      DROP TRIGGER clear_unwatched_retry;
+      DROP TRIGGER clear_disabled_rating;
+      DROP TABLE bangumi_rating_retries;
+      DROP TABLE bangumi_watched_retries;
       DROP TABLE catalog_refresh;
       DROP TABLE detail_failures;
       DROP TABLE detail_cooldown;
@@ -133,7 +146,7 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
     db.close();
     db = openDatabase(join(dir, 'test.sqlite'));
     assert.equal(getSubject(db, id).name_cn, '葬送的芙莉莲');
-    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 20);
+    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 21);
     assert.equal(search(db, 'q=CLANNAD+AFTER+STORY').items[0].id, id);
     assert.equal(search(db, 'q=FRIEREN').items[0].id, id);
     assert.equal(search(db, 'q=骨王').items[0].id, overlord);
@@ -385,5 +398,31 @@ test('官方归档原始wiki和大小写重复标签可幂等导入', () => {
     assert.deepEqual(getSubject(db, id).tags, ['tv']);
   } finally {
     db.close();
+  }
+});
+
+test('catalog pages follow local and external commits, omit rolled-back changes, and isolate readers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'catalog-cache-'));
+  const file = join(dir, 'db.sqlite');
+  const db = openDatabase(file),
+    external = openDatabase(file);
+  try {
+    const id = upsertSubject(db, raw());
+    const page = () => search(db, 'q=Frieren');
+    page().items[0].name_cn = 'changed client copy';
+    assert.equal(page().items[0].name_cn, raw().name_cn);
+    db.exec('BEGIN');
+    db.prepare('UPDATE subjects SET nsfw=1 WHERE id=?').run(id);
+    assert.equal(page().total, 0);
+    db.exec('ROLLBACK');
+    assert.equal(page().total, 1);
+    external.prepare('UPDATE subjects SET nsfw=1 WHERE id=?').run(id);
+    assert.equal(page().total, 0);
+    db.prepare('UPDATE subjects SET nsfw=0 WHERE id=?').run(id);
+    assert.equal(page().total, 1);
+  } finally {
+    external.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

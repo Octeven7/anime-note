@@ -51,23 +51,41 @@ test('陪看草稿和截图按账号保存，重试去重，备份可恢复，�
     assert.equal(replayed.id, note.id);
     assert.equal(importCompanion(restored, LOCAL_USER_ID, input).id, note.id);
     assert.equal(replayed.draft.scenes[0].time, '12:40');
-    assert.deepEqual(companionImages(restored, LOCAL_USER_ID, note.id), [{
-      time: '12:35', image, sceneId: replayed.draft.scenes[0].sceneId,
-    }]);
+    assert.deepEqual(companionImages(restored, LOCAL_USER_ID, note.id), [
+      {
+        time: '12:35',
+        image,
+        sceneId: replayed.draft.scenes[0].sceneId,
+      },
+    ]);
     assert.throws(
-      () => importCompanion(restored, LOCAL_USER_ID, { ...retry, rows: [{ ...retry.rows[0], text: '另一条' }] }),
+      () =>
+        importCompanion(restored, LOCAL_USER_ID, {
+          ...retry,
+          rows: [{ ...retry.rows[0], text: '另一条' }],
+        }),
       { status: 409 },
     );
-    assert.throws(() => importCompanion(restored, LOCAL_USER_ID, {
-      ...retry, rows: [{ ...retry.rows[0], image: 'data:image/jpeg;base64,/9j/2g==' }],
-    }), /其他截图/);
+    assert.throws(
+      () =>
+        importCompanion(restored, LOCAL_USER_ID, {
+          ...retry,
+          rows: [{ ...retry.rows[0], image: 'data:image/jpeg;base64,/9j/2g==' }],
+        }),
+      /其他截图/,
+    );
     assert.equal(restored.prepare('SELECT count(*) AS n FROM notes').get().n, 1);
 
     const restoredAgain = openDatabase(':memory:');
     try {
       restorePersonal(restoredAgain, exportPersonal(restored, LOCAL_USER_ID));
-      const subjectId = restoredAgain.prepare('SELECT id FROM subjects WHERE bangumi_id=1').get().id;
-      assert.equal(importCompanion(restoredAgain, LOCAL_USER_ID, { ...input, subjectId }).id, note.id);
+      const subjectId = restoredAgain
+        .prepare('SELECT id FROM subjects WHERE bangumi_id=1')
+        .get().id;
+      assert.equal(
+        importCompanion(restoredAgain, LOCAL_USER_ID, { ...input, subjectId }).id,
+        note.id,
+      );
     } finally {
       restoredAgain.close();
     }
@@ -97,24 +115,39 @@ test('0.1.0 的同步摘要恢复后仍支持没有 sceneId 的原批次', () =>
     const subjectId = storeBundle(db, {
       subject: { id: 1, type: 2, name: '动画' },
       episodes: [{ id: 2, sort: 1, type: 0 }],
-      characters: [], persons: [],
+      characters: [],
+      persons: [],
     });
     const input = {
-      id: crypto.randomUUID(), episodeId: 'bgm-episode-2',
+      id: crypto.randomUUID(),
+      episodeId: 'bgm-episode-2',
       rows: [{ seconds: 4, text: '旧批次', image: 'data:image/jpeg;base64,/9j/2Q==' }],
     };
-    const note = createNote(db, LOCAL_USER_ID, {
-      scope: 'episode', subjectId, episodeId: input.episodeId, visibility: 'private',
-      idempotencyKey: 'companion:' + input.id, scenes: [{ time: '00:04', text: '旧批次' }],
-    }, { updateProgress: false });
+    const note = createNote(
+      db,
+      LOCAL_USER_ID,
+      {
+        scope: 'episode',
+        subjectId,
+        episodeId: input.episodeId,
+        visibility: 'private',
+        idempotencyKey: 'companion:' + input.id,
+        scenes: [{ time: '00:04', text: '旧批次' }],
+      },
+      { updateProgress: false },
+    );
     db.prepare('INSERT INTO companion_batches VALUES(?,?)').run(
-      note.id, JSON.stringify([{ time: '00:04', image: input.rows[0].image }]),
+      note.id,
+      JSON.stringify([{ time: '00:04', image: input.rows[0].image }]),
     );
     restorePersonal(restored, exportPersonal(db, LOCAL_USER_ID));
     const remapped = restored.prepare('SELECT id FROM subjects WHERE bangumi_id=1').get().id;
     const retry = importCompanion(restored, LOCAL_USER_ID, { ...input, subjectId: remapped });
     assert.equal(retry.id, note.id);
-    assert.equal(companionImages(restored, LOCAL_USER_ID, retry.id)[0].sceneId, retry.draft.scenes[0].sceneId);
+    assert.equal(
+      companionImages(restored, LOCAL_USER_ID, retry.id)[0].sceneId,
+      retry.draft.scenes[0].sceneId,
+    );
   } finally {
     db.close();
     restored.close();
@@ -142,7 +175,10 @@ test('保留数字番名，识别全角季集与标记，单独集号不推断�
   assert.equal(alternate.title, '被放逐流放的开挂作弊赋予魔术师享受讴歌随心所欲的第二人生');
   assert.equal(parse('【冰之城墙 第1-2季】共28集 超清中字').title, '冰之城墙');
   assert.equal(parse('【4K修复】冰之城墙 全两季 共26话').title, '冰之城墙');
-  assert.equal(parse('【官方英配/720P】某科学的超电磁炮 第一季/A Certain Scientific Railgun S1').title, '某科学的超电磁炮');
+  assert.equal(
+    parse('【官方英配/720P】某科学的超电磁炮 第一季/A Certain Scientific Railgun S1').title,
+    '某科学的超电磁炮',
+  );
   const episodeTail = parse('【迷宫饭】第12集 法琳复活！玛露希尔趁洗澡给法琳来检查身体！');
   assert.equal(episodeTail.title, '迷宫饭');
   assert.equal(episodeTail.episode, '12');
@@ -154,7 +190,10 @@ test('保留数字番名，识别全角季集与标记，单独集号不推断�
   assert.equal(fullwidth.title, '我推的孩子');
   assert.equal(fullwidth.season, '3');
   assert.equal(parse('【官方预告】TV动画《冰之城墙》第11话「转回」WEB预告').kind, 'trailer');
-  assert.equal(parse('有声小说《被放逐的作弊赋予魔术师享受随心所欲的第二人生。》第1-2卷').kind, 'audiobook');
+  assert.equal(
+    parse('有声小说《被放逐的作弊赋予魔术师享受随心所欲的第二人生。》第1-2卷').kind,
+    'audiobook',
+  );
   assert.equal(parse('【合集】某科学的超电磁炮 第一季【华娱卫视国语】').title, '某科学的超电磁炮');
 });
 
@@ -226,18 +265,20 @@ test('陪看选择跟随当前播放，回首页保留批次，失效手记链�
   const local = storage(),
     session = storage();
   const tab = { id: 12, url: 'https://example.com/watch' };
+  const opened = [];
   let playback = 'first';
   const chrome = {
     storage: { local, session },
     runtime: {
       getURL: (path) => 'chrome-extension://test/' + path,
+      onInstalled: { addListener() {} },
       onMessage: { addListener() {} },
     },
     tabs: {
       onUpdated: { addListener() {} },
       query: async () => [tab],
       sendMessage: async () => ({ playback, parsed: { key: 'fixture/current-part' } }),
-      create: async () => {},
+      create: async (options) => opened.push(options.url),
     },
     commands: { onCommand: { addListener() {} } },
     permissions: { contains: async () => true },
@@ -247,7 +288,7 @@ test('陪看选择跟随当前播放，回首页保留批次，失效手记链�
     readFileSync(new URL('../companion/worker.js', import.meta.url), 'utf8') + ';run',
     { chrome, crypto, TextEncoder, URL },
   );
-  const popup = { url: 'chrome-extension://test/popup.html' };
+  const popup = { url: 'chrome-extension://test/popup.html?fixture=1#home' };
   const id = crypto.randomUUID(),
     subjectId = 'subject_abc',
     episodeId = 'bgm-episode-12';
@@ -265,6 +306,7 @@ test('陪看选择跟随当前播放，回首页保留批次，失效手记链�
     source,
   );
   const site = 'https://dangonote.com';
+  await local.set({ site: 'http://127.0.0.1:5173' });
   const legacy = { tab: tab.id, site, rows: [{ id: 'legacy' }] };
   await local.set({
     'batch:old-current': { ...legacy, meta: { key: 'fixture/current-part' } },
@@ -280,11 +322,19 @@ test('陪看选择跟随当前播放，回首页保留批次，失效手记链�
   assert.equal(batches['batch:old-current'].binding.episodeId, episodeId);
   assert.equal(batches['batch:other-part'].binding, undefined);
   assert.equal(batches['batch:other-tab'].binding, undefined);
+  await run({ type: 'deleteBatch', id: 'old-current' }, popup);
+  assert.equal((await local.get('batch:old-current'))['batch:old-current'], undefined);
+  assert.ok((await local.get('batch:other-part'))['batch:other-part']);
+  await local.set({ 'batch:old-current': legacy });
+  local.QUOTA_BYTES = 100000;
+  local.getBytesInUse = async () => 99999;
   const fifth = await run(
     { type: 'add', id, playback, meta: { title: '测试番' }, row: { id: 'one', image: 'frame' } },
     source,
   );
   assert.equal(fifth.limit, 'reached');
+  assert.equal(fifth.imageDropped, true);
+  assert.equal((await local.get('batch:' + id))['batch:' + id].rows[0].image, '');
   assert.equal(
     (await run({ type: 'add', id, playback, row: { id: 'blocked' } }, source)).limit,
     'blocked',
@@ -313,14 +363,40 @@ test('陪看选择跟随当前播放，回首页保留批次，失效手记链�
     source,
   );
   assert.equal((await local.get('batch:' + next))['batch:' + next].binding, undefined);
-  await run(
-    { type: 'ack', id: priorId, noteId: 'note_123', subjectId: 'subject_def', account: 'owner' },
-    { tab, url: site + '/#/subject/' + subjectId + '?watchBatch=' + priorId, frameId: 0 },
-  );
-  assert.equal(
-    (await local.get('recent')).recent.url,
-    site + '/#/subject/subject_def?note=note_123',
-  );
+  const key = 'batch:' + priorId;
+  const importer = {
+    tab,
+    url: site + '/#/subject/' + subjectId + '?watchBatch=' + priorId,
+    frameId: 0,
+  };
+  const ack = {
+    type: 'ack',
+    id: priorId,
+    noteId: 'note_123',
+    subjectId: 'subject_def',
+    account: 'owner',
+  };
+  await run(ack, importer);
+  assert.equal((await local.get(key))[key].rows.length, 1);
+  await run({ type: 'open', id: priorId }, popup);
+  assert.equal(opened.at(-1), site + '/#/subject/subject_def?note=note_123');
+  const saved = { type: 'noteSaved', noteId: 'note_123', account: 'owner' };
+  await run({ ...saved, account: 'other' }, importer);
+  assert.ok((await local.get(key))[key]);
+  await run(saved, importer);
+  await run(saved, importer);
+  assert.equal((await local.get(key))[key], undefined);
+  assert.ok((await local.get('batch:' + next))['batch:' + next]);
+  await local.set({
+    ['batch:' + id]: {
+      ...legacy,
+      site: 'http://127.0.0.1:5173',
+      binding: { subjectId: 'subject_old', episodeId },
+    },
+  });
+  await run({ type: 'choose', id, subjectId, episodeId }, popup);
+  assert.equal(opened.at(-1), site + '/#/subject/' + subjectId + '?watchBatch=' + id);
+  assert.equal((await local.get('batch:' + id))['batch:' + id].rows.length, 1);
   const url = 'https://dangonote.com/#/subject/subject_abc?note=note_123';
   await local.set({ recent: { url, account: 'owner' } });
   await run(
@@ -354,4 +430,44 @@ test('陪看候选可用有辨识度的译名片段找作品', () => {
   } finally {
     db.close();
   }
+});
+
+test('a slow catalog request can be cancelled while the popup remains responsive', async () => {
+  let listener, started;
+  const fetching = new Promise((resolve) => {
+    started = resolve;
+  });
+  const chrome = {
+    storage: { local: { get: async () => ({}), setAccessLevel: async () => {} } },
+    tabs: { onUpdated: { addListener() {} }, query: async () => [] },
+    runtime: {
+      getURL: (path) => 'chrome-extension://test/' + path,
+      onInstalled: { addListener() {} },
+      onMessage: {
+        addListener: (fn) => {
+          listener = fn;
+        },
+      },
+    },
+    commands: { onCommand: { addListener() {} } },
+  };
+  vm.runInNewContext(readFileSync(new URL('../companion/worker.js', import.meta.url), 'utf8'), {
+    chrome,
+    URL,
+    AbortSignal,
+    AbortController,
+    fetch: async (url, { signal }) => {
+      started();
+      return new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      );
+    },
+  });
+  const send = (msg) =>
+    new Promise((resolve) => listener(msg, { url: chrome.runtime.getURL('popup.html') }, resolve));
+  const catalog = send({ type: 'catalog', requestId: 'test', query: 'cl' });
+  await fetching;
+  assert.equal((await send({ type: 'pageState' })).ok, true);
+  assert.equal((await send({ type: 'cancelCatalog', requestId: 'test' })).ok, true);
+  assert.ok((await catalog).error);
 });

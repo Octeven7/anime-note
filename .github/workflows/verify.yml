@@ -1,0 +1,35 @@
+name: Verify release
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      VITE_SHARE_CARDS_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.29.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm check:contrast
+      - run: pnpm check:companion
+      - run: pnpm build
+      - name: Verify download and assemble matching web and API files
+        run: |
+          version=$(node -p "require('./companion/manifest.json').version")
+          cmp "public/dango-companion-$version.zip" "dist/dango-companion-$version.zip"
+          git rev-parse HEAD > RELEASE_COMMIT
+          tar -czf release.tar.gz dist server package.json pnpm-lock.yaml pnpm-workspace.yaml RELEASE_COMMIT
+          sha256sum release.tar.gz > release.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dango-note-${{ github.sha }}
+          path: |
+            release.tar.gz
+            release.sha256

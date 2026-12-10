@@ -1,8 +1,5 @@
-if (
-  ['https://dangonote.com', 'http://localhost:5173', 'http://127.0.0.1:5173'].includes(
-    location.origin,
-  )
-) {
+const syncOrigin = 'https://dangonote.com';
+if (location.origin === syncOrigin) {
   document.documentElement.dataset.dangoCompanion = 'installed';
   window.addEventListener('message', async (e) => {
     const m = e.data;
@@ -33,6 +30,7 @@ if (
       noteId: m.noteId,
       subjectId: m.subjectId,
       account: m.account,
+      saved: m.saved,
     });
     window.postMessage(
       { channel: 'dango-response', type: m.type, id: m.id, ...reply },

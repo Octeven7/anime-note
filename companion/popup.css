@@ -944,17 +944,6 @@ kbd {
   font-size: 12px;
   color: rgb(var(--muted));
 }
-.foot label:not(.switch) {
-  margin-right: auto;
-}
-.foot select {
-  max-width: 170px;
-  padding: 2px 6px;
-  border: 2px solid rgb(var(--outline));
-  border-radius: 8px;
-  background: rgb(var(--surface));
-  font-size: 12px;
-}
 /* 上次笔记：一行链接 */
 .recent {
   display: flex;

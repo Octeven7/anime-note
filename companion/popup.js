@@ -552,7 +552,7 @@ function batchItem(b) {
   const label =
     b.binding?.label || [b.binding?.title, b.binding?.episodeLabel].filter(Boolean).join(' · ');
   const finishing = ui.busy === 'finish:' + b.id;
-  const name = label || b.meta.title || '未识别的视频';
+  const name = label || b.meta?.title || '未识别的视频';
   return h(
     'li',
     { class: 'batch' },
@@ -584,7 +584,7 @@ function batchItem(b) {
             onclick: () => finish(b),
           },
           icon('upload', 14),
-          finishing ? '同步中…' : '结束并同步',
+          finishing ? '同步中…' : b.receipt ? '继续保存手记' : '结束并同步',
         )
       : h(
           'button',
@@ -593,7 +593,7 @@ function batchItem(b) {
             class: 'btn btn-small',
             disabled: !!ui.busy,
             title: '先选好这批记录是哪一集',
-            onclick: () => openPick(b.id, b.meta.title, b.meta.episode),
+            onclick: () => openPick(b.id, b.meta?.title, b.meta?.episode),
           },
           '选集',
         ),
@@ -675,7 +675,7 @@ function recentLink() {
         void S.openRecent(r.url);
       },
     },
-    h('span', { class: 'recent-label' }, r.draft ? '未保存笔记' : '返回本集手记'),
+    h('span', { class: 'recent-label' }, '未保存笔记'),
     icon('external', 13),
   );
 }
@@ -685,18 +685,6 @@ function footer() {
     'footer',
     { class: 'foot' },
     EMBED ? focusSwitch() : null,
-    h(
-      'label',
-      null,
-      '同步到 ',
-      h(
-        'select',
-        { onchange: (e) => void S.setSite(e.target.value) },
-        S.sites.map((s) =>
-          h('option', { value: s, selected: s === data.site }, s.replace(/^https?:\/\//, '')),
-        ),
-      ),
-    ),
     h(
       'button',
       { type: 'button', class: 'link', onclick: () => void S.openShortcutSettings() },
@@ -744,8 +732,7 @@ function runSearch() {
   ui.error = '';
   render();
   const q = ui.query.trim();
-  const origin = data.batches.find((b) => b.id === ui.pickFor)?.site;
-  (q ? S.searchSubjects(q, controller.signal, origin) : S.shelf(controller.signal))
+  (q ? S.searchSubjects(q, controller.signal) : S.shelf(controller.signal))
     .then((items) => {
       if (controller.signal.aborted) return;
       ui.results = items;
@@ -767,7 +754,7 @@ function chooseSubject(s) {
   ui.episodeId = '';
   ui.epLoading = true;
   render();
-  S.episodes(s.id, controller.signal, data.batches.find((b) => b.id === ui.pickFor)?.site)
+  S.episodes(s.id, controller.signal)
     .then((eps) => {
       if (controller.signal.aborted) return;
       ui.episodes = eps;
@@ -1094,7 +1081,7 @@ async function refresh() {
   try {
     data = await S.state();
   } catch (e) {
-    data = data || { page: {}, batches: [], sites: [] };
+    data = data || { page: {}, batches: [] };
     toast(e.message || '读取插件状态失败', true);
   }
   render();

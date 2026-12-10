@@ -464,7 +464,7 @@ export function createApp({
           const [, subjectId, episodeId] = quickEpisode;
           const body = await readPersonalJson(req, me);
           const result = quickRecordEpisode(db, me.userId, subjectId, episodeId, body);
-          const bangumiSync = result.replayed
+          const bangumiSync = result.replayed && !bangumiConnection.pendingWatched(me.userId, episodeId)
             ? null
             : await bangumiConnection.syncEpisodes(me.userId, subjectId, { episodeId });
           if (bangumiSync) revalidatePersonal(req, me);
@@ -718,7 +718,8 @@ export function createApp({
             const bangumiSync =
               !saved.companion &&
               saved.episodeId &&
-              !noteMarksWatched(previous.draft) &&
+              (!noteMarksWatched(previous.draft) ||
+                bangumiConnection.pendingWatched(me.userId, saved.episodeId)) &&
               noteMarksWatched(saved.draft)
                 ? await bangumiConnection.syncEpisodes(me.userId, saved.subjectId, {
                     episodeId: saved.episodeId,
@@ -731,12 +732,21 @@ export function createApp({
           }
           if (req.method === 'POST' && action === 'publish') {
             const body = await readPersonalJson(req, me);
+            const wasWatched = db
+              .prepare(
+                `SELECT p.watched FROM notes n JOIN episode_progress p
+              ON p.user_id=n.user_id AND p.episode_id=n.episode_id WHERE n.id=? AND n.user_id=?`,
+              )
+              .get(id, me.userId)?.watched;
             const saved = publishNote(db, me.userId, id, body, {
               allowPublic: runtime.mode === 'local' || communityEnabled,
               allowFollowers: communityEnabled,
             });
             const bangumiSync =
-              saved.companion && saved.episodeId
+              saved.episodeId &&
+              (!wasWatched ||
+                saved.companion ||
+                bangumiConnection.pendingWatched(me.userId, saved.episodeId))
                 ? await bangumiConnection.syncEpisodes(me.userId, saved.subjectId, {
                     episodeId: saved.episodeId,
                     includeEarlier: true,
@@ -1011,7 +1021,14 @@ export function createApp({
       }
     },
   );
+  let watchedTimer;
   server.on('listening', () => {
+    watchedTimer = setInterval(() => {
+      Promise.all([bangumiConnection.retryDueWatched(), bangumiConnection.retryDueRating()]).catch(
+        () => console.error('Bangumi retry unavailable'),
+      );
+    }, 30000);
+    watchedTimer.unref();
     try {
       auth.cleanup();
     } catch (error) {
@@ -1031,6 +1048,7 @@ export function createApp({
     backups?.start();
   });
   server.on('close', () => {
+    clearInterval(watchedTimer);
     clearInterval(cleanupTimer);
     backups?.close();
     poster.close();

@@ -10,6 +10,7 @@
  */
 (() => {
   const live = typeof chrome !== 'undefined' && !!chrome.runtime?.id;
+  const syncOrigin = 'https://dangonote.com';
   /** 播放页浮窗（panel.html，嵌在 dock.js 的 iframe 里）还是工具栏弹窗。 */
   const embed = document.documentElement.dataset.embed === 'panel';
   const params = new URLSearchParams(location.search);
@@ -173,7 +174,6 @@
     );
   const mock = {
     focus: false,
-    site: 'https://dangonote.com',
     page: empty
       ? { host: 'www.example.com', enabled: false, detected: false, parsed: null }
       : {
@@ -233,6 +233,19 @@
     return result;
   }
 
+  async function catalog(params, signal) {
+    const requestId = crypto.randomUUID();
+    const cancel = () => {
+      void send('cancelCatalog', { requestId }).catch(() => {});
+    };
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      return await send('catalog', { ...params, requestId });
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
   async function liveState() {
     const data = await chrome.storage.local.get(null);
     const { tab, detection, chosen, prepared } = await send('pageState');
@@ -251,12 +264,16 @@
 
     const detected = detection;
     const batches = Object.entries(data)
-      .filter(([k]) => k.startsWith('batch:'))
-      .map(([, b]) => b)
+      .filter(([key, batch]) => key.startsWith('batch:') && Array.isArray(batch?.rows))
+      .map(([key, batch]) => ({
+        ...batch,
+        id: key.slice('batch:'.length),
+        binding: batch.site === syncOrigin ? batch.binding : null,
+        receipt: batch.site === syncOrigin ? batch.receipt : null,
+      }))
       .reverse();
     return {
       focus: !!data.focus,
-      site: data.site || 'https://dangonote.com',
 
       page: {
         host,
@@ -267,7 +284,8 @@
       },
       chosen,
       shortcut: commands.find((c) => c.name === 'mark')?.shortcut || '',
-      recent: data.recent || null,
+      recent:
+        data.recent?.draft && data.recent.url?.startsWith(syncOrigin + '/#/') ? data.recent : null,
       prepared,
       batches,
       tabId: tab?.id,
@@ -278,7 +296,6 @@
     mode: live ? 'live' : 'mock',
     /** 直接打开 HTML 时供原型预览。 */
     catalogMock: !live,
-    sites: ['https://dangonote.com', 'http://localhost:5173', 'http://127.0.0.1:5173'],
     async state() {
       return live ? liveState() : structuredClone(mock);
     },
@@ -288,16 +305,14 @@
         chrome.storage.onChanged.addListener(fn);
       }
     },
-    async searchSubjects(q, signal, origin) {
+    async searchSubjects(q, signal) {
       if (live) {
-        const { site = 'https://dangonote.com' } = await chrome.storage.local.get('site');
-        const source = origin || site;
-        const { result } = await send('catalog', { site: source, query: q });
+        const { result } = await catalog({ query: q }, signal);
         if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
         return (result.items || []).map((item) => ({
           ...item,
           score: item.score_exact ?? item.score,
-          image_url: item.bangumi_id ? source + '/api/posters/' + item.bangumi_id : null,
+          image_url: item.bangumi_id ? syncOrigin + '/api/posters/' + item.bangumi_id : null,
         }));
       }
       await sleep(260, signal);
@@ -308,10 +323,9 @@
       await sleep(180, signal);
       return SUBJECTS.filter((s) => s.status === 'doing').map(toCandidate);
     },
-    async episodes(subjectId, signal, origin) {
+    async episodes(subjectId, signal) {
       if (live) {
-        const { site = 'https://dangonote.com' } = await chrome.storage.local.get('site');
-        const { result } = await send('catalog', { site: origin || site, subjectId });
+        const { result } = await catalog({ subjectId }, signal);
         if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
         return result.episodes || [];
       }
@@ -321,11 +335,6 @@
     async setFocus(value) {
       if (live) return chrome.storage.local.set({ focus: value });
       mock.focus = value;
-      emit();
-    },
-    async setSite(value) {
-      if (live) return chrome.storage.local.set({ site: value });
-      mock.site = value;
       emit();
     },
     /** 将选集应用到当前播放页的下一次标记。 */

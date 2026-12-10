@@ -38,6 +38,8 @@ function packageCompanion(mode, port) {
     const path = join(entry.parentPath, entry.name);
     const name = relative(source, path).replaceAll('\\', '/');
     let bytes = readFileSync(path);
+    if (/\.(?:js|html|css|json)$/.test(name))
+      bytes = Buffer.from(bytes.toString('utf8').replaceAll('\r\n', '\n'));
     if (port && ['worker.js', 'popup-data.js', 'bridge.js', 'manifest.json'].includes(name))
       bytes = Buffer.from(
         bytes

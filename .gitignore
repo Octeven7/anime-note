@@ -23,3 +23,30 @@ data/
 /public/dango-companion/
 /public/dango-companion-0.3.2/
 /public/dango-companion-0.3.4/
+
+# Agent collaboration notes and tool settings stay local.
+/AGENTS.md
+/CLAUDE.md
+/project-docs/
+/.claude/
+/DeepSeek-*.txt
+
+# Local captures, scaffolding config and design notes.
+/mobile/
+/components.json
+/docs/frontend-onboarding-quick-record-share.md
+
+# Local poster-cache maintenance tools.
+/POSTER-ADDRESSES.md
+/poster-addresses*.cmd
+/popular-posters*.cmd
+/scripts/poster-addresses.mjs
+/scripts/warm-popular-posters.mjs
+/scripts/poster-address-progress.ps1
+/scripts/popular-posters-progress.ps1
+
+# Superseded companion packages no code reads (0.3.1, 0.3.2 and 0.3.4 feed the build).
+/public/dango-companion.zip
+/public/dango-companion-0.3.3.zip
+/public/dango-companion-0.3.5.zip
+/public/dango-companion-0.3.6.zip

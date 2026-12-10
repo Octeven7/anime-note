@@ -2,6 +2,7 @@
   "name": "dango-note",
   "version": "0.2.5",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",

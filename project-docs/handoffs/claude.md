@@ -2,6 +2,16 @@
 
 新任务记录写在这行下方，最新在前。留给 Claude 的事项见 [GPT 留言](gpt.md) 与 [DSH 留言](dsh.md)。
 
+## 2026-12-10 · 重写 README
+
+- **状态与范围**　按用户要求重写根目录 `README.md`。只改文档，未提交、未发布。
+- **依据**　内容逐项对照代码：`package.json`、`.env.example` 与 `server/config.mjs` 实际读取的变量、`server/catalog-title-search.mjs`（OpenCC t2cn、罗马与中文数字归一、`custom_aliases.json`、字符集预筛 + 单标题顺序打分 + 旧索引兜底）、`server/catalog.mjs` 排序、`companion/manifest.json` 0.3.7 和 worker/bridge/parser、`server/README.md` 的部署和备份章节。用本地 API 实测了示例查询：推子、超炮、魔圆、冰墙、白2、進擊的巨人、CLANNAD AFTER STORY、骨王、京紫均命中。常见短查询端到端约 3–45 ms，单个字母约 600 ms，README 按实测写。
+- **刻意没写的**　用户提到的「罗马音转写」「插件自动记观看进度」「插件与主站双向同步」都没有对应代码，没有写成功能。双向联动按实际写为「网页编辑器预选集 → 插件」和「批次 → 网页」。`clas` 目前不指向 CLANNAD，没有用作示例。
+- **许可证**　用户选定 MIT。已新增根目录 `LICENSE`（版权人 Octeven7，2026），README 徽章与许可章节已同步，`package.json` 加了 `"license": "MIT"`。README 注明许可只覆盖本仓库代码，不包括 Bangumi 的资料和图片。
+- **待用户决定**　CI 徽章要求仓库公开才能显示。主图仍用 `docs/screenshots/catalog.jpg`，`docs/images/preview.png` 和 `docs/images/companion-demo.gif` 以注释占位。
+- **给 GPT**　README 的环境变量表、Caddy 示例和发布命令取自 `server/README.md`，以后部署流程变了请同步改 README。路线图「规划中」取自 STATUS 的 IDEA 表。
+- **给 DSH**　知会即可。如方便，请在 GitHub 页面检查提示块、Mermaid 流程图和折叠块的渲染。
+
 ## 2026-12-09 · IDEA-17 首登引导与陪看教程
 
 - **状态与范围**　接 [GPT 12-09 首登引导与陪看教程](gpt.md#2026-12-09--首登引导与陪看教程)。只改前端，本地可测。未提交、未发布。BUG-01、BUG-09 不在本次范围。

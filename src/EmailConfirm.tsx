@@ -5,6 +5,7 @@ import {
   confirmPasswordReset,
   confirmRegistration,
   isApiCode,
+  logout,
   newPasswordProblem,
   rateLimitMessage,
   type ApiError,
@@ -14,12 +15,13 @@ import {
   EMAIL_INTENTS,
   readPendingLink,
   savePendingLink,
-  useEmailStatus,
+  type EmailStatusState,
   type EmailIntent,
 } from './lib/account-email';
 import { Button } from './components/ui/button';
 import { DangoLogo } from './components/Brand';
 import { useAccount } from './components/Account';
+import { ErrorNotice } from './components/common';
 
 const TITLES: Record<EmailIntent, string> = {
   register: '设置你的账号',
@@ -34,9 +36,11 @@ const TITLES: Record<EmailIntent, string> = {
 export default function EmailConfirm({
   query,
   navigate,
+  status,
 }: {
   query: string;
   navigate: (url: string) => void;
+  status: EmailStatusState;
 }) {
   const params = new URLSearchParams(query);
   const raw = params.get('intent');
@@ -65,7 +69,7 @@ export default function EmailConfirm({
   return (
     <Shell title={TITLES[intent]}>
       {intent === 'register' ? (
-        <RegisterForm token={token} navigate={navigate} />
+        <RegisterForm token={token} navigate={navigate} status={status} />
       ) : intent === 'bind' ? (
         <BindConfirm token={token} navigate={navigate} />
       ) : (
@@ -107,11 +111,7 @@ function RetryLinks({ intent }: { intent: EmailIntent | null }) {
 function expired(intent: EmailIntent) {
   return (
     <div className="email-confirm-expired" role="alert">
-      <p className="filter-error">
-        {intent === 'bind'
-          ? '链接已过期、已使用，或不是当前登录的账号发起的。'
-          : '链接已过期或已使用。'}
-      </p>
+      <p className="filter-error">链接已过期或已使用。</p>
       <RetryLinks intent={intent} />
     </div>
   );
@@ -184,9 +184,16 @@ function PasswordFields({
   );
 }
 
-function RegisterForm({ token, navigate }: { token: string; navigate: (url: string) => void }) {
+function RegisterForm({
+  token,
+  navigate,
+  status,
+}: {
+  token: string;
+  navigate: (url: string) => void;
+  status: EmailStatusState;
+}) {
   const account = useAccount();
-  const status = useEmailStatus();
   const [username, setUsername] = useState(''),
     [displayName, setDisplayName] = useState(''),
     [password, setPassword] = useState(''),
@@ -212,13 +219,13 @@ function RegisterForm({ token, navigate }: { token: string; navigate: (url: stri
         password,
         confirmPassword: confirm,
       });
-      clearPendingLink();
+      clearPendingLink(token);
       account.apply(session);
       // 新账号没有首登记录，进入页面后会自动弹出使用引导。
       navigate('/library');
     } catch (err) {
       if (isApiCode(err, 'INVALID_EMAIL_TOKEN')) {
-        clearPendingLink();
+        clearPendingLink(token);
         setGone(true);
       } else if (isApiCode(err, 'USERNAME_TAKEN'))
         setErrors({ username: '这个用户名已经有人用了，换一个再提交，链接仍然有效。' });
@@ -231,7 +238,12 @@ function RegisterForm({ token, navigate }: { token: string; navigate: (url: stri
   }
 
   if (gone) return expired('register');
-  if (!status.loading && !status.publicRegistrationEnabled)
+  if (account.status === 'error')
+    return <ErrorNotice message={account.error} retry={account.refresh} />;
+  if (status.loading) return <p role="status">正在读取注册状态…</p>;
+  if (status.error)
+    return <ErrorNotice message="无法读取注册状态，请重试。" retry={status.retry} />;
+  if (!status.publicRegistrationEnabled)
     return (
       <>
         <p className="side-sub">公开注册暂时关闭了。有邀请码的话，可以在登录页用邀请码注册。</p>
@@ -242,7 +254,7 @@ function RegisterForm({ token, navigate }: { token: string; navigate: (url: stri
     <form className="email-confirm-form" onSubmit={submit}>
       <p className="side-sub email-confirm-lead">
         <MailCheck size={18} aria-hidden="true" />
-        邮箱已验证。设置登录用的用户名和密码，就能开始记录了。
+        设置登录用的用户名和密码，提交后即可验证邮箱并创建账号。
       </p>
       {account.user && (
         <p className="inline-notice">
@@ -313,6 +325,7 @@ function BindConfirm({ token, navigate }: { token: string; navigate: (url: strin
   const account = useAccount();
   const [bound, setBound] = useState(''),
     [error, setError] = useState(''),
+    [wrongAccount, setWrongAccount] = useState(false),
     [gone, setGone] = useState(false),
     [busy, setBusy] = useState(false);
 
@@ -321,15 +334,18 @@ function BindConfirm({ token, navigate }: { token: string; navigate: (url: strin
     setBusy(true);
     try {
       const result = await confirmEmailBinding(account.accountId, token);
-      clearPendingLink();
+      clearPendingLink(token);
       setBound(result.email || '');
     } catch (err) {
-      if (isApiCode(err, 'INVALID_EMAIL_TOKEN')) setGone(true);
+      if (isApiCode(err, 'INVALID_EMAIL_TOKEN')) {
+        clearPendingLink(token);
+        setGone(true);
+      } else if (isApiCode(err, 'EMAIL_BIND_ACCOUNT_MISMATCH')) setWrongAccount(true);
       else if (isApiCode(err, 'EMAIL_ALREADY_BOUND')) {
-        clearPendingLink();
+        clearPendingLink(token);
         setError('这个账号已经绑定了找回邮箱。');
       } else if (isApiCode(err, 'EMAIL_UNAVAILABLE')) {
-        clearPendingLink();
+        clearPendingLink(token);
         setError('这个邮箱已经绑定在其他账号上，无法再绑定。');
       } else if (isApiCode(err, 'AUTH_REQUIRED') || isApiCode(err, 'ACCOUNT_CHANGED'))
         account.refresh();
@@ -339,7 +355,22 @@ function BindConfirm({ token, navigate }: { token: string; navigate: (url: strin
     }
   }
 
+  async function switchAccount() {
+    setBusy(true);
+    setError('');
+    try {
+      account.apply(await logout(account.accountId));
+      navigate('/login?next=email');
+    } catch (err) {
+      setError(commonError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (account.status === 'checking') return <p className="side-sub">正在确认登录状态…</p>;
+  if (account.status === 'error')
+    return <ErrorNotice message={account.error} retry={account.refresh} />;
   if (bound)
     return (
       <div className="email-confirm-done" role="status">
@@ -351,11 +382,17 @@ function BindConfirm({ token, navigate }: { token: string; navigate: (url: strin
         </Button>
       </div>
     );
-  if (gone)
+  if (gone) return expired('bind');
+  if (wrongAccount)
     return (
       <>
-        {expired('bind')}
-        <p className="side-sub">链接仍在有效期内的话，请换成发起绑定的那个账号再打开。</p>
+        <p role="alert">
+          当前登录的是 @{account.user?.username}。请切换到发起绑定的账号，这封邮件仍可使用。
+        </p>
+        {error && <ErrorNotice message={error} />}
+        <Button disabled={busy} onClick={() => void switchAccount()}>
+          退出当前账号并继续登录
+        </Button>
       </>
     );
   if (!account.user)
@@ -410,14 +447,14 @@ function ResetForm({ token, navigate }: { token: string; navigate: (url: string)
         newPassword: password,
         confirmNewPassword: confirm,
       });
-      clearPendingLink();
+      clearPendingLink(token);
       // 直接去登录页并预填用户名。若重置的正是当前登录账号，服务端已清掉会话；
       // 刷新登录状态会让整个应用重新挂载，所以结果放在地址里，而不是本页状态里。
       navigate('/login?' + new URLSearchParams({ username: result.username, reset: '1' }));
       account.refresh();
     } catch (err) {
       if (isApiCode(err, 'INVALID_EMAIL_TOKEN')) {
-        clearPendingLink();
+        clearPendingLink(token);
         setGone(true);
       } else if (isApiCode(err, 'PASSWORD_MISMATCH'))
         setErrors({ confirm: '两次输入的新密码不一致。' });

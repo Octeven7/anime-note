@@ -67,7 +67,13 @@ export function bangumiConnectionService(
         error.retryAt = /^\d+$/.test(header)
           ? Date.now() + Number(header) * 1000
           : Date.parse(header);
+      await response.body?.cancel();
       throw error;
+    }
+    // Collection updates use only the status. Some successful responses have no JSON body.
+    if (options.method === 'PATCH') {
+      await response.body?.cancel();
+      return null;
     }
     return response.status === 204 ? null : response.json();
   }
@@ -399,8 +405,10 @@ export function bangumiConnectionService(
       const link = configured ? select.get(userId) : null;
       if (!link || (!manual && !link.sync_rating)) return null;
       const subject = db.prepare('SELECT bangumi_id,nsfw FROM subjects WHERE id=?').get(subjectId);
-      if (!subject?.bangumi_id || subject.nsfw)
+      if (!subject?.bangumi_id || subject.nsfw) {
+        forgetRating.run(userId, subjectId, ratingId);
         return { ok: false, message: '该作品无法同步到 Bangumi。' };
+      }
       if (!manual)
         db.prepare(
           `INSERT INTO bangumi_rating_retries(user_id,subject_id,rating_id,retry_at)
@@ -425,6 +433,9 @@ export function bangumiConnectionService(
             return null;
           }
           await patchCollection(account, subject.bangumi_id, { rate: rating.score });
+          const confirmed = await readCollection(account, subject.bangumi_id);
+          if (confirmed?.rate !== rating.score)
+            throw new ServiceError(502, 'Bangumi 评分读回尚未确认');
           forgetRating.run(userId, subjectId, ratingId);
           return { ok: true, message: '评分已同步到 Bangumi。' };
         } catch (error) {

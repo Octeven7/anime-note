@@ -249,7 +249,7 @@ export function ErrorNotice({ message, retry }: { message: string; retry?: () =>
     <div className="alert" role="alert">
       <p>{message}</p>
       {retry && (
-        <Button variant="ghost" onClick={retry}>
+        <Button type="button" variant="ghost" onClick={retry}>
           <RefreshCw size={15} />
           重试
         </Button>

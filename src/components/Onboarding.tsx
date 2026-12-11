@@ -63,7 +63,9 @@ export function Onboarding({ onChanged }: { onChanged: () => void }) {
         <DangoLogo size={64} />
         <div>
           <h2 id="onboarding-title" className="font-display">
-            {account.user ? `${account.user.displayName}，欢迎来到团子手记` : '欢迎来到团子手记'}
+            {account.mode === 'invite' && account.user
+              ? `${account.user.displayName}，欢迎来到团子手记`
+              : '欢迎来到团子手记'}
           </h2>
           <p className="side-sub">书架还空着。选一种方式开始，加一部就能记第一集。</p>
         </div>

@@ -1,6 +1,15 @@
 import { InputError } from './catalog.mjs';
 import { transaction } from './database.mjs';
-import { createNote, getNote, noteRequestHash, object, ServiceError, validateContent } from './personal.mjs';
+import {
+  createNote,
+  getNote,
+  legacyCaptureSceneId,
+  linkLegacyCaptureScenes,
+  noteRequestHash,
+  object,
+  ServiceError,
+  validateContent,
+} from './personal.mjs';
 
 export const companionKeyPattern = /^companion:[0-9a-f-]{36}$/i;
 export const recoveredCompanionHash = 'recovered-from-scene-id';
@@ -120,12 +129,29 @@ export function importCompanion(db, userId, input) {
     return getNote(db, userId, note.id);
   });
 }
-export function companionImages(db, userId, id) {
-  getNote(db, userId, id);
-  return JSON.parse(
-    db.prepare('SELECT images FROM companion_batches WHERE note_id=?').get(id)?.images || '[]',
-  ).map((image, index) => ({
-    ...image,
-    sceneId: image.sceneId || 'capture-' + id.slice(5) + '-' + index,
+export function companionImages(db, userId, id, { currentScenesOnly = false } = {}) {
+  const row = db
+    .prepare(
+      `SELECT b.images,d.scenes FROM notes n
+       LEFT JOIN companion_batches b ON b.note_id=n.id
+       LEFT JOIN note_drafts d ON d.note_id=n.id
+       WHERE n.id=? AND n.user_id=? AND n.deleted_at IS NULL`,
+    )
+    .get(id, userId);
+  if (!row) throw new ServiceError(404, '笔记不存在', 'NOT_FOUND');
+  if (!row.images) return [];
+  const attachments = JSON.parse(row.images);
+  const images = attachments.map(({ sceneId, time, image }, index) => ({
+    time,
+    image,
+    sceneId: sceneId || legacyCaptureSceneId(id, index),
   }));
+  if (!currentScenesOnly) return images;
+  const scenes = JSON.parse(row.scenes || '[]');
+  const legacy = attachments.flatMap(({ sceneId, time }, index) =>
+    sceneId ? [] : [{ index, time }],
+  );
+  linkLegacyCaptureScenes(scenes, id, legacy);
+  const currentIds = new Set(scenes.map((scene) => scene.sceneId));
+  return images.filter((image) => currentIds.has(image.sceneId));
 }

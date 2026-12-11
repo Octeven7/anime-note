@@ -666,10 +666,16 @@
 }
 .scene-line {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   margin: 0;
   font-size: 14px;
+  line-height: 1.6;
+}
+/* 描述换行时时间标签保持一行，不被挤窄 */
+.scene-line > .timestamp {
+  flex: none;
+  white-space: nowrap;
 }
 .timestamp {
   font-family: var(--font-mono);

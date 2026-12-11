@@ -62,6 +62,7 @@ const AUTH_ERROR_CODES = new Set([
   'NOT_FOUND',
   'USERNAME_TAKEN',
   'INVALID_EMAIL_TOKEN',
+  'EMAIL_BIND_ACCOUNT_MISMATCH',
   'EMAIL_ALREADY_BOUND',
   'EMAIL_UNAVAILABLE',
   'RATE_LIMITED',
@@ -727,11 +728,6 @@ export function createApp({
           send(res,200,companionImages(db,me.userId,captureImages[1]));
           return;
         }
-        const noteImages = url.pathname.match(/^\/api\/me\/notes\/(note_[a-f0-9-]+)\/images$/);
-        if (req.method === 'GET' && noteImages) {
-          send(res, 200, { items: companionImages(db, me.userId, noteImages[1]) });
-          return;
-        }
         if (url.pathname === '/api/me/notes') {
           if (req.method === 'GET') {
             send(res, 200, listNotes(db, me.userId, url.searchParams));
@@ -753,12 +749,18 @@ export function createApp({
           }
         }
         const note = url.pathname.match(
-          /^\/api\/me\/notes\/([A-Za-z0-9_-]+)(?:\/(draft|publish|unpublish|history|restore))?$/,
+          /^\/api\/me\/notes\/([A-Za-z0-9_-]+)(?:\/(draft|publish|unpublish|history|restore|images))?$/,
         );
         if (note) {
           const [, id, action] = note;
           if (req.method === 'GET' && !action) {
             send(res, 200, getNote(db, me.userId, id));
+            return;
+          }
+          if (req.method === 'GET' && action === 'images') {
+            send(res, 200, {
+              items: companionImages(db, me.userId, id, { currentScenesOnly: true }),
+            });
             return;
           }
           if (req.method === 'GET' && action === 'history') {

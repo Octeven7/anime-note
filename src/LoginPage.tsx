@@ -10,10 +10,11 @@ import {
   requestRegistration,
   EMAIL_SENT_HINT,
 } from './lib/api';
-import { useEmailStatus } from './lib/account-email';
+import type { EmailStatusState } from './lib/account-email';
 import { Button } from './components/ui/button';
 import { DangoLogo } from './components/Brand';
 import { useAccount } from './components/Account';
+import { ErrorNotice } from './components/common';
 
 type Mode = 'login' | 'register' | 'redeem' | 'forgot';
 
@@ -21,9 +22,16 @@ type Mode = 'login' | 'register' | 'redeem' | 'forgot';
  * 邀请部署的登录页：已有账号登录、邮箱注册（公开注册开启时）、邀请码注册和忘记密码。
  * 地址可带 mode=register|redeem|forgot 和 username（重置密码后预填）。本机模式不会进入这里。
  */
-export default function LoginPage({ query = '', onDone }: { query?: string; onDone: () => void }) {
+export default function LoginPage({
+  query = '',
+  email,
+  onDone,
+}: {
+  query?: string;
+  email: EmailStatusState;
+  onDone: () => void;
+}) {
   const account = useAccount();
-  const email = useEmailStatus();
   const params = new URLSearchParams(query);
   const [mode, setMode] = useState<Mode>(() => {
       const m = params.get('mode');
@@ -40,13 +48,13 @@ export default function LoginPage({ query = '', onDone }: { query?: string; onDo
 
   // 开关读到后，把不可用的入口退回登录。
   useEffect(() => {
-    if (email.loading) return;
+    if (email.loading || email.error) return;
     if (
       (mode === 'register' && !email.publicRegistrationEnabled) ||
       (mode === 'forgot' && !email.emailEnabled)
     )
       setMode('login');
-  }, [email.loading, email.publicRegistrationEnabled, email.emailEnabled, mode]);
+  }, [email.loading, email.error, email.publicRegistrationEnabled, email.emailEnabled, mode]);
 
   function switchMode(next: Mode) {
     setMode(next);
@@ -124,8 +132,10 @@ export default function LoginPage({ query = '', onDone }: { query?: string; onDo
       <DangoLogo size={64} />
       <h1 className="font-display">团子手记</h1>
       <p className="side-sub">
-        {open ? '公开测试' : '邀请制内测'} · 番剧资料可以直接浏览，个人记录需要登录
+        {!email.loading && !email.error && (open ? '公开测试 · ' : '邀请制内测 · ')}
+        番剧资料可以直接浏览，个人记录需要登录
       </p>
+      {email.error && <ErrorNotice message="无法读取邮箱服务状态。" retry={email.retry} />}
     </div>
   );
   const tabs = (
@@ -133,7 +143,7 @@ export default function LoginPage({ query = '', onDone }: { query?: string; onDo
       <button type="button" aria-pressed={mode === 'login'} onClick={() => switchMode('login')}>
         登录
       </button>
-      {open ? (
+      {email.loading ? null : open ? (
         <button
           type="button"
           aria-pressed={mode === 'register'}
@@ -149,6 +159,10 @@ export default function LoginPage({ query = '', onDone }: { query?: string; onDo
     </nav>
   );
 
+  if (email.loading && (mode === 'register' || mode === 'forgot'))
+    return <p role="status">正在读取邮箱服务状态…</p>;
+  if (email.error && (mode === 'register' || mode === 'forgot'))
+    return <ErrorNotice message="无法读取邮箱服务状态。" retry={email.retry} />;
   if (mode === 'register' || mode === 'forgot')
     return (
       <section className="login-page">

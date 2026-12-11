@@ -96,7 +96,7 @@ type ApiFailure = { error: string; code?: string }
 - 邮件打开 `/#/auth/email?intent=register|bind|reset&token=…`。前端接收此 hash 路由，解析 `intent` 和 `token`。注册确认页面收集用户名、可选显示名、密码与确认密码，提交后更新会话及进入首登引导。邮箱验证放在设置用户名和密码之前，避免他人替用户填写邮箱并预设密码。
 - 绑定确认页面要求先登录发起绑定的同一账号。短期在页面流程内保留确认地址，以便用户登录后返回。密码重置页面输入两次新密码，完成后前往登录，可用响应里的 `username` 预填。处理完成后清掉地址中的令牌。令牌经 POST 正文提交，打开链接本身不会消耗令牌。
 - 发信入口的 `202` 表示请求已受理。对注册已使用的邮箱或找回未绑定的邮箱使用相同提示，告知可检查垃圾邮件或约一分钟后重试。遇到 `429` 按 `Retry-After` 提示。
-- 注册和绑定链接有效期 30 分钟，重置链接有效期 15 分钟。遇到 `INVALID_EMAIL_TOKEN` 提供重新申请入口。用户名冲突 `USERNAME_TAKEN` 可继续用当前有效链接修改。绑定时还可能返回 `EMAIL_ALREADY_BOUND` 或 `EMAIL_UNAVAILABLE`。
+- 注册和绑定链接有效期 30 分钟，重置链接有效期 15 分钟。遇到 `INVALID_EMAIL_TOKEN` 提供重新申请入口。有效绑定链接与当前账号不匹配时返回 `409 EMAIL_BIND_ACCOUNT_MISMATCH`，可切换账号继续使用。用户名冲突 `USERNAME_TAKEN` 可继续用当前有效链接修改。绑定时还可能返回 `EMAIL_ALREADY_BOUND` 或 `EMAIL_UNAVAILABLE`。
 - 通过状态开关分别显示自助注册、邮箱绑定和找回入口。邮箱不会进入公开资料或会话响应。既有登录和邀请码兑换接口保持兼容。
 
 ## 社区接口

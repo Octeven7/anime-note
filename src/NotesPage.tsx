@@ -49,6 +49,7 @@ function NoteIndexRow({
           full.data && (
             <NoteCard
               hideTitle
+              sceneImages
               note={full.data}
               onEdit={onEdit}
               onChanged={onChanged}

@@ -261,6 +261,157 @@
   font-size: 18px;
   font-weight: 900;
 }
+/* 名场面截图：缩略图挂在对应名场面下方，描边和投影与编辑器截图一致，点开放大 */
+.scene-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.scene-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-left: 2px;
+}
+.scene-thumb {
+  position: relative;
+  width: min(200px, 100%);
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 12px;
+  background: rgb(var(--surface-2));
+  box-shadow: 3px 3px 0 var(--shadow);
+  cursor: zoom-in;
+  transition:
+    transform 0.2s var(--ease-spring),
+    box-shadow 0.2s;
+}
+.scene-thumb:hover {
+  transform: translate(-1px, -2px);
+  box-shadow: 4px 5px 0 var(--shadow);
+}
+.scene-thumb:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--shadow);
+}
+.scene-thumb:focus-visible {
+  outline: 3px solid rgb(var(--brand));
+  outline-offset: 2px;
+}
+.scene-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scene-images-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  color: rgb(var(--muted));
+}
+
+.scene-lightbox {
+  position: fixed;
+  z-index: 51;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(960px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius-lg);
+  box-shadow: 6px 6px 0 var(--shadow);
+  outline: none;
+  animation: dialog-pop 0.28s var(--ease-spring) both;
+}
+.scene-lightbox-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px 12px 18px;
+  border-bottom: 2px solid rgb(var(--outline));
+  background: var(--paper);
+}
+.scene-lightbox-title {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 900;
+}
+.scene-lightbox-count {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 700;
+  color: rgb(var(--muted));
+}
+.scene-lightbox-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  padding: 14px;
+  background: rgb(var(--surface-2));
+}
+.scene-lightbox-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 190px);
+  width: auto;
+  height: auto;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 12px;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.scene-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  background: rgb(var(--surface));
+}
+.scene-lightbox-nav.is-prev {
+  left: 22px;
+}
+.scene-lightbox-nav.is-next {
+  right: 22px;
+}
+.scene-lightbox-text {
+  margin: 0;
+  padding: 12px 18px 14px;
+  border-top: 2px solid rgb(var(--outline));
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .scene-thumb {
+    width: calc(50% - 5px);
+  }
+  .scene-thumbs > .scene-thumb:only-child {
+    width: min(100%, 320px);
+  }
+  .scene-lightbox-stage {
+    padding: 10px;
+  }
+  .scene-lightbox-nav.is-prev {
+    left: 14px;
+  }
+  .scene-lightbox-nav.is-next {
+    right: 14px;
+  }
+}
 .note-metadata {
   display: flex;
   flex-wrap: wrap;

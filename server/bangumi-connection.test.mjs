@@ -39,7 +39,7 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
         });
       }
       if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
-      if (url.includes('episodes?') && syncStatus === 204)
+      if (url.includes('episodes?') && syncStatus < 300)
         return Response.json({ total: 1, data: [{ episode: { id: 70 }, type: readbackType }] });
       return new Response(null, { status: syncStatus });
     },
@@ -97,7 +97,7 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
   syncStatus = 503;
   await restarted.syncEpisodes(user, sid, { episodeId: eid });
   assert.equal(restarted.pendingWatched(user, eid), true);
-  syncStatus = 204;
+  syncStatus = 200; // A successful PATCH can have an empty body.
   db.exec('UPDATE bangumi_watched_retries SET retry_at=0');
   const recovered = bangumiConnectionService(db, config);
   await recovered.retryDueWatched();
@@ -208,8 +208,17 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   await service.retryDueRating();
   assert.deepEqual(patches.at(-1), { rate: 8 });
   assert.equal(pendingRating(), undefined);
-  remote.comment = '旧短评';
   discardPatch = true;
+  remote.rate = 1;
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, false);
+  assert.equal(pendingRating(), newer.id);
+  db.exec('UPDATE subjects SET nsfw=1; UPDATE bangumi_rating_retries SET retry_at=0');
+  const previousWrites = patches.length;
+  await service.retryDueRating();
+  assert.equal(patches.length, previousWrites);
+  assert.equal(pendingRating(), undefined);
+  db.exec('UPDATE subjects SET nsfw=0');
+  remote.comment = '旧短评';
   const preview = await service.previewReview(user, draft.id);
   await assert.rejects(
     service.syncReview(user, draft.id, { token: preview.token }, () => {}),

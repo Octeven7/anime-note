@@ -25,7 +25,6 @@ import {
   requestEmailBinding,
   EMAIL_SENT_HINT,
 } from './lib/api';
-import { useEmailStatus } from './lib/account-email';
 import { legacyBackup, readLegacyBrowser, validateLegacyFile } from './lib/legacy';
 import type { Page, Subject } from './types';
 import {
@@ -216,7 +215,9 @@ export default function DataSettings({
         <div className="card card-shadow stat-tile tile-yellow">
           <span className="side-label">数据库结构</span>
           <strong>v{health.data?.schemaVersion ?? '…'}</strong>
-          <span className="side-sub">{local ? '个人记录保存在本机 SQLite' : '邀请制站点'}</span>
+          <span className="side-sub">
+            {local ? '个人记录保存在本机 SQLite' : '个人记录跟随账号保存'}
+          </span>
         </div>
       </div>
       {health.error && <ErrorNotice message={health.error} retry={health.reload} />}
@@ -401,7 +402,7 @@ export default function DataSettings({
               </label>
             )}
           </div>
-          {!local && <p className="side-sub">邀请制站点不提供网页恢复，旧记录由维护者导入。</p>}
+          {!local && <p className="side-sub">如需恢复旧记录，请联系维护者导入。</p>}
           {backup !== null && (
             <div className="restore-plan drop-in">
               <ol className="steps">
@@ -560,12 +561,11 @@ export default function DataSettings({
 /** 找回邮箱：未绑定时用当前密码发起绑定，邮件链接回到 #/auth/email 完成。邮箱只显示给本人。 */
 function RecoveryEmail() {
   const account = useAccount();
-  const status = useEmailStatus();
   const scope = usePersonalScope();
   const current = useRemote(
     'account-email',
     (signal, ctx) => getAccountEmail(ctx.accountId, signal),
-    { ...scope, enabled: scope.enabled && status.emailEnabled },
+    scope,
   );
   const [open, setOpen] = useState(false),
     [email, setEmail] = useState(''),
@@ -575,7 +575,8 @@ function RecoveryEmail() {
     [sentTo, setSentTo] = useState(''),
     [busy, setBusy] = useState(false);
 
-  if (!status.emailEnabled || !current.data?.emailEnabled) return null;
+  if (current.error) return <ErrorNotice message="无法读取找回邮箱。" retry={current.reload} />;
+  if (!current.data?.emailEnabled) return null;
   const bound = current.data.email;
 
   async function submit(e: FormEvent) {

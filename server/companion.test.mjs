@@ -148,6 +148,10 @@ test('0.1.0 的同步摘要恢复后仍支持没有 sceneId 的原批次', () =>
       companionImages(restored, LOCAL_USER_ID, retry.id)[0].sceneId,
       retry.draft.scenes[0].sceneId,
     );
+    assert.deepEqual(
+      companionImages(restored, LOCAL_USER_ID, retry.id, { currentScenesOnly: true }),
+      [{ time: '00:04', image: input.rows[0].image, sceneId: retry.draft.scenes[0].sceneId }],
+    );
   } finally {
     db.close();
     restored.close();

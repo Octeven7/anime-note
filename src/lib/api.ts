@@ -27,6 +27,7 @@ export type ApiCode =
   | 'USERNAME_TAKEN'
   | 'RATE_LIMITED'
   | 'INVALID_EMAIL_TOKEN'
+  | 'EMAIL_BIND_ACCOUNT_MISMATCH'
   | 'EMAIL_ALREADY_BOUND'
   | 'EMAIL_UNAVAILABLE'
   | (string & {});
@@ -92,7 +93,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
       throw new ApiError(0, '请求超时，请检查服务状态；未保存草稿会留在此浏览器。', 'TIMEOUT');
     throw new ApiError(
       0,
-      '无法连接服务，请确认 start.cmd 正在运行；未保存草稿会留在此浏览器。',
+      '无法连接服务，请检查网络后重试；未保存草稿会留在此浏览器。',
       'NETWORK_ERROR',
     );
   }

@@ -132,9 +132,13 @@ test('public email enrollment, existing-account binding, and password reset keep
     const binding = { token: messages.at(-1).token };
     assert.equal(
       (await call(bindPath + '/confirm', binding, created)).body.code,
-      'INVALID_EMAIL_TOKEN',
+      'EMAIL_BIND_ACCOUNT_MISMATCH',
     );
     assert.equal((await call(bindPath + '/confirm', binding, admin)).body.email, adminEmail);
+    assert.equal(
+      (await call(bindPath + '/confirm', binding, created)).body.code,
+      'INVALID_EMAIL_TOKEN',
+    );
     assert.equal(
       (
         await call(
@@ -219,6 +223,97 @@ test('public registration stays closed without delivery configuration', async ()
   }
 });
 
+test('note image preview returns only the owner’s current captured scenes', async () => {
+  const { db, request, cookie, close, sid } = await setup();
+  try {
+    const register = async (name) => {
+      const response = await request('/api/auth/redeem', {
+        method: 'POST',
+        headers: { Origin: ADMIN_ORIGIN },
+        body: {
+          inviteCode: issueInvite(db).code,
+          username: name,
+          displayName: name,
+          password: PASSWORD,
+          confirmPassword: PASSWORD,
+        },
+      });
+      assert.equal(response.status, 201, JSON.stringify(response.body));
+      const id = response.body.user.id;
+      return {
+        id,
+        call: (path, method = 'GET', body) =>
+          request(path, {
+            method,
+            body,
+            headers: { Origin: ADMIN_ORIGIN, Cookie: cookie(response), 'X-Expected-User-Id': id },
+          }),
+      };
+    };
+    const a = await register('image_author');
+    const b = await register('image_outsider');
+    const image = 'data:image/jpeg;base64,/9j/2Q==';
+    const secondImage = 'data:image/jpeg;base64,/9j/2g==';
+    const capture = await a.call('/api/me/companion', 'POST', {
+      id: crypto.randomUUID(),
+      subjectId: sid,
+      episodeId: 'bgm-episode-10',
+      rows: [
+        { seconds: 3, text: '' },
+        { seconds: 3, text: '', image },
+        { seconds: 3, text: '', image: secondImage },
+      ],
+    });
+    assert.equal(capture.status, 201);
+    const notePath = `/api/me/notes/${capture.body.id}`;
+    const imagesPath = notePath + '/images';
+    const [timeOnlyScene, firstScene, secondScene] = capture.body.draft.scenes;
+    const ownedImages = await a.call(imagesPath);
+    assert.equal(ownedImages.status, 200);
+    assert.equal(ownedImages.headers['cache-control'], 'no-store');
+    assert.deepEqual(ownedImages.body.items, [
+      { time: '00:03', image, sceneId: firstScene.sceneId },
+      { time: '00:03', image: secondImage, sceneId: secondScene.sceneId },
+    ]);
+    assert.equal((await b.call(imagesPath)).status, 404);
+    assert.equal((await request(imagesPath)).status, 401);
+    const publishedCapture = await a.call(notePath + '/publish', 'POST', {
+      expectedVersion: capture.body.version,
+    });
+    assert.equal(publishedCapture.status, 200);
+    assert.deepEqual((await a.call(imagesPath)).body, ownedImages.body);
+    const modifiedCapture = await a.call(notePath + '/draft', 'PUT', {
+      expectedVersion: publishedCapture.body.version,
+      scenes: [{ ...firstScene, time: '00:04' }, timeOnlyScene],
+    });
+    assert.equal(modifiedCapture.status, 200);
+    const index = await a.call('/api/me/notes?view=index');
+    const summary = index.body.items.find(({ id }) => id === capture.body.id);
+    assert.equal(summary.companion, true);
+    assert.deepEqual(summary.draft.scenes, []);
+    const full = await a.call(notePath);
+    assert.deepEqual(full.body.draft.scenes, modifiedCapture.body.draft.scenes);
+    assert.equal(full.body.draft.scenes[0].time, '00:04');
+    assert.ok(!JSON.stringify(full.body).includes('data:image/'));
+    assert.deepEqual((await a.call(imagesPath)).body.items, ownedImages.body.items.slice(0, 1));
+    const editorImages = await a.call(`/api/me/companion/${capture.body.id}/images`);
+    assert.deepEqual(editorImages.body, ownedImages.body.items);
+    const timeOnly = await a.call(notePath + '/draft', 'PUT', {
+      expectedVersion: modifiedCapture.body.version,
+      scenes: [timeOnlyScene],
+    });
+    assert.equal(timeOnly.status, 200);
+    assert.deepEqual((await a.call(imagesPath)).body, { items: [] });
+    assert.equal(
+      (await a.call(notePath, 'DELETE', { expectedVersion: timeOnly.body.version })).status,
+      200,
+    );
+    assert.equal((await a.call(imagesPath)).status, 404);
+  } finally {
+    await close();
+  }
+});
+
 test('community audience, reactions, profiles and account deletion stay bound to the active account', async () => {
   const { db, request, cookie, close, sid } = await setup({ communityEnabled: true });
   try {
@@ -252,23 +347,6 @@ test('community audience, reactions, profiles and account deletion stay bound to
     const d = await register('viewer_four'),
       e = await register('viewer_five');
     const ratingsPath = `/api/me/subjects/${sid}/ratings`;
-    const image = 'data:image/jpeg;base64,/9j/2Q==';
-    const capture = await a.call('/api/me/companion', 'POST', {
-      id: crypto.randomUUID(),
-      subjectId: sid,
-      episodeId: 'bgm-episode-10',
-      rows: [{ seconds: 3, text: '', image }],
-    });
-    assert.equal(capture.status, 201);
-    const imagesPath = `/api/me/notes/${capture.body.id}/images`;
-    const ownedImages = await a.call(imagesPath);
-    assert.equal(ownedImages.status, 200);
-    assert.equal(ownedImages.headers['cache-control'], 'no-store');
-    assert.deepEqual(ownedImages.body.items, [
-      { time: '00:03', image, sceneId: capture.body.draft.scenes[0].sceneId },
-    ]);
-    assert.equal((await b.call(imagesPath)).status, 404);
-    assert.equal((await request(imagesPath)).status, 401);
     const aggregate = `/api/catalog/${sid}/community-rating`;
     for (const viewer of [a, b, c, d, e])
       assert.equal((await viewer.call(ratingsPath, 'POST', { score: 8 })).status, 201);

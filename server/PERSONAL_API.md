@@ -135,7 +135,7 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 
 - `POST /api/me/companion` 接收 `id`、`subjectId`、`episodeId` 和 `rows`。每批 1 至 25 条，每条含播放秒数 `seconds`、文字 `text`、可选 JPEG 数据 URL `image`。单图编码上限 180000 字符，账号附件配额 100 MiB。保存返回私密手记，观看进度通过独立操作更新。
 - `GET /api/me/companion/:noteId/images` 按笔记归属读取截图、原始捕捉时间及对应的 `sceneId`。插件导入后从作品详情进入原编辑器，私密截图随名场面显示。保存草稿不改变观看进度，用户在编辑器主动完成保存时沿用已看与 Bangumi 回写。SQLite v17、个人 JSON 和整库备份保留附件。超过网页恢复上限的个人备份可使用现有 CLI 恢复。
-- `GET /api/me/notes/:noteId/images` 供「我的笔记」按需查询对应截图，返回 `{ items: [{ sceneId, time, image }] }`。本人笔记没有截图时返回空列表。匿名请求返回 401，其他账号或已删除笔记返回 404。此接口沿用站内会话及账号头，响应不缓存。前端以 `sceneId` 对应名场面。
+- `GET /api/me/notes/:noteId/images` 供「追番 → 笔记」按需加载当前草稿名场面的截图，返回 `{ items: [{ sceneId, time, image }] }`。字段 `image` 是可直接预览的 JPEG data URL，`time` 是原截取时间。使用 `sceneId` 与同一笔记详情的 `draft.scenes` 关联，显示时间优先使用名场面上已编辑的时间。仅记时间、已从草稿移除或没有匹配场景的截图不会出现在返回值中，无图返回 `{ items: [] }`。匿名请求返回 401，其他账号或已删除笔记返回 404。接口沿用站内会话及账号头，响应不缓存，公开笔记的截图也只向本人提供。列表和笔记详情不内嵌截图。
 
 ## 验证
 

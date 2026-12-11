@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pencil, Trash2, History, Download, EyeOff, Share2 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Feel } from './common';
@@ -9,6 +9,13 @@ import { noteTitle } from '../lib/noteTitle';
 import { useAccount } from './Account';
 import { BangumiReviewSync } from './BangumiReviewSync';
 import { ShareCardFeature, shareCardsEnabled } from './ShareCardFeature';
+import {
+  arrangeShots,
+  SceneImagesError,
+  SceneLightbox,
+  SceneThumbs,
+  useSceneImages,
+} from './SceneImages';
 export function meaningful(n: Note) {
   return !!(
     n.draft.title?.trim() ||
@@ -24,14 +31,23 @@ export function NoteCard({
   onChanged,
   onDeleted,
   hideTitle = false,
+  sceneImages = false,
 }: {
   note: Note;
   onEdit: (n: Note) => void;
   onChanged: () => void;
   onDeleted?: () => void;
   hideTitle?: boolean;
+  /** 展开详情时读取本人的名场面截图；列表页不读取。 */
+  sceneImages?: boolean;
 }) {
   const account = useAccount();
+  const images = useSceneImages(note, sceneImages);
+  const shots = useMemo(
+    () => arrangeShots(note.draft.scenes, images.data?.items ?? []),
+    [note.draft.scenes, images.data],
+  );
+  const [viewing, setViewing] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false),
     [sharing, setSharing] = useState(false);
   const [error, setError] = useState(''),
@@ -111,12 +127,28 @@ export function NoteCard({
             : '')
         }
       />
-      {note.draft.scenes.map((s, i) => (
-        <p key={i} className="scene-line">
-          <span className="timestamp">{s.time || '--:--'}</span>
-          {s.text}
-        </p>
-      ))}
+      {note.draft.scenes.map((s, i) => {
+        const offset = shots.findIndex((shot) => shot.sceneId === s.sceneId);
+        const own = offset < 0 ? [] : shots.filter((shot) => shot.sceneId === s.sceneId);
+        return (
+          <div key={s.sceneId ?? i} className="scene-entry">
+            <p className="scene-line">
+              <span className="timestamp">{s.time || '--:--'}</span>
+              {s.text}
+            </p>
+            <SceneThumbs shots={own} offset={offset} onOpen={setViewing} />
+          </div>
+        );
+      })}
+      {images.wanted && images.error && <SceneImagesError onRetry={images.reload} />}
+      {viewing !== null && (
+        <SceneLightbox
+          shots={shots}
+          index={Math.min(viewing, shots.length - 1)}
+          onIndex={setViewing}
+          onClose={() => setViewing(null)}
+        />
+      )}
       <div className="note-metadata">
         <a href={`#/subject/${note.subjectId}`} className="note-subject">
           {note.subjectTitle}

@@ -127,13 +127,21 @@ export default function App() {
   const subjectQuery = new URLSearchParams(query);
   const watchBatch = subjectQuery.get('watchBatch');
   const linkedNote = subjectQuery.get('note');
-  const profileId = path.startsWith('/user/') ? decodeURIComponent(path.slice(6)) : null;
+  let profileId: string | null = null;
+  if (path.startsWith('/user/')) {
+    try {
+      profileId = decodeURIComponent(path.slice(6));
+    } catch {
+      // A malformed bookmark falls through to the regular missing-page message.
+    }
+  }
   const isActive = (url: string) =>
     path === url ||
     (url === '/library' && (path.startsWith('/library/') || path === '/notes')) ||
     (url === '/catalog' && !!subjectId);
   // 气泡里的标签取自自己追番作品的标签；读取失败或数量不够时使用默认标签。
   const account = useAccount();
+  const sessionReady = account.status === 'ready';
   const personalScope = usePersonalScope();
   const collectionTags = useRemote<Page<Subject>>(
     'bubble-tags',
@@ -175,6 +183,7 @@ export default function App() {
   let legacyNotice = false;
   try {
     legacyNotice =
+      sessionReady &&
       account.mode === 'local' &&
       readLegacyBrowser().hasData &&
       !localStorage.getItem('paper-screen:legacy-migrated-at');
@@ -256,7 +265,7 @@ export default function App() {
                 )}
               </button>
             )}
-            {account.mode === 'local' ? (
+            {!sessionReady ? null : account.mode === 'local' ? (
               <span className="avatar" title="本机个人模式">
                 我
               </span>
@@ -308,7 +317,14 @@ export default function App() {
             onEdit={(n) => void editNote(n)}
           />
         )}
-        {subjectId ? (
+        {!sessionReady &&
+        ['/login', '/settings', '/notifications', '/admin/invites'].includes(path) ? (
+          account.status === 'error' ? (
+            <ErrorNotice message={account.error} retry={account.refresh} />
+          ) : (
+            <p role="status">正在确认登录状态…</p>
+          )
+        ) : subjectId ? (
           <Detail
             key={subjectId}
             id={subjectId}
@@ -341,6 +357,7 @@ export default function App() {
           <LoginPage
             key={query}
             query={query}
+            email={emailStatus}
             onDone={() =>
               navigate(
                 // 绑定邮箱的链接要求先登录，登录后回到确认页继续。
@@ -351,7 +368,7 @@ export default function App() {
             }
           />
         ) : path === '/auth/email' ? (
-          <EmailConfirm key={query} query={query} navigate={navigate} />
+          <EmailConfirm key={query} query={query} navigate={navigate} status={emailStatus} />
         ) : path === '/notifications' ? (
           <NotificationsPage onRead={() => setNoticeNonce((n) => n + 1)} />
         ) : profileId ? (
@@ -372,16 +389,22 @@ export default function App() {
             {APP_VERSION && <span className="site-version">{APP_VERSION}</span>}
           </span>
           <span>
-            {account.mode === 'local'
-              ? '个人本机版'
-              : emailStatus.publicRegistrationEnabled
-                ? '公开测试'
-                : '邀请制内测'}{' '}
-            · 资料来自{' '}
+            {sessionReady && !emailStatus.loading && !emailStatus.error && (
+              <>
+                {account.mode === 'local'
+                  ? '个人本机版'
+                  : emailStatus.publicRegistrationEnabled
+                    ? '公开测试'
+                    : '邀请制内测'}{' '}
+                ·{' '}
+              </>
+            )}
+            资料来自{' '}
             <a href="https://bgm.tv" target="_blank" rel="noreferrer">
               Bangumi
-            </a>{' '}
-            · {account.mode === 'local' ? '记录保存在本机数据库' : '记录跟随账号保存'}
+            </a>
+            {sessionReady &&
+              (account.mode === 'local' ? ' · 记录保存在本机数据库' : ' · 记录跟随账号保存')}
           </span>
         </footer>
       </main>

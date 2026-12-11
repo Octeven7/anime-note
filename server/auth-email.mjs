@@ -186,7 +186,8 @@ export function accountEmailService(
       object(input, ['token']);
       transaction(db, () => {
         const row = challenge(input.token, 'bind');
-        if (row.user_id !== userId) throw invalidToken();
+        if (row.user_id !== userId)
+          throw new ServiceError(409, '请登录发起绑定的账号', 'EMAIL_BIND_ACCOUNT_MISMATCH');
         bind(userId, row.email);
       });
       return this.profile(userId);

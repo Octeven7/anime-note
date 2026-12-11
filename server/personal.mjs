@@ -109,6 +109,25 @@ const serializeRevision = (r) =>
         score: r.overall_score ?? null,
       }
     : null;
+
+// Legacy attachments predate scene IDs. Both the note and image responses must
+// use the same synthesized ID for a matching scene.
+export const legacyCaptureSceneId = (noteId, index) => {
+  const original = noteId.slice(5);
+  if (/^[a-f0-9-]{36}$/.test(original)) return `capture-${original}-${index}`;
+  const fallback = createHash('sha256').update(noteId).digest('hex').slice(0, 36);
+  return `capture-${fallback}-${index}`;
+};
+
+export function linkLegacyCaptureScenes(scenes, noteId, legacyImages) {
+  for (const { index, time } of legacyImages) {
+    const sceneId = legacyCaptureSceneId(noteId, index);
+    if (scenes.some((scene) => scene.sceneId === sceneId)) continue;
+    const match = scenes.find((scene) => !scene.sceneId && scene.time === time);
+    if (match) match.sceneId = sceneId;
+  }
+}
+
 export function getNote(db, userId, id) {
   const n = ownNote(db, userId, id),
     d = db
@@ -127,17 +146,18 @@ export function getNote(db, userId, id) {
   const e = n.episode_id
     ? db.prepare('SELECT sort,name,name_cn,type FROM episodes WHERE id=?').get(n.episode_id)
     : null;
-  const companion = db.prepare('SELECT images FROM companion_batches WHERE note_id=?').get(n.id);
+  const companion = db
+    .prepare(
+      `SELECT (
+          SELECT json_group_array(json_object('index', key, 'time', json_extract(value,'$.time')))
+          FROM json_each(b.images)
+          WHERE coalesce(json_extract(value,'$.sceneId'),'')=''
+        ) AS legacy_images
+        FROM companion_batches b WHERE b.note_id=?`,
+    )
+    .get(n.id);
   const draftScenes = d ? JSON.parse(d.scenes) : [];
-  if (companion) {
-    for (const [index, image] of JSON.parse(companion.images).entries()) {
-      if (image.sceneId) continue;
-      const sceneId = 'capture-' + n.id.slice(5) + '-' + index;
-      if (draftScenes.some((scene) => scene.sceneId === sceneId)) continue;
-      const match = draftScenes.find((scene) => !scene.sceneId && scene.time === image.time);
-      if (match) match.sceneId = sceneId;
-    }
-  }
+  if (companion) linkLegacyCaptureScenes(draftScenes, n.id, JSON.parse(companion.legacy_images));
   return {
     id: n.id,
     companion: !!companion,

@@ -11,22 +11,43 @@
 [![Website](https://img.shields.io/website?url=https%3A%2F%2Fdangonote.com&label=dangonote.com&up_message=%E5%86%85%E6%B5%8B%E4%B8%AD&down_message=%E7%BB%B4%E6%8A%A4%E4%B8%AD)](https://dangonote.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[在线体验](#demo) · [功能一览](#features) · [找番](#search) · [团子陪看](#companion) · [路线图](#roadmap)
+[在线体验](#demo) · [图文介绍](#gallery) · [功能一览](#features) · [团子陪看](#companion) · [路线图](#roadmap)
 
 </div>
 
-<!-- 主界面截图：放好 docs/images/preview.png 后，把下方图片地址换成它 -->
-
-[![团子手记找番页：搜索框、筛选条件与动画海报墙](docs/screenshots/catalog.jpg)](https://dangonote.com/)
-
-<!-- 陪看插件演示 GIF 占位：录制完成后放到 docs/images/companion-demo.gif，再取消下一行注释
-<p align="center"><img src="docs/images/companion-demo.gif" width="720" alt="团子陪看：在 B 站播放页按快捷键记录名场面并同步为单集手记" /></p>
--->
+<p align="center">
+  <a href="https://dangonote.com/"><img src="docs/promo/01-cover.png" width="560" alt="团子手记封面：把看过的故事，留在纸上" /></a>
+</p>
 
 <a id="demo"></a>
 
 > [!TIP]
-> **在线体验：[dangonote.com](https://dangonote.com/)**　找番、作品详情和放送表无需登录即可浏览。网页版为邀请制内测，有邀请码即可在右上角「登录 → 用邀请码注册」。
+> **在线体验：[dangonote.com](https://dangonote.com/)**　找番、作品详情和放送表无需登录。想开始写手记，可在右上角选择「登录 → 注册」，通过邮箱验证创建账号。
+
+<a id="gallery"></a>
+
+## 图文介绍
+
+点击图片查看原图。
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/promo/02-why.png"><img src="docs/promo/02-why.png" width="432" alt="为什么做团子手记：把感想留在具体的作品和集数下" /></a></td>
+    <td width="50%"><a href="docs/promo/03-companion.png"><img src="docs/promo/03-companion.png" width="432" alt="团子陪看：在 B 站播放页按快捷键记录名场面" /></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/promo/04-scenes.png"><img src="docs/promo/04-scenes.png" width="432" alt="单集手记：把时间点、台词和截图留在同一话" /></a></td>
+    <td><a href="docs/promo/05-curve.png"><img src="docs/promo/05-curve.png" width="432" alt="观感曲线：把每一话的五档观感连起来" /></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/promo/06-search.png"><img src="docs/promo/06-search.png" width="432" alt="找番搜索：按简称或不完整番名搜索，支持深色模式" /></a></td>
+    <td><a href="docs/promo/07-library-schedule.png"><img src="docs/promo/07-library-schedule.png" width="432" alt="追番书架和放送表：查看追番进度和每周更新" /></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/promo/08-bangumi-privacy.png"><img src="docs/promo/08-bangumi-privacy.png" width="432" alt="Bangumi 联动、年度统计与私密备份" /></a></td>
+    <td><a href="docs/promo/09-cta.png"><img src="docs/promo/09-cta.png" width="432" alt="开始使用团子手记：注册、导入 Bangumi 收藏、下载团子陪看" /></a></td>
+  </tr>
+</table>
 
 ## 为什么做团子手记
 

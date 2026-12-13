@@ -959,7 +959,11 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     assert.equal(collectionResponse.body.bangumiSync.pending,true);
     assert.equal(collectionResponse.body.collection.status,'doing');
     assert.ok(elapsed<800);
+    const resultUrl = `/api/me/subjects/${sid}/collection?requestId=${collectionResponse.body.bangumiSync.requestId}`;
+    assert.equal((await request(resultUrl, { headers })).body.state, 'pending');
     await new Promise(resolve=>setTimeout(resolve,1100));
+    assert.equal((await request(resultUrl, { headers })).body.state, 'success');
+    assert.equal((await request(resultUrl + 'x', { headers })).body.state, 'unknown');
     assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n,0);
   } finally {
     await close();

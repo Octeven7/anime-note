@@ -83,6 +83,8 @@ JSON备份格式现为版本2，保存标题及评分快照；版本1旧备份�
 
 ## Bangumi 收藏同步
 
+收藏入队时返回 `bangumiSync.requestId`。同一账号读取 `GET /api/me/subjects/:id/collection?requestId=…` 可得到 `state`，取值为 pending、success、failed 或 unknown。任务完成后当前服务进程保留结果两分钟。取消、被替代、过期或无法确认时返回 unknown。只有核实远端状态一致后才返回 success。
+
 v24 将书架修改与收藏同步任务一起提交。返回的 `bangumiSync.pending: true` 表示本地已保存，后台将向 Bangumi 写入。重复设置合并为最后一次，移出书架、关闭同步或解绑会清除待办。未收藏时直接打分会在一次 POST 内创建私密收藏并提交评分，随后读回确认。
 
 绑定设置新增布尔字段 `syncCollection`，默认关闭，重新授权后重置。开启后，显式设置书架状态会同步到 Bangumi，响应中的 `bangumiSync` 提供结果。移出书架仅在本站生效。状态对应想看 1、看过 2、在看 3、搁置 4、抛弃 5。

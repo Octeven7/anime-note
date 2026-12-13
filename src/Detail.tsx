@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   PenLine,
   Check,
@@ -134,11 +134,13 @@ export default function Detail({
   const selected = mainEpisodes.find((e) => e.id === selectedId);
   const personalWrite = { accountId: account.accountId };
 
+  const [collectionRequest, setCollectionRequest] = useState<string>();
   async function setStatus(status: string | null) {
+    setCollectionRequest(undefined);
     setBusy(true);
     setMessage('');
     try {
-      const saved = await api<{ bangumiSync?: { ok: boolean; message: string } }>(
+      const saved = await api<{ bangumiSync?: { requestId?: string; message: string } }>(
         `/api/me/subjects/${id}/collection`,
         {
           method: 'PUT',
@@ -146,7 +148,8 @@ export default function Detail({
           ...personalWrite,
         },
       );
-      if (saved.bangumiSync) setMessage(saved.bangumiSync.message);
+      if (saved.bangumiSync?.requestId) setCollectionRequest(saved.bangumiSync.requestId);
+      else if (saved.bangumiSync) setMessage(saved.bangumiSync.message);
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);
@@ -381,6 +384,9 @@ export default function Detail({
         </aside>
       </section>
 
+      {collectionRequest && (
+        <CollectionNotice key={collectionRequest} subjectId={id} requestId={collectionRequest} />
+      )}
       {message && (
         <p className="inline-notice" role="alert">
           {message}
@@ -681,6 +687,44 @@ export default function Detail({
       </footer>
     </div>
   );
+}
+
+function CollectionNotice({ subjectId, requestId }: { subjectId: string; requestId: string }) {
+  const { accountId } = useAccount();
+  const [text, setText] = useState('同步中…');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const deadline = Date.now() + 30 * 60_000;
+    let hide = setTimeout(() => setText(''), 5000);
+    let timer = setTimeout(check, 500);
+    async function check() {
+      let wait = 1500;
+      try {
+        const result = await api<{ state: string; retryAfterMs?: number }>(
+          `/api/me/subjects/${subjectId}/collection?requestId=${encodeURIComponent(requestId)}`,
+          { accountId, signal, timeoutMs: 5000 },
+        );
+        if (signal.aborted) return;
+        if (result.state !== 'pending') {
+          clearTimeout(hide);
+          setText(result.state === 'success' ? '同步成功' : result.state === 'failed' ? '同步失败' : '');
+          hide = setTimeout(() => setText(''), 2000);
+          return;
+        }
+        wait = Math.max(wait, result.retryAfterMs ?? 0);
+      } catch {
+        wait = 10000;
+      }
+      if (!signal.aborted && Date.now() < deadline) timer = setTimeout(check, wait);
+    }
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      clearTimeout(hide);
+    };
+  }, [accountId, subjectId, requestId]);
+  return text ? <p className="inline-notice" role="status">{text}</p> : null;
 }
 
 function Discussion({

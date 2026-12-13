@@ -268,4 +268,13 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   await service.deliverCollections();
   assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n, 0);
   assert.deepEqual(remote, { type: 4, private: false, rate: 8, comment: '保留' });
+  const obsolete = service.queueCollection(user, id);
+  const current = service.queueCollection(user, id);
+  unavailable = true;
+  remote.type = 3;
+  db.exec('UPDATE bangumi_collection_jobs SET attempts=6');
+  await service.deliverCollections();
+  assert.equal(service.collectionResult(user, id, obsolete.requestId).state, 'unknown');
+  assert.equal(service.collectionResult(user, id, current.requestId).state, 'failed');
+  assert.equal(service.collectionResult('other', id, current.requestId).state, 'unknown');
 });

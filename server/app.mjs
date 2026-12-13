@@ -837,6 +837,12 @@ export function createApp({
             send(res, 200, progress(db, me.userId, id));
             return;
           }
+          if (req.method === 'GET' && action === 'collection') {
+            const requestId = url.searchParams.get('requestId');
+            if (!requestId) throw new InputError('缺少同步编号');
+            send(res, 200, bangumiConnection.collectionResult(me.userId, id, requestId));
+            return;
+          }
           if (req.method === 'PUT' && action === 'collection') {
             const body = await readPersonalJson(req, me);
             const saved = transaction(db, () => {

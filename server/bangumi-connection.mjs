@@ -421,6 +421,7 @@ export function bangumiConnectionService(
   }
 
   let deliveringCollections = false;
+  const collectionResults = new Map();
   async function deliverCollections() {
     if (!configured || deliveringCollections) return;
     deliveringCollections = true;
@@ -434,11 +435,13 @@ export function bangumiConnectionService(
           .get(Date.now());
         if (!job) break;
         const keys = [job.user_id, job.subject_id, job.request_id];
+        let state = 'failed';
         try {
           const account = await linkedAccount(job.user_id);
           await ensureCollection(account, job.user_id, job.subject_id, job.target, {
             jobId: job.request_id,
           });
+          state = 'success';
         } catch (error) {
           console.warn('Bangumi collection sync incomplete', {
             status: error.status,
@@ -452,9 +455,15 @@ export function bangumiConnectionService(
             continue;
           }
         }
-        db.prepare(
+        const removed = db.prepare(
           'DELETE FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
         ).run(...keys);
+        // A superseded or cancelled job must never acknowledge a newer action.
+        if (removed.changes) {
+          const key = JSON.stringify(keys);
+          collectionResults.set(key, state);
+          setTimeout(() => collectionResults.delete(key), 120000).unref();
+        }
       }
     } finally {
       deliveringCollections = false;
@@ -507,17 +516,27 @@ export function bangumiConnectionService(
         .get(userId, episodeId);
     },
     deliverCollections,
+    collectionResult(userId, id, requestId) {
+      const state = collectionResults.get(JSON.stringify([userId, id, requestId]));
+      if (state) return { state };
+      const job = db.prepare(
+        'SELECT retry_at FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
+      ).get(userId, id, requestId);
+      if (!job) return { state: 'unknown' };
+      return { state: 'pending', retryAfterMs: Math.max(0, job.retry_at - Date.now()) };
+    },
     queueCollection(userId, id) {
       if (!configured || !select.get(userId)?.sync_collection) return null;
+      const requestId = randomUUID();
       const result = db
         .prepare(
           `INSERT INTO bangumi_collection_jobs(user_id,subject_id,request_id,retry_at)
         SELECT ?,id,?,0 FROM subjects WHERE id=? AND nsfw=0 AND bangumi_id IS NOT NULL
         ON CONFLICT(user_id,subject_id) DO UPDATE SET request_id=excluded.request_id,retry_at=0,attempts=0`,
         )
-        .run(userId, randomUUID(), id);
+        .run(userId, requestId, id);
       return result.changes
-        ? { pending: true, message: '书架已保存，正在后台同步到 Bangumi。' }
+        ? { pending: true, requestId, message: '同步中…' }
         : { ok: false, message: '该作品无法同步到 Bangumi。' };
     },
     async previewReview(userId, noteId) {

@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 22;
+export const SUPPORTED_SCHEMA_VERSION = 23;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -249,10 +249,10 @@ function inspectAppDatabase(db, { exitCode, label }) {
       if (!tables.has(name)) missing.push(name);
   }
   if (version >= 21) {
-      for (const name of ['bangumi_watched_retries', 'bangumi_rating_retries', 'catalog_score_order'])
+    for (const name of ['bangumi_watched_retries', 'bangumi_rating_retries', 'catalog_score_order'])
       if (!tables.has(name)) missing.push(name);
   }
-  if(version>=17 && !tables.has('companion_batches')) missing.push('companion_batches');
+  if (version >= 17 && !tables.has('companion_batches')) missing.push('companion_batches');
   if (version >= 18) {
     for (const name of ['subject_title_keys', 'subject_title_search']) {
       if (!tables.has(name)) missing.push(name);
@@ -274,6 +274,14 @@ function inspectAppDatabase(db, { exitCode, label }) {
       .some(({ name }) => name === 'sync_rating')
   )
     throw fail(exitCode, `${label}缺少 Bangumi 评分同步字段`);
+  if (
+    version >= 23 &&
+    !db
+      .prepare('PRAGMA table_info(bangumi_connections)')
+      .all()
+      .some((column) => column.name === 'sync_collection')
+  )
+    throw fail(exitCode, `${label}缺少 Bangumi 收藏同步字段`);
   if (missing.length)
     throw fail(exitCode, `${label}缺少必要的表：${missing.slice(0, 5).join('、')}`);
   return version;

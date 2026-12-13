@@ -138,11 +138,15 @@ export default function Detail({
     setBusy(true);
     setMessage('');
     try {
-      await api(`/api/me/subjects/${id}/collection`, {
-        method: 'PUT',
-        body: { status },
-        ...personalWrite,
-      });
+      const saved = await api<{ bangumiSync?: { ok: boolean; message: string } }>(
+        `/api/me/subjects/${id}/collection`,
+        {
+          method: 'PUT',
+          body: { status },
+          ...personalWrite,
+        },
+      );
+      if (saved.bangumiSync) setMessage(saved.bangumiSync.message);
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);
@@ -504,11 +508,7 @@ export default function Detail({
           <div className="section-top">
             <h2 className="section-heading">章节</h2>
             {!!watchedCount && bangumi.data?.connection?.syncWatched && (
-              <Button
-                variant="outline"
-                disabled={!!watchBusy}
-                onClick={() => void syncWatched()}
-              >
+              <Button variant="outline" disabled={!!watchBusy} onClick={() => void syncWatched()}>
                 {watchBusy === 'bangumi-sync' ? '同步中…' : '同步已看进度到 Bangumi'}
               </Button>
             )}

@@ -91,11 +91,15 @@ export default function Schedule({
     setBusy(item.id);
     setError('');
     try {
-      await api(`/api/me/subjects/${item.id}/collection`, {
-        method: 'PUT',
-        body: { status },
-        accountId: account.accountId,
-      });
+      const saved = await api<{ bangumiSync?: { ok: boolean; message: string } }>(
+        `/api/me/subjects/${item.id}/collection`,
+        {
+          method: 'PUT',
+          body: { status },
+          accountId: account.accountId,
+        },
+      );
+      if (saved.bangumiSync?.ok === false) setError(saved.bangumiSync.message);
       setBefore((map) => {
         const next = { ...map };
         if (status === 'doing') next[item.id] = item.collection;

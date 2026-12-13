@@ -864,7 +864,7 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     const status = await request('/api/me/bangumi/connection', { headers });
     assert.deepEqual(status.body, {
       enabled: true,
-      connection: { username: 'bgm-user', bangumiId: 42, syncWatched: false, syncRating: false },
+      connection: { username: 'bgm-user', bangumiId: 42, syncWatched: false, syncCollection: false, syncRating: false },
     });
     const mark = (id, watched) =>
       request(`/api/me/subjects/${sid}/episodes/bgm-episode-${id}`, {

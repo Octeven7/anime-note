@@ -838,7 +838,12 @@ export function createApp({
           }
           if (req.method === 'PUT' && action === 'collection') {
             const body = await readPersonalJson(req, me);
-            send(res, 200, setCollection(db, me.userId, id, body));
+            const saved = setCollection(db, me.userId, id, body);
+            const bangumiSync = body.status
+              ? await bangumiConnection.syncCollection(me.userId, id)
+              : null;
+            revalidatePersonal(req, me);
+            send(res, 200, bangumiSync ? { ...saved, bangumiSync } : saved);
             return;
           }
           if (req.method === 'GET' && action === 'ratings') {

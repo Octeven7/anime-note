@@ -11,6 +11,7 @@ type ConnectionStatus = {
     bangumiId: number;
     syncWatched: boolean;
     syncRating: boolean;
+    syncCollection: boolean;
   } | null;
 };
 const path = '/api/me/bangumi/connection';
@@ -93,6 +94,18 @@ export function BangumiConnection() {
               <label className="bangumi-import-check">
                 <input
                   type="checkbox"
+                  checked={connection.syncCollection}
+                  disabled={busy || status.loading}
+                  onChange={(e) => void change('sync', { syncCollection: e.target.checked })}
+                />
+                同步收藏状态到 Bangumi
+              </label>
+              <p className="side-sub">
+                更改书架状态时同步。发送评分或总评时，未收藏的作品会按书架状态加入私密收藏，未设状态时用「在看」。移出书架只影响本站。
+              </p>
+              <label className="bangumi-import-check">
+                <input
+                  type="checkbox"
                   checked={connection.syncWatched}
                   disabled={busy || status.loading}
                   onChange={(e) => void change('sync', { syncWatched: e.target.checked })}
@@ -112,7 +125,7 @@ export function BangumiConnection() {
                 在团子手记打分时，同步 Bangumi 当前评分
               </label>
               <p className="side-sub">
-                评分同步适用于已加入 Bangumi 收藏的作品。总评可从对应笔记单独发送。
+                未开启收藏同步时，请先在 Bangumi 收藏作品。总评可从对应笔记单独发送。
               </p>
             </>
           ) : (

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Star } from 'lucide-react';
 import { api, useRemote, formatDate } from '../lib/api';
 import { useAccount, usePersonalScope } from './Account';
+import { useBangumiConnection } from './BangumiConnection';
 import type { Ratings } from '../types';
 
 export function StarRating({
@@ -57,6 +58,7 @@ export function SubjectRating({
   showHistory?: boolean;
 }) {
   const account = useAccount();
+  const bangumi = useBangumiConnection();
   const state = useRemote<Ratings>(
     `${subjectId}:${revision}`,
     (signal, ctx) =>
@@ -136,14 +138,14 @@ export function SubjectRating({
           {sync.message}
         </p>
       )}
-      {sync?.ok === false && (
+      {(sync?.ok === false || (!sync && score !== null && bangumi.data?.connection)) && (
         <button
           type="button"
           className="link-button"
           disabled={busy}
           onClick={() => void retrySync()}
         >
-          重试同步评分
+          {sync ? '重试同步评分' : '同步当前评分到 Bangumi'}
         </button>
       )}
       {showHistory && history.length > 0 && (

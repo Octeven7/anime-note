@@ -71,7 +71,10 @@ export function bangumiConnectionService(
       throw error;
     }
     // Collection updates use only the status. Some successful responses have no JSON body.
-    if (options.method === 'PATCH') {
+    if (
+      options.method === 'PATCH' ||
+      (options.method === 'POST' && url.startsWith(apiOrigin + '/v0/users/-/collections/'))
+    ) {
       await response.body?.cancel();
       return null;
     }
@@ -159,6 +162,7 @@ export function bangumiConnectionService(
             bangumiId: link.bangumi_id,
             syncWatched: !!link.sync_watched,
             syncRating: !!link.sync_rating,
+            syncCollection: !!link.sync_collection,
           }
         : null,
     };
@@ -198,6 +202,55 @@ export function bangumiConnectionService(
   const readCollection = (account, subjectId) =>
     account.request(`/v0/users/${encodeURIComponent(account.username)}/collections/${subjectId}`);
 
+  const pendingCollections = new Map();
+  function collectionType(userId, id) {
+    const row = db
+      .prepare('SELECT status FROM collections WHERE user_id=? AND subject_id=?')
+      .get(userId, id);
+    return { wish: 1, done: 2, doing: 3, hold: 4, dropped: 5 }[row?.status] ?? 3;
+  }
+
+  async function ensureCollection(account, userId, id, target, updateStatus = false) {
+    const key = JSON.stringify([userId, account.userId, id]);
+    const previous = pendingCollections.get(key) ?? Promise.resolve();
+    const work = previous
+      .catch(() => {})
+      .then(async () => {
+        let remote;
+        try {
+          remote = await readCollection(account, target);
+          if (typeof remote?.private !== 'boolean')
+            throw new ServiceError(502, '无法确认 Bangumi 收藏的可见范围');
+        } catch (error) {
+          if (error.status !== 404) throw error;
+          remote = null;
+        }
+        if (!account.current().sync_collection)
+          throw new ServiceError(409, '请在数据页开启 Bangumi 收藏同步');
+        const type = collectionType(userId, id);
+        if (remote) {
+          if (!updateStatus || remote.type === type) return remote;
+          await patchCollection(account, target, { type });
+        } else {
+          await account.request(`/v0/users/-/collections/${target}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type, private: true }),
+          });
+        }
+        const confirmed = await readCollection(account, target);
+        if (confirmed?.type !== type || (!remote && confirmed.private !== true))
+          throw new ServiceError(502, 'Bangumi 收藏状态尚未确认');
+        return confirmed;
+      });
+    pendingCollections.set(key, work);
+    try {
+      return await work;
+    } finally {
+      if (pendingCollections.get(key) === work) pendingCollections.delete(key);
+    }
+  }
+
   async function reviewPreview(userId, noteId) {
     const note = getNote(db, userId, noteId);
     if (note.scope !== 'overall' || !note.published?.body.trim())
@@ -211,8 +264,10 @@ export function bangumiConnectionService(
     try {
       remote = await readCollection(account, subject.bangumi_id);
     } catch (error) {
-      if (error.status === 404) throw new ServiceError(409, '请先在 Bangumi 收藏这部作品');
-      throw error;
+      if (error.status !== 404) throw error;
+      if (!account.current().sync_collection)
+        throw new ServiceError(409, '请在数据页开启收藏同步，或先在 Bangumi 收藏这部作品');
+      remote = { private: true, missing: true };
     }
     if (typeof remote?.private !== 'boolean')
       throw new ServiceError(502, '无法确认 Bangumi 收藏的可见范围');
@@ -228,6 +283,7 @@ export function bangumiConnectionService(
           note.version,
           local.id,
           remote.private,
+          !!remote.missing,
           existing,
         ]),
       )
@@ -243,6 +299,7 @@ export function bangumiConnectionService(
         token,
         username: account.username,
         targetPrivate: remote.private,
+        missing: !!remote.missing,
         existing,
         body,
         allowed: remote.private || local.visibility === 'public',
@@ -360,6 +417,23 @@ export function bangumiConnectionService(
         .prepare('SELECT 1 FROM bangumi_watched_retries WHERE user_id=? AND episode_id=?')
         .get(userId, episodeId);
     },
+    async syncCollection(userId, id) {
+      if (!configured || !select.get(userId)?.sync_collection) return null;
+      const target = db
+        .prepare('SELECT bangumi_id FROM subjects WHERE id=? AND nsfw=0')
+        .get(id)?.bangumi_id;
+      if (!target) return { ok: false, message: '该作品无法同步到 Bangumi。' };
+      try {
+        const account = await linkedAccount(userId);
+        await ensureCollection(account, userId, id, target, true);
+        return { ok: true, message: '收藏状态已同步到 Bangumi。' };
+      } catch {
+        return {
+          ok: false,
+          message: '本地收藏已保存，Bangumi 收藏同步未确认，请重新选择状态重试。',
+        };
+      }
+    },
     async previewReview(userId, noteId) {
       return (await reviewPreview(userId, noteId)).preview;
     },
@@ -379,6 +453,16 @@ export function bangumiConnectionService(
       if (preview.existing !== preview.body) {
         const started = Date.now();
         try {
+          if (preview.missing) {
+            const remote = await ensureCollection(account, userId, latest.subjectId, subjectId);
+            revalidate();
+            if (
+              remote.private !== true ||
+              remote.comment ||
+              getNote(db, userId, noteId).version !== version
+            )
+              throw new ServiceError(409, '收藏或总评已变化，请重新预览');
+          }
           await patchCollection(account, subjectId, {
             comment: preview.body,
             ...(preview.targetPrivate ? { private: true } : {}),
@@ -432,6 +516,10 @@ export function bangumiConnectionService(
             forgetRating.run(userId, subjectId, ratingId);
             return null;
           }
+          if (account.current().sync_collection) {
+            await ensureCollection(account, userId, subjectId, subject.bangumi_id);
+            if (!manual && !account.current().sync_rating) return null;
+          }
           await patchCollection(account, subject.bangumi_id, { rate: rating.score });
           const confirmed = await readCollection(account, subject.bangumi_id);
           if (confirmed?.rate !== rating.score)
@@ -455,7 +543,7 @@ export function bangumiConnectionService(
           const reason = retry
             ? '系统将稍后重试。'
             : error.status === 404
-              ? '请先在 Bangumi 收藏这部作品。'
+              ? '请在数据页开启收藏同步，或先在 Bangumi 收藏这部作品。'
               : [401, 403].includes(error.status)
                 ? '请到数据页重新授权。'
                 : '请稍后重试。';
@@ -523,7 +611,7 @@ export function bangumiConnectionService(
         db.prepare(
           `INSERT INTO bangumi_connections(user_id,bangumi_id,username,credentials,expires_at)
           VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET bangumi_id=excluded.bangumi_id,
-          username=excluded.username,credentials=excluded.credentials,expires_at=excluded.expires_at,sync_watched=0,sync_rating=0`,
+          username=excluded.username,credentials=excluded.credentials,expires_at=excluded.expires_at,sync_watched=0,sync_rating=0,sync_collection=0`,
         ).run(
           userId,
           profile.id,
@@ -537,7 +625,7 @@ export function bangumiConnectionService(
     },
     setPreferences(userId, input) {
       requireConfig();
-      object(input, ['syncWatched', 'syncRating']);
+      object(input, ['syncWatched', 'syncRating', 'syncCollection']);
       if (
         !Object.keys(input).length ||
         !Object.values(input).every((value) => typeof value === 'boolean')
@@ -546,11 +634,12 @@ export function bangumiConnectionService(
       if (
         !db
           .prepare(
-            'UPDATE bangumi_connections SET sync_watched=COALESCE(?,sync_watched),sync_rating=COALESCE(?,sync_rating) WHERE user_id=?',
+            'UPDATE bangumi_connections SET sync_watched=COALESCE(?,sync_watched),sync_rating=COALESCE(?,sync_rating),sync_collection=COALESCE(?,sync_collection) WHERE user_id=?',
           )
           .run(
             input.syncWatched === undefined ? null : Number(input.syncWatched),
             input.syncRating === undefined ? null : Number(input.syncRating),
+            input.syncCollection === undefined ? null : Number(input.syncCollection),
             userId,
           ).changes
       )

@@ -7,6 +7,7 @@ type Preview = {
   token: string;
   username: string;
   targetPrivate: boolean;
+  missing: boolean;
   existing: string;
   body: string;
   allowed: boolean;
@@ -58,6 +59,7 @@ export function BangumiReviewSync({ noteId }: { noteId: string }) {
           <p>
             目标账号 @{preview.username} · {preview.targetPrivate ? '仅自己可见' : '公开收藏'}
           </p>
+          {preview.missing && <p>确认后将先在 Bangumi 创建私密收藏。</p>}
           <dl>
             {preview.existing && (
               <div>

@@ -129,11 +129,15 @@ function SeasonPicker({ onDone }: { onDone: () => void }) {
     setBusy(id);
     setError('');
     try {
-      await api(`/api/me/subjects/${encodeURIComponent(id)}/collection`, {
-        method: 'PUT',
-        body: { status: on ? null : 'doing' },
-        accountId: account.accountId,
-      });
+      const saved = await api<{ bangumiSync?: { ok: boolean; message: string } }>(
+        `/api/me/subjects/${encodeURIComponent(id)}/collection`,
+        {
+          method: 'PUT',
+          body: { status: on ? null : 'doing' },
+          accountId: account.accountId,
+        },
+      );
+      if (saved.bangumiSync?.ok === false) setError(saved.bangumiSync.message);
       setPicked((list) => (on ? list.filter((x) => x !== id) : [...list, id]));
     } catch (e) {
       setError((e as Error).message);

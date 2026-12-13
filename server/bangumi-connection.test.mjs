@@ -6,6 +6,7 @@ import { openDatabase } from './database.mjs';
 import {
   LOCAL_USER_ID as user,
   addRating,
+  setCollection,
   createNote,
   publishNote,
   setEpisode,
@@ -67,6 +68,7 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
     username: 'bgm-user',
     bangumiId: 42,
     syncWatched: false,
+    syncCollection: false,
     syncRating: false,
   });
   assert.doesNotMatch(
@@ -127,6 +129,11 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
       if (url.endsWith('/access_token'))
         return Response.json({ access_token: 'access', expires_in: 3600 });
       if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
+      if (options.method === 'POST') {
+        remote = JSON.parse(options.body);
+        return new Response(null, { status: 200 });
+      }
+      if (!remote) return new Response(null, { status: 404 });
       if (options.method === 'PATCH') {
         if (unavailable) return new Response(null, { status: 503 });
         patches.push(JSON.parse(options.body));
@@ -224,4 +231,23 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
     service.syncReview(user, draft.id, { token: preview.token }, () => {}),
     { status: 502 },
   );
+  discardPatch = false;
+  remote = null;
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, false);
+  assert.equal(remote, null);
+  service.setPreferences(user, { syncCollection: true });
+  const missing = await service.previewReview(user, draft.id);
+  assert.equal(missing.missing, true);
+  assert.equal(remote, null);
+  await service.syncReview(user, draft.id, { token: missing.token }, () => {});
+  assert.deepEqual(remote, { type: 3, private: true, comment: '私密总评' });
+  remote = null;
+  setCollection(db, user, id, { status: 'done' });
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, true);
+  assert.deepEqual(remote, { type: 2, private: true, rate: 8 });
+  remote.private = false;
+  remote.comment = '保留';
+  setCollection(db, user, id, { status: 'hold' });
+  assert.equal((await service.syncCollection(user, id)).ok, true);
+  assert.deepEqual(remote, { type: 4, private: false, rate: 8, comment: '保留' });
 });

@@ -455,9 +455,11 @@ export function bangumiConnectionService(
             continue;
           }
         }
-        const removed = db.prepare(
-          'DELETE FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
-        ).run(...keys);
+        const removed = db
+          .prepare(
+            'DELETE FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
+          )
+          .run(...keys);
         // A superseded or cancelled job must never acknowledge a newer action.
         if (removed.changes) {
           const key = JSON.stringify(keys);
@@ -471,6 +473,21 @@ export function bangumiConnectionService(
   }
 
   const ratingsPending = new Map();
+  const writeResults = new Map();
+  const currentWrite = db.prepare('SELECT 1 FROM bangumi_writes WHERE request_id=?');
+  function enqueue(userId, subjectId, kind, source, revision, token, manual) {
+    const requestId = randomUUID();
+    db.prepare(
+      `INSERT INTO bangumi_writes
+      (user_id,subject_id,kind,request_id,source_id,revision_id,preview_token,manual)
+      VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(user_id,subject_id,kind) DO UPDATE SET request_id=excluded.request_id,
+      source_id=excluded.source_id,revision_id=excluded.revision_id,preview_token=excluded.preview_token,
+      manual=excluded.manual,retry_at=0,attempts=0`,
+    ).run(userId, subjectId, kind, requestId, source, revision, token, Number(manual));
+    return { pending: true, requestId, message: '同步中…' };
+  }
+  let writing = false;
   const forgetRating = db.prepare(
     'DELETE FROM bangumi_rating_retries WHERE user_id=? AND subject_id=? AND rating_id=?',
   );
@@ -478,6 +495,110 @@ export function bangumiConnectionService(
   return {
     status,
     linkedAccount,
+    queueRating(userId, subjectId, ratingId, manual = false) {
+      const link = configured && select.get(userId);
+      if (!link || (!manual && !link.sync_rating)) return null;
+      return enqueue(userId, subjectId, 'rating', ratingId, null, null, manual);
+    },
+    queueReview(userId, noteId, input) {
+      object(input, ['token', 'publishedRevisionId']);
+      const note = getNote(db, userId, noteId);
+      if (!configured || !select.get(userId)) throw new ServiceError(409, '请先绑定 Bangumi');
+      if (note.scope !== 'overall' || !note.published?.body.trim())
+        throw new InputError('请先保存总评正文');
+      const token = input.token;
+      if (
+        token !== undefined
+          ? typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)
+          : input.publishedRevisionId !== note.published.id
+      )
+        throw new ServiceError(409, '请重新确认总评');
+      return enqueue(
+        userId,
+        note.subjectId,
+        'review',
+        noteId,
+        note.published.id,
+        token ?? null,
+        true,
+      );
+    },
+    writeResult(userId, requestId) {
+      const state = writeResults.get(JSON.stringify([userId, requestId]));
+      if (state) return { state };
+      const job = db
+        .prepare('SELECT retry_at FROM bangumi_writes WHERE user_id=? AND request_id=?')
+        .get(userId, requestId);
+      return job
+        ? { state: 'pending', retryAfterMs: Math.max(0, job.retry_at - Date.now()) }
+        : { state: 'unknown' };
+    },
+    async deliverWrites() {
+      if (writing || !configured) return;
+      writing = true;
+      try {
+        for (;;) {
+          const job = db
+            .prepare(
+              'SELECT * FROM bangumi_writes WHERE retry_at<=? ORDER BY retry_at,rowid LIMIT 1',
+            )
+            .get(Date.now());
+          if (!job) break;
+          let state = 'failed';
+          try {
+            if (job.kind === 'rating') {
+              const result = await this.syncRating(job.user_id, job.subject_id, job.source_id, {
+                manual: !!job.manual,
+                queued: true,
+              });
+              if (result?.ok) state = 'success';
+            } else {
+              const check = () => {
+                if (
+                  !currentWrite.get(job.request_id) ||
+                  getNote(db, job.user_id, job.source_id).published?.id !== job.revision_id
+                )
+                  throw new ServiceError(409, '总评已变化');
+              };
+              check();
+              const input = job.preview_token
+                ? { token: job.preview_token }
+                : { publishedRevisionId: job.revision_id };
+              await this.syncReview(job.user_id, job.source_id, input, check);
+              state = 'success';
+            }
+          } catch (error) {
+            // A review is an explicit overwrite. Never replay it against a changed remote comment.
+            if (
+              job.kind === 'rating' &&
+              !job.manual &&
+              (!error.status ||
+                error.status >= 500 ||
+                error.status === 429 ||
+                (error.status === 404 && select.get(job.user_id)?.sync_collection))
+            ) {
+              const due = Math.max(
+                error.retryAt || 0,
+                Date.now() + 60000 * 2 ** Math.min(job.attempts, 6),
+              );
+              db.prepare(
+                'UPDATE bangumi_writes SET retry_at=?,attempts=attempts+1 WHERE request_id=?',
+              ).run(due, job.request_id);
+              continue;
+            }
+          }
+          if (
+            db.prepare('DELETE FROM bangumi_writes WHERE request_id=?').run(job.request_id).changes
+          ) {
+            const key = JSON.stringify([job.user_id, job.request_id]);
+            writeResults.set(key, state);
+            setTimeout(() => writeResults.delete(key), 120000).unref();
+          }
+        }
+      } finally {
+        writing = false;
+      }
+    },
     async retryDueWatched() {
       if (!configured) return;
       const job = db
@@ -519,9 +640,11 @@ export function bangumiConnectionService(
     collectionResult(userId, id, requestId) {
       const state = collectionResults.get(JSON.stringify([userId, id, requestId]));
       if (state) return { state };
-      const job = db.prepare(
-        'SELECT retry_at FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
-      ).get(userId, id, requestId);
+      const job = db
+        .prepare(
+          'SELECT retry_at FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
+        )
+        .get(userId, id, requestId);
       if (!job) return { state: 'unknown' };
       return { state: 'pending', retryAfterMs: Math.max(0, job.retry_at - Date.now()) };
     },
@@ -590,7 +713,7 @@ export function bangumiConnectionService(
       }
       return { ok: true, message: '已同步为 Bangumi 收藏短评。' };
     },
-    async syncRating(userId, subjectId, ratingId, { manual = false } = {}) {
+    async syncRating(userId, subjectId, ratingId, { manual = false, queued = false } = {}) {
       const link = configured ? select.get(userId) : null;
       if (!link || (!manual && !link.sync_rating)) return null;
       const subject = db.prepare('SELECT bangumi_id,nsfw FROM subjects WHERE id=?').get(subjectId);
@@ -598,7 +721,7 @@ export function bangumiConnectionService(
         forgetRating.run(userId, subjectId, ratingId);
         return { ok: false, message: '该作品无法同步到 Bangumi。' };
       }
-      if (!manual)
+      if (!manual && !queued)
         db.prepare(
           `INSERT INTO bangumi_rating_retries(user_id,subject_id,rating_id,retry_at)
         SELECT user_id,subject_id,id,? FROM overall_ratings WHERE id=? AND id=(
@@ -636,6 +759,7 @@ export function bangumiConnectionService(
           return { ok: true, message: '评分已同步到 Bangumi。' };
         } catch (error) {
           console.warn('Bangumi rating sync incomplete', { status: error.status, manual });
+          if (queued) throw error;
           const retry =
             !manual &&
             (!error.status ||

@@ -533,6 +533,11 @@ export function createApp({
             return;
           }
         }
+        const writeStatus = url.pathname.match(/^\/api\/me\/bangumi\/writes\/([a-f0-9-]+)$/);
+        if (writeStatus && req.method === 'GET') {
+          send(res, 200, bangumiConnection.writeResult(me.userId, writeStatus[1]));
+          return;
+        }
         const reviewSync = url.pathname.match(/^\/api\/me\/bangumi\/reviews\/([A-Za-z0-9_-]+)$/);
         if (reviewSync && req.method === 'GET') {
           const result = await bangumiConnection.previewReview(me.userId, reviewSync[1]);
@@ -542,13 +547,8 @@ export function createApp({
         }
         if (reviewSync && req.method === 'POST') {
           const body = await readPersonalJson(req, me, MAX_BODY);
-          send(
-            res,
-            200,
-            await bangumiConnection.syncReview(me.userId, reviewSync[1], body, () =>
-              revalidatePersonal(req, me),
-            ),
-          );
+          send(res, 202, bangumiConnection.queueReview(me.userId, reviewSync[1], body));
+          startWrites();
           return;
         }
         const ratingSync = url.pathname.match(/^\/api\/me\/bangumi\/ratings\/([A-Za-z0-9_-]+)$/);
@@ -556,12 +556,10 @@ export function createApp({
           object(await readPersonalJson(req, me, MAX_BODY), []);
           const current = ratingHistory(db, me.userId, ratingSync[1]).current;
           if (!current) throw new InputError('请先保存团子手记评分');
-          const result = await bangumiConnection.syncRating(me.userId, ratingSync[1], current.id, {
-            manual: true,
-          });
-          revalidatePersonal(req, me);
+          const result = bangumiConnection.queueRating(me.userId, ratingSync[1], current.id, true);
           if (!result) throw new ServiceError(409, '请检查 Bangumi 绑定与当前评分后再试');
-          send(res, 200, result);
+          send(res, 202, result);
+          startWrites();
           return;
         }
         const episodeSync = url.pathname.match(/^\/api\/me\/bangumi\/episodes\/([A-Za-z0-9_-]+)$/);
@@ -795,10 +793,24 @@ export function createApp({
               ON p.user_id=n.user_id AND p.episode_id=n.episode_id WHERE n.id=? AND n.user_id=?`,
               )
               .get(id, me.userId)?.watched;
-            const saved = publishNote(db, me.userId, id, body, {
+            object(body, ['syncReview', 'expectedVersion', 'spoiler', 'score', 'ratingSnapshot']);
+            const { syncReview, ...publication } = body;
+            let reviewSync;
+            const saved = publishNote(db, me.userId, id, publication, {
               allowPublic: runtime.mode === 'local' || communityEnabled,
               allowFollowers: communityEnabled,
+              onPublished(publishedRevisionId) {
+                if (syncReview !== true) return;
+                try {
+                  reviewSync = bangumiConnection.queueReview(me.userId, id, { publishedRevisionId });
+                } catch (error) {
+                  if (!(error instanceof ServiceError || error instanceof InputError)) throw error;
+                  reviewSync = { ok: false, message: '总评同步失败' };
+                }
+              },
             });
+            if (reviewSync) saved.reviewSync = reviewSync;
+            if (reviewSync?.pending) startWrites();
             const bangumiSync =
               saved.episodeId &&
               (!wasWatched ||
@@ -861,10 +873,12 @@ export function createApp({
           }
           if (req.method === 'POST' && action === 'ratings') {
             const body = await readPersonalJson(req, me);
-            const saved = addRating(db, me.userId, id, body);
-            const bangumiSync = await bangumiConnection.syncRating(me.userId, id, saved.current.id);
-            if (bangumiSync) revalidatePersonal(req, me);
+            let bangumiSync;
+            const saved = addRating(db, me.userId, id, body, (ratingId) => {
+              bangumiSync = bangumiConnection.queueRating(me.userId, id, ratingId);
+            });
             send(res, 201, bangumiSync ? { ...saved, bangumiSync } : saved);
+            if (bangumiSync) startWrites();
             return;
           }
         }
@@ -1091,6 +1105,9 @@ export function createApp({
       }
     },
   );
+  function startWrites() {
+    void bangumiConnection.deliverWrites().catch(() => console.error('Bangumi write queue unavailable'));
+  }
   let watchedTimer;
   server.on('listening', () => {
     watchedTimer = setInterval(() => {
@@ -1098,6 +1115,7 @@ export function createApp({
         bangumiConnection.retryDueWatched(),
         bangumiConnection.retryDueRating(),
         bangumiConnection.deliverCollections(),
+        bangumiConnection.deliverWrites(),
       ]).catch(
         () => console.error('Bangumi retry unavailable'),
       );

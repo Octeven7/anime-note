@@ -316,7 +316,7 @@ export function publishNote(
   userId,
   id,
   input,
-  { allowPublic = true, allowFollowers = false } = {},
+  { allowPublic = true, allowFollowers = false, onPublished } = {},
 ) {
   object(input, ['expectedVersion', 'spoiler', 'score', 'ratingSnapshot']);
   return transaction(db, () => {
@@ -392,6 +392,7 @@ export function publishNote(
     ).run(next, t, rid, id, userId);
     if (input.score !== undefined) insertRating(db, userId, n.subject_id, input.score, rid);
     if (n.scope === 'episode') markEpisodes(db, userId, n.subject_id, n.episode_id, true);
+    onPublished?.(rid);
     return getNote(db, userId, id);
   });
 }
@@ -783,14 +784,16 @@ function insertRating(db, userId, subjectId, score, revisionId = null) {
     'INSERT INTO overall_ratings(id,user_id,subject_id,score,rated_at,revision_id) VALUES(?,?,?,?,?,?)',
   ).run(`rating_${randomUUID()}`, userId, subjectId, score, t, revisionId);
 }
-export function addRating(db, userId, subjectId, input) {
+export function addRating(db, userId, subjectId, input, onRated) {
   object(input, ['score']);
   subject(db, subjectId);
   if (!Number.isInteger(input.score) || input.score < 1 || input.score > 10)
     throw new InputError('整体评分须为1至10整数');
   return transaction(db, () => {
     insertRating(db, userId, subjectId, input.score);
-    return ratingHistory(db, userId, subjectId);
+    const saved = ratingHistory(db, userId, subjectId);
+    onRated?.(saved.current.id);
+    return saved;
   });
 }
 export function listCollections(db, userId, p) {

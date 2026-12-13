@@ -15,6 +15,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { Button } from './components/ui/button';
+import { SyncNotice } from './components/SyncNotice';
 import {
   Dialog,
   DialogPortal,
@@ -139,6 +140,7 @@ export default function Recorder({
   const scope = episode ? 'episode' : 'overall';
   const account = useAccount();
   const bangumi = useBangumiConnection();
+  const [reviewRequest, setReviewRequest] = useState<string>();
   const [syncReview, setSyncReview] = useState(false);
   const personalScope = usePersonalScope();
   const draft = useDraft(
@@ -182,7 +184,9 @@ export default function Recorder({
     setBusy(true);
     setHint('');
     try {
-      const saved = await draft.publish(spoiler, undefined, ratingSnapshot);
+      setReviewRequest(undefined);
+      const sendReview = scope === 'overall' && syncReview && !!bangumi.data?.connection;
+      const saved = await draft.publish(spoiler, undefined, ratingSnapshot, sendReview);
       if (saved.companion && saved.published)
         window.postMessage(
           {
@@ -193,19 +197,9 @@ export default function Recorder({
           },
           location.origin,
         );
-      if (scope === 'overall' && syncReview && bangumi.data?.connection && saved.published) {
-        try {
-          const response = await api<{ message: string }>(`/api/me/bangumi/reviews/${saved.id}`, {
-            method: 'POST',
-            accountId: account.accountId,
-            body: { publishedRevisionId: saved.published.id },
-          });
-          setHint('总评已保存。' + response.message);
-        } catch (error) {
-          setHint(
-            '总评已保存，Bangumi 同步失败。' + (error as Error).message + ' 可再次点击保存重试。',
-          );
-        }
+      if (sendReview) {
+        setReviewRequest(saved.reviewSync?.requestId);
+        if (!saved.reviewSync?.requestId) setHint('总评同步失败');
       } else setHint(saved.bangumiSync?.message || '已保存到数据库。可以关闭，也可以继续编辑。');
     } catch {
     } finally {
@@ -566,6 +560,7 @@ export default function Recorder({
                 </label>
               )}
             </fieldset>
+            {reviewRequest && <SyncNotice key={reviewRequest} label="总评" path={`/api/me/bangumi/writes/${reviewRequest}`} />}
             {(draft.error || hint) && (
               <p
                 role={draft.error ? 'alert' : 'status'}

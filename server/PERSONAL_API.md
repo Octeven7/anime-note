@@ -83,6 +83,8 @@ JSON备份格式现为版本2，保存标题及评分快照；版本1旧备份�
 
 ## Bangumi 收藏同步
 
+v25 中，保存评分开启自动同步时返回 `bangumiSync`。发布总评时显式传 `syncReview: true` 会返回 `reviewSync`。任务和本地保存一起提交。手动同步评分或确认总评短评的 POST 接口返回 202。以上入队结果包含 `pending: true` 和 `requestId`，通过同账号的 `GET /api/me/bangumi/writes/:requestId` 查询 pending、success、failed 或 unknown。仅在远端内容一致后报告成功，完成结果保留两分钟。自动评分临时错误会退避重试，短评覆盖失败需要重新确认。
+
 收藏入队时返回 `bangumiSync.requestId`。同一账号读取 `GET /api/me/subjects/:id/collection?requestId=…` 可得到 `state`，取值为 pending、success、failed 或 unknown。任务完成后当前服务进程保留结果两分钟。取消、被替代、过期或无法确认时返回 unknown。只有核实远端状态一致后才返回 success。
 
 v24 将书架修改与收藏同步任务一起提交。返回的 `bangumiSync.pending: true` 表示本地已保存，后台将向 Bangumi 写入。重复设置合并为最后一次，移出书架、关闭同步或解绑会清除待办。未收藏时直接打分会在一次 POST 内创建私密收藏并提交评分，随后读回确认。

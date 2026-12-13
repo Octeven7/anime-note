@@ -34,10 +34,10 @@ const inviteConfig = () =>
     APP_ORIGIN: 'https://notes.example.com',
   });
 
-test('v24 migrates from empty and v12 databases and keeps local-user credential-free', () => {
+test('v25 migrates from empty and v12 databases and keeps local-user credential-free', () => {
   const empty = openDatabase(':memory:');
   try {
-    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 24);
+    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 25);
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='auth_sessions'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='invite_codes'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='account_credentials'").get());
@@ -83,6 +83,7 @@ test('v24 migrates from empty and v12 databases and keeps local-user credential-
       DROP TABLE subject_title_keys;
       DROP TABLE companion_batches;
       DROP TABLE bangumi_private_subjects;
+      DROP TABLE bangumi_writes;
       DROP TABLE bangumi_collection_jobs;
       DROP TABLE bangumi_connections;
       DROP TABLE community_notifications;
@@ -102,7 +103,7 @@ test('v24 migrates from empty and v12 databases and keeps local-user credential-
     `);
     db.close();
     db = openDatabase(file);
-    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 24);
+    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 25);
     assert.equal(db.prepare('SELECT id FROM users').all().length, 1);
     assert.equal(db.prepare('SELECT count(*) n FROM account_credentials').get().n, 0);
     db.close();

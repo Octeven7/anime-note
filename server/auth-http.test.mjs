@@ -808,6 +808,8 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
   const writes = [];
   let failNext = false;
   let slowCollection = false;
+  const remote = { private: true, type: 3, comment: '', rate: 0 };
+  let slowWrites = false;
   const { request, cookie, close, db } = await setup({
     bangumiOptions: {
       clientId: 'test-client',
@@ -824,6 +826,14 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
         if (slowCollection) {
           await new Promise(resolve=>setTimeout(resolve,1000));
           return Response.json({private:true,type:3});
+        }
+        if (slowWrites) {
+          if (options.method === 'PATCH') {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            Object.assign(remote, JSON.parse(options.body));
+            return new Response(null, { status: 204 });
+          }
+          return Response.json(remote);
         }
         if (options.method !== 'PATCH') {
           const ids = writes.at(-1)?.episode_id || [];
@@ -965,6 +975,35 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     assert.equal((await request(resultUrl, { headers })).body.state, 'success');
     assert.equal((await request(resultUrl + 'x', { headers })).body.state, 'unknown');
     assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n,0);
+    slowCollection = false;
+    slowWrites = true;
+    await request('/api/me/bangumi/connection', {
+      method: 'PUT', headers, body: { syncRating: true },
+    });
+    const post = (path, body) => request(path, { method: 'POST', headers, body });
+    const overall = await post('/api/me/notes', {
+      subjectId: sid, scope: 'overall', body: '后台短评', visibility: 'private',
+    });
+    const started = performance.now();
+    const scored = await post(`/api/me/subjects/${sid}/ratings`, { score: 9 });
+    const scoreTime = performance.now();
+    const review = await post(`/api/me/notes/${overall.body.id}/publish`, {
+      expectedVersion: overall.body.version, syncReview: true,
+    });
+    t.diagnostic(`rating ${(scoreTime-started).toFixed(2)} ms, review ${(performance.now()-scoreTime).toFixed(2)} ms`);
+    const pending = [scored.body.bangumiSync, review.body.reviewSync];
+    const jobState = async (job) =>
+      (await request('/api/me/bangumi/writes/' + job.requestId, { headers })).body.state;
+    for (const job of pending) assert.equal(await jobState(job), 'pending');
+    assert.equal(remote.rate, 0);
+    assert.equal(remote.comment, '');
+    for (const job of pending) {
+      for (let i = 0; i < 40 && await jobState(job) === 'pending'; i++)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(await jobState(job), 'success');
+    }
+    assert.equal(remote.rate, 9);
+    assert.equal(remote.comment, '后台短评');
   } finally {
     await close();
   }

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { SyncNotice } from './SyncNotice';
 import { Star } from 'lucide-react';
 import { api, useRemote, formatDate } from '../lib/api';
 import { useAccount, usePersonalScope } from './Account';
@@ -133,19 +134,20 @@ export function SubjectRating({
       <p className="side-sub" role="status">
         {busy ? '正在保存分数…' : '点第几颗星就是几分，独立于文字总评。'}
       </p>
-      {sync && (
+      {sync?.requestId && <SyncNotice key={sync.requestId} label="评分" path={`/api/me/bangumi/writes/${sync.requestId}`} />}
+      {sync && !sync.requestId && (
         <p className="side-sub" role="status">
           {sync.message}
         </p>
       )}
-      {(sync?.ok === false || (!sync && score !== null && bangumi.data?.connection)) && (
+      {(sync?.ok === false || (score !== null && bangumi.data?.connection)) && (
         <button
           type="button"
           className="link-button"
           disabled={busy}
           onClick={() => void retrySync()}
         >
-          {sync ? '重试同步评分' : '同步当前评分到 Bangumi'}
+          {sync?.ok === false ? '重试同步评分' : '同步当前评分到 Bangumi'}
         </button>
       )}
       {showHistory && history.length > 0 && (

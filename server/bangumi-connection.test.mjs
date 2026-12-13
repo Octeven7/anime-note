@@ -119,6 +119,7 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   let remote = { private: false, comment: '原短评' };
   let unavailable = false;
   let discardPatch = false;
+  let delayedRead = false;
   const patches = [];
   const service = bangumiConnectionService(db, {
     origin: 'https://notes.example.com',
@@ -134,6 +135,10 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
         return new Response(null, { status: 200 });
       }
       if (!remote) return new Response(null, { status: 404 });
+      if (delayedRead && !options.method) {
+        delayedRead = false;
+        return new Response(null, { status: 404 });
+      }
       if (options.method === 'PATCH') {
         if (unavailable) return new Response(null, { status: 503 });
         patches.push(JSON.parse(options.body));
@@ -242,12 +247,25 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   await service.syncReview(user, draft.id, { token: missing.token }, () => {});
   assert.deepEqual(remote, { type: 3, private: true, comment: '私密总评' });
   remote = null;
+  const beforeDirect = patches.length;
+  delayedRead = true;
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, true);
+  assert.deepEqual(remote, { type: 3, private: true, rate: 8 });
+  assert.equal(patches.length, beforeDirect);
+  remote = null;
   setCollection(db, user, id, { status: 'done' });
   assert.equal((await service.syncRating(user, id, newer.id)).ok, true);
   assert.deepEqual(remote, { type: 2, private: true, rate: 8 });
   remote.private = false;
   remote.comment = '保留';
   setCollection(db, user, id, { status: 'hold' });
-  assert.equal((await service.syncCollection(user, id)).ok, true);
+  assert.equal(service.queueCollection(user, id).pending, true);
+  unavailable = true;
+  await service.deliverCollections();
+  assert.equal(db.prepare('SELECT attempts FROM bangumi_collection_jobs').get().attempts, 1);
+  unavailable = false;
+  service.queueCollection(user, id);
+  await service.deliverCollections();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n, 0);
   assert.deepEqual(remote, { type: 4, private: false, rate: 8, comment: '保留' });
 });

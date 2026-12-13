@@ -804,9 +804,10 @@ test('ordinary members can preview and apply public Bangumi imports only to thei
   }
 });
 
-test('Bangumi OAuth sync covers manual progress, first impressions, and repair for the active account', async () => {
+test('Bangumi OAuth sync covers manual progress, first impressions, and repair for the active account', async (t) => {
   const writes = [];
   let failNext = false;
+  let slowCollection = false;
   const { request, cookie, close, db } = await setup({
     bangumiOptions: {
       clientId: 'test-client',
@@ -820,6 +821,10 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
             expires_in: 3600,
           });
         if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
+        if (slowCollection) {
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          return Response.json({private:true,type:3});
+        }
         if (options.method !== 'PATCH') {
           const ids = writes.at(-1)?.episode_id || [];
           return Response.json({
@@ -941,6 +946,21 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
       episode_id: [100, 103, 104, 105, 106, 107, 109, 110, 111],
       type: 2,
     });
+    await request('/api/me/bangumi/connection', {
+      method: 'PUT', headers, body: { syncCollection: true },
+    });
+    slowCollection=true;
+    const startTime=performance.now();
+    const collectionResponse=await request(`/api/me/subjects/${sid}/collection`,{
+      method:'PUT',headers,body:{status:'doing'},
+    });
+    const elapsed=performance.now()-startTime;
+    t.diagnostic('collection API ms: '+elapsed.toFixed(2));
+    assert.equal(collectionResponse.body.bangumiSync.pending,true);
+    assert.equal(collectionResponse.body.collection.status,'doing');
+    assert.ok(elapsed<800);
+    await new Promise(resolve=>setTimeout(resolve,1100));
+    assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n,0);
   } finally {
     await close();
   }

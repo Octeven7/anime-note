@@ -1,3 +1,4 @@
+import { transaction } from './database.mjs';
 import { createServer } from 'node:http';
 import { importCompanion, companionImages } from './companion.mjs';
 import { searchCatalog, searchCompanionCatalog, listCatalogTags, getSubject, storeBundle, InputError } from './catalog.mjs';
@@ -838,12 +839,14 @@ export function createApp({
           }
           if (req.method === 'PUT' && action === 'collection') {
             const body = await readPersonalJson(req, me);
-            const saved = setCollection(db, me.userId, id, body);
-            const bangumiSync = body.status
-              ? await bangumiConnection.syncCollection(me.userId, id)
-              : null;
-            revalidatePersonal(req, me);
-            send(res, 200, bangumiSync ? { ...saved, bangumiSync } : saved);
+            const saved = transaction(db, () => {
+              const progress = setCollection(db, me.userId, id, body);
+              const bangumiSync = body.status && bangumiConnection.queueCollection(me.userId, id);
+              return bangumiSync ? { ...progress, bangumiSync } : progress;
+            });
+            send(res, 200, saved);
+            if (saved.bangumiSync?.pending)
+              void bangumiConnection.deliverCollections().catch(() => console.error('Bangumi collection queue unavailable'));
             return;
           }
           if (req.method === 'GET' && action === 'ratings') {
@@ -1085,7 +1088,11 @@ export function createApp({
   let watchedTimer;
   server.on('listening', () => {
     watchedTimer = setInterval(() => {
-      Promise.all([bangumiConnection.retryDueWatched(), bangumiConnection.retryDueRating()]).catch(
+      Promise.all([
+        bangumiConnection.retryDueWatched(),
+        bangumiConnection.retryDueRating(),
+        bangumiConnection.deliverCollections(),
+      ]).catch(
         () => console.error('Bangumi retry unavailable'),
       );
     }, 30000);

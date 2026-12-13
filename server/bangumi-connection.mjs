@@ -3,6 +3,7 @@ import { getNote, object, ServiceError } from './personal.mjs';
 import { transaction } from './database.mjs';
 import { InputError } from './catalog.mjs';
 import { bangumiText } from './bangumi-text.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export const bangumiCallbackPath = '/api/integrations/bangumi/oauth/callback';
 const oauthOrigin = 'https://bgm.tv';
@@ -203,6 +204,25 @@ export function bangumiConnectionService(
     account.request(`/v0/users/${encodeURIComponent(account.username)}/collections/${subjectId}`);
 
   const pendingCollections = new Map();
+  async function confirmNewCollection(account, target, type, rating) {
+    // Newly created private collections may not be visible on the first GET.
+    for (const wait of [0, 250, 750]) {
+      if (wait) await delay(wait);
+      try {
+        const result = await readCollection(account, target);
+        if (
+          result?.type === type &&
+          result.private === true &&
+          (!rating || result.rate === rating.score)
+        )
+          return result;
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
+    }
+    throw new ServiceError(502, 'Bangumi 尚未确认新收藏');
+  }
+
   function collectionType(userId, id) {
     const row = db
       .prepare('SELECT status FROM collections WHERE user_id=? AND subject_id=?')
@@ -210,7 +230,7 @@ export function bangumiConnectionService(
     return { wish: 1, done: 2, doing: 3, hold: 4, dropped: 5 }[row?.status] ?? 3;
   }
 
-  async function ensureCollection(account, userId, id, target, updateStatus = false) {
+  async function ensureCollection(account, userId, id, target, { jobId, rating } = {}) {
     const key = JSON.stringify([userId, account.userId, id]);
     const previous = pendingCollections.get(key) ?? Promise.resolve();
     const work = previous
@@ -227,20 +247,48 @@ export function bangumiConnectionService(
         }
         if (!account.current().sync_collection)
           throw new ServiceError(409, '请在数据页开启 Bangumi 收藏同步');
+        if (
+          jobId &&
+          !db
+            .prepare(
+              'SELECT 1 FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
+            )
+            .get(userId, id, jobId)
+        )
+          return;
+        if (
+          rating &&
+          ((!account.current().sync_rating && !rating.manual) ||
+            db
+              .prepare(
+                'SELECT id FROM overall_ratings WHERE user_id=? AND subject_id=? ORDER BY rated_at DESC,rowid DESC LIMIT 1',
+              )
+              .get(userId, id)?.id !== rating.id)
+        )
+          throw new ServiceError(409, '评分或同步设置已变化');
         const type = collectionType(userId, id);
         if (remote) {
-          if (!updateStatus || remote.type === type) return remote;
+          if (rating) {
+            if (remote.rate === rating.score) return remote;
+            await patchCollection(account, target, { rate: rating.score });
+            return readCollection(account, target);
+          }
+          if (!jobId || remote.type === type) return remote;
           await patchCollection(account, target, { type });
         } else {
           await account.request(`/v0/users/-/collections/${target}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ type, private: true }),
+            body: JSON.stringify({
+              type,
+              private: true,
+              ...(rating ? { rate: rating.score } : {}),
+            }),
           });
+          return confirmNewCollection(account, target, type, rating);
         }
         const confirmed = await readCollection(account, target);
-        if (confirmed?.type !== type || (!remote && confirmed.private !== true))
-          throw new ServiceError(502, 'Bangumi 收藏状态尚未确认');
+        if (confirmed?.type !== type) throw new ServiceError(502, 'Bangumi 收藏状态尚未确认');
         return confirmed;
       });
     pendingCollections.set(key, work);
@@ -372,6 +420,47 @@ export function bangumiConnectionService(
     }
   }
 
+  let deliveringCollections = false;
+  async function deliverCollections() {
+    if (!configured || deliveringCollections) return;
+    deliveringCollections = true;
+    try {
+      for (;;) {
+        const job = db
+          .prepare(
+            `SELECT j.*,s.bangumi_id AS target FROM bangumi_collection_jobs j
+          JOIN subjects s ON s.id=j.subject_id WHERE retry_at<=? ORDER BY retry_at LIMIT 1`,
+          )
+          .get(Date.now());
+        if (!job) break;
+        const keys = [job.user_id, job.subject_id, job.request_id];
+        try {
+          const account = await linkedAccount(job.user_id);
+          await ensureCollection(account, job.user_id, job.subject_id, job.target, {
+            jobId: job.request_id,
+          });
+        } catch (error) {
+          console.warn('Bangumi collection sync incomplete', {
+            status: error.status,
+            attempt: job.attempts + 1,
+          });
+          if (job.attempts < 6 && ![400, 401, 403].includes(error.status)) {
+            const due = Math.max(error.retryAt || 0, Date.now() + 30000 * 2 ** job.attempts);
+            db.prepare(
+              'UPDATE bangumi_collection_jobs SET attempts=attempts+1,retry_at=? WHERE user_id=? AND subject_id=? AND request_id=?',
+            ).run(due, ...keys);
+            continue;
+          }
+        }
+        db.prepare(
+          'DELETE FROM bangumi_collection_jobs WHERE user_id=? AND subject_id=? AND request_id=?',
+        ).run(...keys);
+      }
+    } finally {
+      deliveringCollections = false;
+    }
+  }
+
   const ratingsPending = new Map();
   const forgetRating = db.prepare(
     'DELETE FROM bangumi_rating_retries WHERE user_id=? AND subject_id=? AND rating_id=?',
@@ -417,22 +506,19 @@ export function bangumiConnectionService(
         .prepare('SELECT 1 FROM bangumi_watched_retries WHERE user_id=? AND episode_id=?')
         .get(userId, episodeId);
     },
-    async syncCollection(userId, id) {
+    deliverCollections,
+    queueCollection(userId, id) {
       if (!configured || !select.get(userId)?.sync_collection) return null;
-      const target = db
-        .prepare('SELECT bangumi_id FROM subjects WHERE id=? AND nsfw=0')
-        .get(id)?.bangumi_id;
-      if (!target) return { ok: false, message: '该作品无法同步到 Bangumi。' };
-      try {
-        const account = await linkedAccount(userId);
-        await ensureCollection(account, userId, id, target, true);
-        return { ok: true, message: '收藏状态已同步到 Bangumi。' };
-      } catch {
-        return {
-          ok: false,
-          message: '本地收藏已保存，Bangumi 收藏同步未确认，请重新选择状态重试。',
-        };
-      }
+      const result = db
+        .prepare(
+          `INSERT INTO bangumi_collection_jobs(user_id,subject_id,request_id,retry_at)
+        SELECT ?,id,?,0 FROM subjects WHERE id=? AND nsfw=0 AND bangumi_id IS NOT NULL
+        ON CONFLICT(user_id,subject_id) DO UPDATE SET request_id=excluded.request_id,retry_at=0,attempts=0`,
+        )
+        .run(userId, randomUUID(), id);
+      return result.changes
+        ? { pending: true, message: '书架已保存，正在后台同步到 Bangumi。' }
+        : { ok: false, message: '该作品无法同步到 Bangumi。' };
     },
     async previewReview(userId, noteId) {
       return (await reviewPreview(userId, noteId)).preview;
@@ -516,18 +602,27 @@ export function bangumiConnectionService(
             forgetRating.run(userId, subjectId, ratingId);
             return null;
           }
+          let confirmed;
           if (account.current().sync_collection) {
-            await ensureCollection(account, userId, subjectId, subject.bangumi_id);
-            if (!manual && !account.current().sync_rating) return null;
+            confirmed = await ensureCollection(account, userId, subjectId, subject.bangumi_id, {
+              rating: { ...rating, manual },
+            });
+          } else {
+            await patchCollection(account, subject.bangumi_id, { rate: rating.score });
+            confirmed = await readCollection(account, subject.bangumi_id);
           }
-          await patchCollection(account, subject.bangumi_id, { rate: rating.score });
-          const confirmed = await readCollection(account, subject.bangumi_id);
           if (confirmed?.rate !== rating.score)
             throw new ServiceError(502, 'Bangumi 评分读回尚未确认');
           forgetRating.run(userId, subjectId, ratingId);
           return { ok: true, message: '评分已同步到 Bangumi。' };
         } catch (error) {
-          const retry = !manual && (!error.status || error.status >= 500 || error.status === 429);
+          console.warn('Bangumi rating sync incomplete', { status: error.status, manual });
+          const retry =
+            !manual &&
+            (!error.status ||
+              error.status >= 500 ||
+              error.status === 429 ||
+              (error.status === 404 && select.get(userId)?.sync_collection));
           if (retry)
             db.prepare(
               `UPDATE bangumi_rating_retries SET attempts=attempts+1,

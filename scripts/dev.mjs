@@ -10,7 +10,7 @@ import { configureNetworkProxy } from '../server/network-proxy.mjs';
 import { loadRuntimeConfig } from '../server/config.mjs';
 
 // Explicit port: never silently move the page to a different URL.
-export async function startDev() {
+export async function startDev({ prepareDemo } = {}) {
   let server;
   let api;
   let db;
@@ -34,7 +34,7 @@ export async function startDev() {
   }
 
   try {
-    if (existsSync('.env')) loadEnvFile('.env');
+    if (!prepareDemo && existsSync('.env')) loadEnvFile('.env');
     restoreProxy = configureNetworkProxy();
     step = 'loading auth configuration';
     const config = loadRuntimeConfig(process.env);
@@ -47,7 +47,8 @@ export async function startDev() {
     const url = `http://127.0.0.1:${webPort}/`;
     console.log(`Starting Dango Note at ${url} ...`);
     step = 'opening the SQLite database';
-    db = openDatabase();
+    db = prepareDemo ? openDatabase(':memory:') : openDatabase();
+    if (prepareDemo) await prepareDemo(db, config);
     step = `starting the API on 127.0.0.1:${port}`;
     api = createApp({
       db,

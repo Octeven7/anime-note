@@ -91,7 +91,7 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version >= 20 && version <= 24) {
+  if (version >= 20 && version <= 26) {
     try {
       version = transaction(db, () => {
         if (applied() === 20)
@@ -114,6 +114,14 @@ export function openDatabase(
           db.exec(
             readFileSync(new URL('./migrations/025_bangumi_writes.sql', import.meta.url), 'utf8'),
           );
+        if (applied() === 25)
+          db.exec(
+            readFileSync(new URL('./migrations/026_operations.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 26)
+          db.exec(
+            readFileSync(new URL('./migrations/027_restore_sync.sql', import.meta.url), 'utf8'),
+          );
         return applied();
       });
     } catch (error) {
@@ -121,7 +129,7 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 25) {
+  if (version !== 27) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

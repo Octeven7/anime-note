@@ -609,7 +609,7 @@ export function publicImpressions(db, subjectId, p, { community = false, viewerI
               .prepare('SELECT count(*) AS n FROM impression_likes WHERE revision_id=?')
               .get(r.id).n,
             replyCount: db
-              .prepare('SELECT count(*) AS n FROM impression_replies WHERE revision_id=?')
+              .prepare('SELECT count(*) AS n FROM impression_replies WHERE revision_id=? AND id NOT IN (SELECT id FROM hidden_replies)')
               .get(r.id).n,
             liked: !!db
               .prepare('SELECT 1 FROM impression_likes WHERE revision_id=? AND user_id=?')

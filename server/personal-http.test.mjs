@@ -92,12 +92,25 @@ test('个人接口端到端：草稿、发布、冲突、软删除、进度、�
     );
     const backup = await request('GET', '/api/me/backup');
     assert.equal(backup.body.format, 'paper-screen-personal');
-    // Existing published note conflicts with a private restore: no automatic withdrawal or overwrite.
+    // Unchanged notes retain their existing publication. Preview must never withdraw them.
+    const preview = await request('POST', '/api/me/backup/restore', {
+      backup: backup.body,
+      dryRun: true,
+    });
+    assert.equal(preview.status, 200);
+    assert.deepEqual(preview.body.conflicts, []);
     assert.equal(
-      (await request('POST', '/api/me/backup/restore', { backup: backup.body, dryRun: true }))
-        .status,
-      409,
+      (
+        await request('POST', '/api/me/backup/restore', {
+          backup: backup.body,
+          dryRun: false,
+          choices: '',
+          token: preview.body.token,
+        })
+      ).status,
+      200,
     );
+    assert.ok((await request('GET', `/api/me/notes/${note.id}`)).body.published);
     result = await request('DELETE', `/api/me/notes/${note.id}`, { expectedVersion: note.version });
     assert.equal(result.status, 200);
     assert.equal((await request('GET', `/api/me/notes/${note.id}`)).status, 404);

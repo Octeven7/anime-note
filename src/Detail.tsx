@@ -1,3 +1,4 @@
+import {Avatar} from './Avatar';
 import { useState } from 'react';
 import { SyncNotice } from './components/SyncNotice';
 import {
@@ -386,7 +387,10 @@ export default function Detail({
       </section>
 
       {collectionRequest && (
-        <SyncNotice key={collectionRequest} path={`/api/me/subjects/${id}/collection?requestId=${encodeURIComponent(collectionRequest)}`} />
+        <SyncNotice
+          key={collectionRequest}
+          path={`/api/me/subjects/${id}/collection?requestId=${encodeURIComponent(collectionRequest)}`}
+        />
       )}
       {message && (
         <p className="inline-notice" role="alert">
@@ -466,7 +470,7 @@ export default function Detail({
               {s.summary ? (
                 <div className="summary-copy">{s.summary}</div>
               ) : (
-                <Empty title="暂时没有简介" description="先从第一集认识这个故事吧。" />
+                <Empty title="暂时没有简介" />
               )}
               {!!s.infobox?.length && (
                 <details className="infobox">
@@ -591,7 +595,6 @@ export default function Detail({
               显示更多章节
             </Button>
           )}
-          <p className="footnote">手动标为“未看”优先于笔记自动补齐。感想不必每集都有。</p>
         </section>
       )}
 
@@ -805,7 +808,7 @@ function Discussion({
               <article className="impression card" key={row.noteId}>
                 <header className="impression-head">
                   <span className="avatar small" aria-hidden="true">
-                    {row.author?.[0] || '?'}
+                    <Avatar id={row.authorId} name={row.author} />
                   </span>
                   <span className="impression-meta">
                     {community && row.authorId ? (

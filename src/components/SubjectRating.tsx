@@ -132,7 +132,7 @@ export function SubjectRating({
         onChange={(value) => void rate(value)}
       />
       <p className="side-sub" role="status">
-        {busy ? '正在保存分数…' : '点第几颗星就是几分，独立于文字总评。'}
+        {busy ? '正在保存分数…' : ''}
       </p>
       {sync?.requestId && <SyncNotice key={sync.requestId} label="评分" path={`/api/me/bangumi/writes/${sync.requestId}`} />}
       {sync && !sync.requestId && (

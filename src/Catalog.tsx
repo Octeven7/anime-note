@@ -235,8 +235,7 @@ export default function Catalog({
   const scoreLabel = score || maxScore ? `${score || 0} – ${maxScore || 10}` : '不限';
   // 站内找番默认至少 100 人评分，显式传入的值优先。
   const appliedVotes = p.get('minVotes');
-  const effectiveVotes =
-    appliedVotes !== null ? Number(appliedVotes) : DEFAULT_MIN_VOTES;
+  const effectiveVotes = appliedVotes !== null ? Number(appliedVotes) : DEFAULT_MIN_VOTES;
   const votesLabel = votes === '0' ? '不限' : `≥ ${votes || DEFAULT_MIN_VOTES}`;
   const chips: [Exclude<Panel, null | 'sort'>, string, string, boolean][] = [
     ['year', '年份', year || '不限', !!year],
@@ -355,7 +354,6 @@ export default function Catalog({
                 </button>
               ))}
             </span>
-            <span className="filter-hint">可多选，再点一次取消；全选或都不选即全年</span>
           </>
         );
       case 'category':
@@ -403,7 +401,6 @@ export default function Catalog({
                 }}
               />
             </span>
-            <span className="filter-hint">0–10，可带一位小数，含两端</span>
           </>
         );
       case 'votes':

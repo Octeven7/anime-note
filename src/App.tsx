@@ -1,3 +1,4 @@
+import {Avatar} from './Avatar';
 import { Component, useEffect, useState, type ReactNode } from 'react';
 import {
   BookOpen,
@@ -15,6 +16,7 @@ import Detail from './Detail';
 import NotesPage from './NotesPage';
 import Schedule from './Schedule';
 import DataSettings from './DataSettings';
+import { Dashboard } from './Dashboard';
 import { AdminInvites } from './AdminInvites';
 import Recorder from './Recorder';
 import Companion, { CompanionImport, CompanionReturn, companionDownload } from './Companion';
@@ -267,7 +269,7 @@ export default function App() {
             )}
             {!sessionReady ? null : account.mode === 'local' ? (
               <span className="avatar" title="本机个人模式">
-                我
+                <Avatar id="local-user" name="我" />
               </span>
             ) : account.user ? (
               <a
@@ -275,7 +277,7 @@ export default function App() {
                 href="#/settings"
                 title={`${account.user.displayName} · 账号与数据`}
               >
-                {account.user.displayName[0]}
+                <Avatar id={account.user.id} name={account.user.displayName} />
               </a>
             ) : (
               <button
@@ -318,7 +320,7 @@ export default function App() {
           />
         )}
         {!sessionReady &&
-        ['/login', '/settings', '/notifications', '/admin/invites'].includes(path) ? (
+        ['/login', '/settings', '/notifications', '/admin', '/admin/invites'].includes(path) ? (
           account.status === 'error' ? (
             <ErrorNotice message={account.error} retry={account.refresh} />
           ) : (
@@ -373,10 +375,12 @@ export default function App() {
           <NotificationsPage onRead={() => setNoticeNonce((n) => n + 1)} />
         ) : profileId ? (
           <ProfilePage key={profileId} userId={profileId} />
+        ) : path === '/admin' ? (
+          <Dashboard key={account.generation} />
         ) : path === '/admin/invites' ? (
           <AdminInvites key={account.generation} />
         ) : path === '/settings' ? (
-          <DataSettings revision={revision} onChanged={reload} />
+          <DataSettings key={account.generation} revision={revision} onChanged={reload} />
         ) : (
           <ErrorNotice message="页面不存在，请从上方导航重新进入。" />
         )}

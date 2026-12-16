@@ -38,7 +38,7 @@ import { normalizeTimestamp } from './lib/time';
 import { useCompanionImages, CompanionPrepare } from './Companion';
 type Audience = 'private' | 'followers' | 'public';
 const AUDIENCE: { value: Audience; label: string; hint: string }[] = [
-  { value: 'private', label: '仅自己可见', hint: '记录默认私密，公开状态由你单独决定。' },
+  { value: 'private', label: '仅自己可见', hint: '' },
   { value: 'followers', label: '关注我的人', hint: '只有已经关注你的账号能在感想区看到。' },
   {
     value: 'public',
@@ -64,7 +64,9 @@ export function Visibility({
       <div className="visibility-head">
         <span className="visibility-text">
           <strong>{AUDIENCE.find((o) => o.value === value)?.label}</strong>
-          <span>{AUDIENCE.find((o) => o.value === value)?.hint}</span>
+          {AUDIENCE.find((o) => o.value === value)?.hint && (
+            <span>{AUDIENCE.find((o) => o.value === value)?.hint}</span>
+          )}
         </span>
         {options.length === 2 ? (
           <button
@@ -333,9 +335,6 @@ export default function Recorder({
               {episode ? (
                 <section className="editor-section">
                   <h3>这一集，感觉如何？</h3>
-                  <p className="editor-sub">
-                    默认不评价；再次点击已选项可取消，点击其他选项可切换。
-                  </p>
                   <div className="feeling-picker" role="group" aria-label="单集观感">
                     {feelings.map((f, i) => (
                       <button
@@ -364,9 +363,7 @@ export default function Recorder({
                       setSpoiler(null);
                     }}
                   />
-                  <p className="editor-sub">
-                    点击星星立即保存分数。保存文字不会重复打分，关闭编辑器也不会撤销已打分数。
-                  </p>
+                  <p className="editor-sub">分数点击即保存，关闭编辑器不会撤销。</p>
                 </section>
               )}
               <section className="editor-section">
@@ -560,7 +557,13 @@ export default function Recorder({
                 </label>
               )}
             </fieldset>
-            {reviewRequest && <SyncNotice key={reviewRequest} label="总评" path={`/api/me/bangumi/writes/${reviewRequest}`} />}
+            {reviewRequest && (
+              <SyncNotice
+                key={reviewRequest}
+                label="总评"
+                path={`/api/me/bangumi/writes/${reviewRequest}`}
+              />
+            )}
             {(draft.error || hint) && (
               <p
                 role={draft.error ? 'alert' : 'status'}

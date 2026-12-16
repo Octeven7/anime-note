@@ -1,3 +1,5 @@
+import {RestoreReview,RestoreSync,type Plan} from './RestoreReview';
+import {Avatar,AvatarSettings} from './Avatar';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Download,
@@ -72,11 +74,7 @@ export default function DataSettings({
   const [page, setPage] = useState(1),
     [statsYear, setStatsYear] = useState(new Date().getFullYear()),
     [backup, setBackup] = useState<unknown>(null),
-    [plan, setPlan] = useState<{
-      message: string;
-      notes: number;
-      inserted: Record<string, number>;
-    } | null>(null),
+    [plan, setPlan] = useState<Plan|null>(null),
     [message, setMessage] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
@@ -154,6 +152,7 @@ export default function DataSettings({
       )
         throw new Error('本站备份的版本或数据格式无效。');
     } else {
+      if(!local)throw new Error('请上传本站下载的 JSON 个人备份。');
       const old = validateLegacyFile(value);
       const result = await api<{ item: Subject }>('/api/integrations/bangumi/subjects/400602', {
         method: 'POST',
@@ -167,11 +166,11 @@ export default function DataSettings({
     setPlan(null);
     setMessage('文件已读取。先预检，确认后再恢复；恢复内容默认为私密。');
   }
-  const restore = async (dryRun: boolean) => {
-    const result = await api<{ message: string; notes: number; inserted: Record<string, number> }>(
+  const restore = async (dryRun: boolean, choices='') => {
+    const result = await api<Plan>(
       '/api/me/backup/restore',
-      { method: 'POST', body: { backup, dryRun }, ...personal },
-    );
+      { method: 'POST', body: { backup, dryRun,...(!dryRun?{choices,token:plan?.token}:{}) }, ...personal },
+    ).catch(e=>{setPlan(null);throw e});
     if (dryRun) setPlan(result);
     else {
       if (filename === '当前浏览器旧版手账')
@@ -192,7 +191,6 @@ export default function DataSettings({
     <section className="data-page">
       <div className="pass">
         <h1 className="page-title">把手账好好留下</h1>
-        <p className="page-lead">资料库状态、观看统计、备份与恢复和回收站，都在这里。</p>
       </div>
       {error && <ErrorNotice message={error} />}
       {message && (
@@ -205,7 +203,6 @@ export default function DataSettings({
         <div className="card card-shadow stat-tile">
           <span className="side-label">已收录动画</span>
           <strong>{health.data?.catalogCount.toLocaleString() ?? '…'}</strong>
-          <span className="side-sub">资料来自 Bangumi 归档与接口</span>
         </div>
         <div className="card card-shadow stat-tile">
           <span className="side-label">可检索作品</span>
@@ -215,16 +212,14 @@ export default function DataSettings({
         <div className="card card-shadow stat-tile tile-yellow">
           <span className="side-label">数据库结构</span>
           <strong>v{health.data?.schemaVersion ?? '…'}</strong>
-          <span className="side-sub">
-            {local ? '个人记录保存在本机 SQLite' : '个人记录跟随账号保存'}
-          </span>
+          {local && <span className="side-sub">个人记录保存在本机 SQLite</span>}
         </div>
       </div>
       {health.error && <ErrorNotice message={health.error} retry={health.reload} />}
 
       {account.mode === 'invite' && account.user && (
         <section className="card data-section account-card">
-          <span className="avatar">{account.user.displayName[0]}</span>
+          <span className="avatar"><Avatar id={account.user.id} name={account.user.displayName} /></span>
           <span className="account-text">
             <strong>{account.user.displayName}</strong>
             <span className="side-sub">
@@ -249,11 +244,12 @@ export default function DataSettings({
           <DeleteAccount />
           {account.user.role === 'admin' && (
             <Button variant="outline" asChild>
-              <a href="#/admin/invites">管理邀请码</a>
+              <a href="#/admin">管理后台</a>
             </Button>
           )}
         </section>
       )}
+      {account.canPersonal && <AvatarSettings key={account.generation} />}
       {account.mode === 'invite' && account.user && <CommunitySettings />}
 
       {account.canPersonal && (
@@ -299,14 +295,9 @@ export default function DataSettings({
 
       {account.canPersonal && (
         <section className="card data-section bangumi-panel" aria-labelledby="bangumi-title">
-          <div>
-            <h2 id="bangumi-title" className="section-heading">
-              Bangumi
-            </h2>
-            <p className="side-sub">
-              绑定账号后可以同步已看和评分，也可以把 Bangumi 上的收藏导入进来。
-            </p>
-          </div>
+          <h2 id="bangumi-title" className="section-heading">
+            Bangumi
+          </h2>
           <BangumiConnection key={`connection-${scope.generation}`} />
           <BangumiImport
             key={`import-${scope.generation}`}
@@ -319,10 +310,7 @@ export default function DataSettings({
       {account.canPersonal && (
         <section className="card data-section">
           <h2 className="section-heading">备份与恢复</h2>
-          <p className="side-sub">
-            JSON
-            备份包含私密正文、草稿和发布历史，不包含账号令牌或整套番剧资料。恢复不会覆盖已有的不同内容。
-          </p>
+          <p className="side-sub">含私密正文、草稿和发布历史。先预检，再选择保留或覆盖冲突项。新增和覆盖的笔记均为私密。</p>
           {local && automaticBackup && (
             <div
               className={`backup-status${automaticBackup.enabled && !automaticBackup.error ? ' is-ok' : ''}`}
@@ -377,10 +365,10 @@ export default function DataSettings({
               <Download size={16} />
               下载个人备份
             </Button>
-            {local && (
+            {account.canPersonal && (
               <label className="button button-outline file-button">
                 <Upload size={16} />
-                选择备份文件恢复
+                上传个人备份
                 <input
                   aria-label="选择备份文件"
                   type="file"
@@ -394,7 +382,7 @@ export default function DataSettings({
                     if (file)
                       void action(async () => {
                         if (file.size > 16 * 1024 * 1024)
-                          throw new Error('网页恢复最多16MiB，更大的文件请使用命令行。');
+                          throw new Error('网页恢复最多 16 MiB。');
                         await prepare(JSON.parse(await file.text()), file.name);
                       });
                   }}
@@ -402,7 +390,8 @@ export default function DataSettings({
               </label>
             )}
           </div>
-          {!local && <p className="side-sub">如需恢复旧记录，请联系维护者导入。</p>}
+          {!local && <RestoreSync revision={revision} />}
+          {error&&backup!==null&&<ErrorNotice message={error}/>}
           {backup !== null && (
             <div className="restore-plan drop-in">
               <ol className="steps">
@@ -419,8 +408,7 @@ export default function DataSettings({
               <p>待恢复：{filename}</p>
               {plan && (
                 <p className="plan-result">
-                  预检通过：{plan.notes} 条笔记；新增记录{' '}
-                  {Object.values(plan.inserted).reduce((a, b) => a + b, 0)} 条。尚未写入。
+                  备份含 {plan.notes} 条笔记，预检通过，尚未写入。
                 </p>
               )}
               <div className="data-actions">
@@ -433,11 +421,9 @@ export default function DataSettings({
                     预检恢复
                   </Button>
                 ) : (
-                  <Button disabled={busy} onClick={() => void action(() => restore(false))}>
-                    确认恢复为私密记录
-                  </Button>
+                  <RestoreReview key={plan.token} plan={plan} busy={busy} confirm={choices=>void action(()=>restore(false,choices))} />
                 )}
-                <Button variant="ghost" onClick={() => setBackup(null)}>
+                <Button variant="ghost" disabled={busy} onClick={() => setBackup(null)}>
                   取消
                 </Button>
               </div>
@@ -551,9 +537,7 @@ export default function DataSettings({
         </section>
       )}
 
-      {!account.canPersonal && (
-        <Empty title="登录后管理自己的记录" description="统计、备份和回收站都跟随账号。" />
-      )}
+      {!account.canPersonal && <Empty title="登录后管理自己的记录" />}
     </section>
   );
 }
@@ -609,7 +593,6 @@ function RecoveryEmail() {
         <span>
           找回邮箱 <strong>{bound}</strong>
         </span>
-        <span className="side-sub">忘记密码时可在登录页用它找回。</span>
       </div>
     );
   if (!open)
@@ -623,9 +606,7 @@ function RecoveryEmail() {
           <span className="side-sub" role="status">
             验证邮件已发往 {sentTo}，30 分钟内打开邮件里的链接完成绑定。{EMAIL_SENT_HINT}
           </span>
-        ) : (
-          <span className="side-sub">还没有找回邮箱。绑定后，忘记密码时可以自己重置。</span>
-        )}
+        ) : null}
       </div>
     );
   return (
@@ -665,7 +646,7 @@ function RecoveryEmail() {
           </span>
         )}
       </label>
-      <p className="side-sub">邮箱只显示给你自己。绑定后暂时不能自行更换。</p>
+      <p className="side-sub">绑定后暂时不能自行更换。</p>
       {error && (
         <p className="filter-error" role="alert">
           {error}
@@ -926,13 +907,9 @@ function DeleteAccount() {
 }
 
 const PREFERENCE_SWITCHES: [Exclude<keyof Preferences, 'defaultVisibility'>, string, string][] = [
-  ['allowFollowers', '允许别人关注我', '关闭后不能被新的人关注，已有的关注保留。'],
-  ['publicProfile', '公开个人主页', '主页展示在追书架、公开总评和年度观感，只统计公开发布的内容。'],
-  [
-    'shareRatings',
-    '把我的评分计入站内评分',
-    '作品页的站内评分只汇总开启此项的用户，人数不足 5 人时不显示分数。',
-  ],
+  ['allowFollowers', '允许别人关注我', '关闭后已有的关注会保留。'],
+  ['publicProfile', '公开个人主页', '展示在追书架、公开总评和年度观感。'],
+  ['shareRatings', '把我的评分计入站内评分', '不足 5 人时作品页不显示站内评分。'],
 ];
 
 /** 社区设置与我关注的人。社区关闭（403 FEATURE_DISABLED）时整块不显示。 */
@@ -1000,7 +977,6 @@ function CommunitySettings() {
       <div className="pref-row">
         <span className="pref-text">
           <strong>新笔记默认可见范围</strong>
-          <span className="side-sub">写笔记时仍可单独修改。</span>
         </span>
         <Dropdown<Visibility>
           label="新笔记默认可见范围"
@@ -1052,7 +1028,7 @@ function CommunitySettings() {
             {people.map((u) => (
               <li key={u.id}>
                 <span className="avatar small" aria-hidden="true">
-                  {u.displayName[0]}
+                  <Avatar id={u.id} name={u.displayName} />
                 </span>
                 <a href={profileUrl(u.id)}>{u.displayName}</a>
                 <Button variant="ghost" onClick={() => void unfollow(u)}>

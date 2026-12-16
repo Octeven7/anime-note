@@ -67,7 +67,7 @@ export function Onboarding({ onChanged }: { onChanged: () => void }) {
               ? `${account.user.displayName}，欢迎来到团子手记`
               : '欢迎来到团子手记'}
           </h2>
-          <p className="side-sub">书架还空着。选一种方式开始，加一部就能记第一集。</p>
+          <p className="side-sub">书架还空着，先加一部吧。</p>
         </div>
       </header>
       <div className="onboarding-paths">
@@ -149,7 +149,7 @@ function SeasonPicker({ onDone }: { onDone: () => void }) {
   return (
     <div id="onboarding-season" className="season-picker drop-in">
       <p className="season-picker-title">
-        {year} 年{SEASONS[quarter - 1]}季新番 · 点海报加入在追，再点一次取消
+        {year} 年{SEASONS[quarter - 1]}季新番 · 点海报加入在追
       </p>
       {error && <ErrorNotice message={error} />}
       {remote.error ? (

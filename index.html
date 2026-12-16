@@ -6,28 +6,219 @@
     <meta name="theme-color" content="#f2f6ff" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>团子手记 · 追番手账</title>
+    <script>
+      // 启动画面在脚本加载前就要跟随用户上次选的主题，避免深色用户先闪一下白屏。
+      try {
+        if (localStorage.getItem('paper-screen:theme') === 'dark') {
+          document.documentElement.dataset.theme = 'dark';
+          document.querySelector('meta[name="theme-color"]').content = '#1b1e36';
+        }
+      } catch (e) {}
+    </script>
+    <style>
+      /* 只作用于启动画面，应用挂载后整块被替换，不影响站点样式 */
+      .boot {
+        background-color: #f2f6ff;
+        background-image: radial-gradient(#d6e0ff 1.5px, transparent 1.5px);
+        background-size: 22px 22px;
+        --ink: #1f2340;
+        --muted: #4a5078;
+        --outline: #a9506a;
+        --shadow: rgba(31, 35, 64, 0.16);
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 18px;
+        font-family:
+          'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', system-ui,
+          sans-serif;
+        color: var(--ink);
+      }
+      /* 背景立刻铺满，内容稍等再淡入：加载很快时不会闪一下 */
+      .boot > :not(.boot-slow) {
+        opacity: 0;
+        animation: boot-in 0.4s ease-out 0.15s forwards;
+      }
+      [data-theme='dark'] .boot {
+        background-color: #1b1e36;
+        background-image: radial-gradient(#2c3157 1.5px, transparent 1.5px);
+        --ink: #f2efff;
+        --muted: #b4b2d6;
+        --outline: #f6c7d2;
+        --shadow: rgba(0, 0, 0, 0.5);
+      }
+      .boot-stage {
+        position: relative;
+        width: 120px;
+        height: 118px;
+      }
+      .boot-dango {
+        position: absolute;
+        left: 12px;
+        bottom: 14px;
+        width: 96px;
+        height: 96px;
+        transform-origin: 50% 100%;
+        animation: boot-hop 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+      }
+      .boot-dango path:first-child {
+        stroke: var(--outline);
+      }
+      .boot-shadow {
+        position: absolute;
+        left: 26px;
+        bottom: 6px;
+        width: 68px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--shadow);
+        animation: boot-shadow 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+      }
+      .boot-name {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 900;
+        letter-spacing: 0.12em;
+      }
+      /* 三色团子串：粉、白、绿依次鼓起来 */
+      .boot-skewer {
+        position: relative;
+        display: flex;
+        gap: 6px;
+        padding: 0 10px;
+      }
+      .boot-skewer::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 50%;
+        height: 3px;
+        margin-top: -1.5px;
+        border-radius: 2px;
+        background: #c9a77c;
+      }
+      .boot-skewer span {
+        position: relative;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        border: 2px solid var(--outline);
+        animation: boot-ball 1.2s ease-in-out infinite;
+      }
+      .boot-skewer span:nth-child(1) {
+        background: #f4a7b9;
+      }
+      .boot-skewer span:nth-child(2) {
+        background: #fff8ec;
+        animation-delay: 0.15s;
+      }
+      .boot-skewer span:nth-child(3) {
+        background: #9fd4a6;
+        animation-delay: 0.3s;
+      }
+      .boot-slow {
+        margin: 0;
+        font-size: 14px;
+        color: var(--muted);
+        opacity: 0;
+        animation: boot-in 0.4s ease-out 10s forwards;
+      }
+      .boot-slow a {
+        color: inherit;
+      }
+      @keyframes boot-in {
+        to {
+          opacity: 1;
+        }
+      }
+      @keyframes boot-hop {
+        0%,
+        100% {
+          transform: translateY(0) scale(1.12, 0.86);
+        }
+        12% {
+          transform: translateY(0) scale(0.92, 1.1);
+        }
+        45% {
+          transform: translateY(-34px) scale(0.98, 1.03) rotate(-3deg);
+        }
+        55% {
+          transform: translateY(-36px) scale(1, 1) rotate(2deg);
+        }
+        88% {
+          transform: translateY(0) scale(0.94, 1.08);
+        }
+      }
+      @keyframes boot-shadow {
+        0%,
+        100% {
+          transform: scale(1.1);
+          opacity: 1;
+        }
+        50% {
+          transform: scale(0.6);
+          opacity: 0.45;
+        }
+      }
+      @keyframes boot-ball {
+        0%,
+        60%,
+        100% {
+          transform: translateY(0) scale(1);
+        }
+        25% {
+          transform: translateY(-5px) scale(1.12);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-dango,
+        .boot-shadow {
+          animation: none;
+        }
+        .boot-skewer span {
+          animation: boot-fade 1.6s ease-in-out infinite;
+        }
+        @keyframes boot-fade {
+          50% {
+            opacity: 0.4;
+          }
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="root">
-      <div
-        style="
-          max-width: 640px;
-          margin: 12vh auto;
-          padding: 32px;
-          font-family: system-ui, sans-serif;
-          line-height: 1.8;
-          color: #1f2340;
-        "
-      >
-        <h1>团子手记正在启动……</h1>
-        <p>
-          如果此提示一直显示，请双击项目中的 start.cmd，再通过
-          <a href="http://127.0.0.1:5173/">http://127.0.0.1:5173/</a> 访问。直接打开 HTML
-          文件不会启动应用。
-        </p>
+      <div class="boot" role="status" aria-live="polite">
+        <div class="boot-stage" aria-hidden="true">
+          <span class="boot-shadow"></span>
+          <svg class="boot-dango" viewBox="0 0 48 48">
+            <path
+              d="M11.3 37C6.4 37 4 33.7 4 28.7C4 18 13.3 11 24 11C34.7 11 44 18 44 28.7C44 33.7 41.6 37 36.7 37Z"
+              fill="#E89AA8"
+              stroke-width="2.2"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M13.7 19.6L14.3 27.1M18.7 19.6L19.3 27.1"
+              stroke="#3A2A2E"
+              stroke-width="2.1"
+              stroke-linecap="round"
+            />
+          </svg>
+        </div>
+        <p class="boot-name">团子手记</p>
+        <div class="boot-skewer" aria-hidden="true"><span></span><span></span><span></span></div>
+        <span
+          style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)"
+          >正在加载</span
+        >
+        <p class="boot-slow">加载得有点久，可以<a href="">刷新一下</a>。</p>
       </div>
     </div>
-    <noscript>此应用需要启用 JavaScript。</noscript>
+    <noscript>团子手记需要启用 JavaScript。</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

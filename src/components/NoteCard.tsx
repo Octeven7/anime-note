@@ -117,43 +117,13 @@ export function NoteCard({
   return (
     <article className="history-item note-card">
       {!hideTitle && <h3 className="note-card-title">{noteTitle(note)}</h3>}
-      <NoteBody
-        body={
-          note.draft.body ||
-          (!note.draft.feeling
-            ? note.scope === 'overall' && note.published
-              ? '本次未填写文字感想。'
-              : '尚未填写正文。'
-            : '')
-        }
-      />
-      {note.draft.scenes.map((s, i) => {
-        const offset = shots.findIndex((shot) => shot.sceneId === s.sceneId);
-        const own = offset < 0 ? [] : shots.filter((shot) => shot.sceneId === s.sceneId);
-        return (
-          <div key={s.sceneId ?? i} className="scene-entry">
-            <p className="scene-line">
-              <span className="timestamp">{s.time || '--:--'}</span>
-              {s.text}
-            </p>
-            <SceneThumbs shots={own} offset={offset} onOpen={setViewing} />
-          </div>
-        );
-      })}
-      {images.wanted && images.error && <SceneImagesError onRetry={images.reload} />}
-      {viewing !== null && (
-        <SceneLightbox
-          shots={shots}
-          index={Math.min(viewing, shots.length - 1)}
-          onIndex={setViewing}
-          onClose={() => setViewing(null)}
-        />
-      )}
       <div className="note-metadata">
         <a href={`#/subject/${note.subjectId}`} className="note-subject">
           {note.subjectTitle}
         </a>
-        <span>{note.scope === 'overall' ? '整体感想' : `第 ${note.episode?.sort ?? '?'} 话`}</span>
+        <span className="note-scope">
+          {note.scope === 'overall' ? '整体感想' : `第 ${note.episode?.sort ?? '?'} 话`}
+        </span>
         <Feel value={note.draft.feeling} />
         {note.published?.score !== null && note.published?.score !== undefined && (
           <span>
@@ -164,6 +134,41 @@ export function NoteCard({
         {dirty && <span className="note-state state-dirty">有未发布修改</span>}
         <time>{formatDate(note.updatedAt)}</time>
       </div>
+      {(note.draft.body.trim() || !note.draft.feeling) && (
+        <NoteBody
+          body={
+            note.draft.body ||
+            (note.scope === 'overall' && note.published ? '本次未填写文字感想。' : '尚未填写正文。')
+          }
+        />
+      )}
+      {note.draft.scenes.length > 0 && (
+        <section className="note-scenes" aria-label="名场面">
+          <h4 className="note-scenes-title">名场面</h4>
+          {note.draft.scenes.map((s, i) => {
+            const offset = shots.findIndex((shot) => shot.sceneId === s.sceneId);
+            const own = offset < 0 ? [] : shots.filter((shot) => shot.sceneId === s.sceneId);
+            return (
+              <div key={s.sceneId ?? i} className={`scene-entry${own.length ? ' has-shots' : ''}`}>
+                <SceneThumbs shots={own} offset={offset} onOpen={setViewing} />
+                <p className="scene-line">
+                  <span className="timestamp">{s.time || '--:--'}</span>
+                  {s.text}
+                </p>
+              </div>
+            );
+          })}
+        </section>
+      )}
+      {images.wanted && images.error && <SceneImagesError onRetry={images.reload} />}
+      {viewing !== null && (
+        <SceneLightbox
+          shots={shots}
+          index={Math.min(viewing, shots.length - 1)}
+          onIndex={setViewing}
+          onClose={() => setViewing(null)}
+        />
+      )}
       <div className="note-actions">
         <Button variant="ghost" onClick={() => onEdit(note)}>
           <Pencil size={14} />

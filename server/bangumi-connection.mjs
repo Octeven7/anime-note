@@ -230,7 +230,13 @@ export function bangumiConnectionService(
     return { wish: 1, done: 2, doing: 3, hold: 4, dropped: 5 }[row?.status] ?? 3;
   }
 
-  async function ensureCollection(account, userId, id, target, { jobId, rating } = {}) {
+  async function ensureCollection(
+    account,
+    userId,
+    id,
+    target,
+    { jobId, rating, restoreType } = {},
+  ) {
     const key = JSON.stringify([userId, account.userId, id]);
     const previous = pendingCollections.get(key) ?? Promise.resolve();
     const work = previous
@@ -267,13 +273,14 @@ export function bangumiConnectionService(
         )
           throw new ServiceError(409, '评分或同步设置已变化');
         const type = collectionType(userId, id);
+        if (restoreType && restoreType !== type) throw new ServiceError(409, '收藏已变化');
         if (remote) {
           if (rating) {
             if (remote.rate === rating.score) return remote;
             await patchCollection(account, target, { rate: rating.score });
             return readCollection(account, target);
           }
-          if (!jobId || remote.type === type) return remote;
+          if ((!jobId && !restoreType) || remote.type === type) return remote;
           await patchCollection(account, target, { type });
         } else {
           await account.request(`/v0/users/-/collections/${target}`, {
@@ -637,6 +644,51 @@ export function bangumiConnectionService(
         .get(userId, episodeId);
     },
     deliverCollections,
+    async syncRestored(userId, id, target, task) {
+      const account = await linkedAccount(userId);
+      const subject = db.prepare('SELECT bangumi_id,nsfw FROM subjects WHERE id=?').get(id);
+      if (!subject || subject.nsfw || account.userId !== target)
+        throw new ServiceError(409, '账号或作品已变化');
+      const bgm = subject.bangumi_id;
+      if (task.collection) {
+        const restoreType = { wish: 1, done: 2, doing: 3, hold: 4, dropped: 5 }[task.collection];
+        const remote = await ensureCollection(account, userId, id, bgm, { restoreType });
+        if (remote?.type !== restoreType) throw new ServiceError(502, '收藏未确认');
+      }
+      if (task.rating) {
+        account.current();
+        const saved = await this.syncRating(userId, id, task.rating, { queued: true });
+        if (!saved?.ok) throw new ServiceError(409, '评分未确认');
+      }
+      if (task.episodes) {
+        const path = `/v0/users/-/collections/${bgm}/episodes`;
+        const lookup = db.prepare(
+          'SELECT e.bangumi_id FROM episodes e JOIN episode_progress p ON p.episode_id=e.id WHERE e.id=? AND e.subject_id=? AND p.user_id=? AND p.watched=1',
+        );
+        for (let i = 0; i < task.episodes.length; i += 50) {
+          if (!account.current().sync_watched) throw new ServiceError(409, '同步已关闭');
+          const ids = task.episodes
+            .slice(i, i + 50)
+            .map((ep) => lookup.get(ep, id, userId)?.bangumi_id);
+          if (ids.some((x) => !x)) throw new ServiceError(409, '进度已变化');
+          await account.request(path, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ episode_id: ids, type: 2 }),
+          });
+        }
+        const waiting = new Set(task.episodes.map((ep) => lookup.get(ep, id, userId)?.bangumi_id));
+        for (let offset = 0; waiting.size;) {
+          const page = await account.request(path + '?limit=1000&offset=' + offset);
+          if (!Array.isArray(page?.data) || !page.data.length) break;
+          for (const x of page.data) if (x.type === 2) waiting.delete(x.episode?.id);
+          offset += page.data.length;
+          if (!Number.isSafeInteger(page.total) || offset >= page.total) break;
+        }
+        if (waiting.size) throw new ServiceError(502, '进度未确认');
+      }
+      account.current();
+    },
     collectionResult(userId, id, requestId) {
       const state = collectionResults.get(JSON.stringify([userId, id, requestId]));
       if (state) return { state };

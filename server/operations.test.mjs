@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openDatabase } from './database.mjs';
+import { storeBundle } from './catalog.mjs';
+import { createNote, publishNote, saveDraft, getNote } from './personal.mjs';
+import { addReply, impressionReplies } from './community.mjs';
+import { monitor, restrict } from './operations.mjs';
+import { BangumiClient } from './bangumi.mjs';
+
+test('审核只读当前公开版本，撤回不改私密草稿，旧版本不能重复处理', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const user = 'author';
+  db.prepare('INSERT INTO users(id,display_name,created_at) VALUES(?,?,?)').run(
+    user,
+    '作者',
+    new Date().toISOString(),
+  );
+  const subjectId = storeBundle(db, {
+    subject: { id: 1, type: 2, name: '测试' },
+    episodes: [],
+    characters: [],
+    persons: [],
+  });
+  const panel = monitor(db);
+  const make = (visibility, body) => {
+    const n = createNote(db, user, { subjectId, scope: 'overall', visibility, body });
+    return publishNote(
+      db,
+      user,
+      n.id,
+      { expectedVersion: n.version, spoiler: false, score: 8 },
+      { allowFollowers: true },
+    );
+  };
+  make('private', '绝密内容');
+  make('followers', '仅限关注者');
+  const note = make('public', '公开总评');
+  saveDraft(db, user, note.id, {
+    expectedVersion: note.version,
+    visibility: 'private',
+    body: '个人草稿',
+  });
+  addReply(db, user, note.id, { body: '公开评论' });
+  const snapshot = panel.dashboard(0, 0);
+  assert.doesNotMatch(JSON.stringify(snapshot), /绝密内容|仅限关注者|个人草稿/);
+  assert.equal(snapshot.list.length, 2);
+  const reply = snapshot.list.find((x) => x.kind === '评论');
+  assert.ok(restrict(db, reply));
+  assert.doesNotMatch(
+    JSON.stringify(impressionReplies(db, user, note.id, new URLSearchParams())),
+    /公开评论/,
+  );
+  const item = snapshot.list.find((x) => x.kind === '笔记');
+  assert.equal(item.body, '公开总评');
+  assert.ok(restrict(db, item));
+  assert.equal(restrict(db, item), false);
+  assert.equal(panel.dashboard(0, 0).list.length, 0);
+  assert.equal(getNote(db, user, note.id).draft.body, '个人草稿');
+});
+
+test('周期刷新仅对连接故障重试一次，遵守上游限流', async () => {
+  let calls = 0;
+  const client = new BangumiClient({
+    intervalMs: 0,
+    retryCatalogReads: true,
+    fetchImpl: async () => {
+      if (++calls <= 2) throw new TypeError('sensitive', { cause: { code: 'ECONNRESET' } });
+      return new Response(null, { status: 429, headers: { 'retry-after': '30' } });
+    },
+  });
+  await assert.rejects(client.calendar(), /ECONNRESET/);
+  assert.equal(calls, 2);
+  await assert.rejects(
+    client.calendar(),
+    (e) => e.upstreamStatus === 429 && e.retryAt > Date.now(),
+  );
+  assert.equal(calls, 3);
+});

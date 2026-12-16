@@ -86,6 +86,10 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
   const restarted = bangumiConnectionService(db, config);
   assert.equal(await restarted.syncEpisodes(user, sid, { episodeId: eid }), null);
   restarted.setPreferences(user, { syncWatched: true });
+  await restarted.syncRestored(user, sid, 42, { episodes: [eid] });
+  readbackType = 1;
+  await assert.rejects(restarted.syncRestored(user, sid, 42, { episodes: [eid] }), { status: 502 });
+  readbackType = 2;
   assert.equal((await restarted.syncEpisodes(user, sid, { episodeId: eid })).ok, true);
   assert.equal(requests.at(-2).url, 'https://api.bgm.tv/v0/users/-/collections/1/episodes');
   assert.equal(requests.at(-2).options.method, 'PATCH');
@@ -268,6 +272,14 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   await service.deliverCollections();
   assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n, 0);
   assert.deepEqual(remote, { type: 4, private: false, rate: 8, comment: '保留' });
+  remote.type = 3;
+  remote.rate = 2;
+  await service.syncRestored(user, id, 42, { collection: 'hold', rating: newer.id });
+  assert.deepEqual(remote, { type: 4, private: false, rate: 8, comment: '保留' });
+  discardPatch = true;
+  remote.type = 3;
+  await assert.rejects(service.syncRestored(user, id, 42, { collection: 'hold' }), { status: 502 });
+  discardPatch = false;
   const obsolete = service.queueCollection(user, id);
   const current = service.queueCollection(user, id);
   unavailable = true;

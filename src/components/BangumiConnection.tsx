@@ -72,10 +72,7 @@ export function BangumiConnection() {
     <div className="bangumi-block">
       <h3 className="bangumi-block-title">账号绑定</h3>
       {account.mode === 'local' ? (
-        <p className="side-sub">
-          当前是本机模式。公开收藏可在下方导入。绑定和已看同步需要使用已配置 Bangumi OAuth
-          的邀请制站点。
-        </p>
+        <p className="side-sub">本机模式不能绑定 Bangumi，公开收藏可在下方导入。</p>
       ) : status.loading && !status.data ? (
         <p className="side-sub" role="status">
           正在检查 Bangumi 授权配置…
@@ -101,7 +98,7 @@ export function BangumiConnection() {
                 同步收藏状态到 Bangumi
               </label>
               <p className="side-sub">
-                更改书架状态时同步。发送评分或总评时，未收藏的作品会按书架状态加入私密收藏，未设状态时用「在看」。移出书架只影响本站。
+                打分或发送总评时，未收藏的作品会自动加入私密收藏。移出书架只影响本站。
               </p>
               <label className="bangumi-import-check">
                 <input
@@ -112,9 +109,7 @@ export function BangumiConnection() {
                 />
                 在团子手记标记已看或记录单集观感时，同步到 Bangumi
               </label>
-              <p className="side-sub">
-                适用于已加入 Bangumi 收藏的作品。可在作品的章节页补同步已看进度。
-              </p>
+              <p className="side-sub">只对已在 Bangumi 收藏的作品生效。</p>
               <label className="bangumi-import-check">
                 <input
                   type="checkbox"
@@ -124,13 +119,9 @@ export function BangumiConnection() {
                 />
                 在团子手记打分时，同步 Bangumi 当前评分
               </label>
-              <p className="side-sub">
-                未开启收藏同步时，请先在 Bangumi 收藏作品。总评可从对应笔记单独发送。
-              </p>
+              <p className="side-sub">未开启收藏同步时，需先在 Bangumi 收藏作品。</p>
             </>
-          ) : (
-            <p className="side-sub">绑定后可以按需开启已看同步。</p>
-          )}
+          ) : null}
           <div className="data-actions">
             <Button
               type="button"

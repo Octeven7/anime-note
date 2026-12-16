@@ -167,9 +167,7 @@ export function BangumiImport({
   return (
     <div id="bangumi-import" className="bangumi-block bangumi-import">
       <h3 className="bangumi-block-title">导入收藏</h3>
-      <p className="side-sub">
-        读取公开动画收藏、当前评分和收藏短评。先预览再导入，短评保存为私密总评。
-      </p>
+      <p className="side-sub">先预览再导入，短评保存为私密总评。</p>
       <form className="bangumi-import-form" onSubmit={load}>
         <label className="login-field">
           Bangumi 用户名或数字 UID

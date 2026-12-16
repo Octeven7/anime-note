@@ -824,8 +824,8 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
           });
         if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
         if (slowCollection) {
-          await new Promise(resolve=>setTimeout(resolve,1000));
-          return Response.json({private:true,type:3});
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          return Response.json({ private: true, type: 3 });
         }
         if (slowWrites) {
           if (options.method === 'PATCH') {
@@ -879,7 +879,13 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     const status = await request('/api/me/bangumi/connection', { headers });
     assert.deepEqual(status.body, {
       enabled: true,
-      connection: { username: 'bgm-user', bangumiId: 42, syncWatched: false, syncCollection: false, syncRating: false },
+      connection: {
+        username: 'bgm-user',
+        bangumiId: 42,
+        syncWatched: false,
+        syncCollection: false,
+        syncRating: false,
+      },
     });
     const mark = (id, watched) =>
       request(`/api/me/subjects/${sid}/episodes/bgm-episode-${id}`, {
@@ -957,40 +963,52 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
       type: 2,
     });
     await request('/api/me/bangumi/connection', {
-      method: 'PUT', headers, body: { syncCollection: true },
+      method: 'PUT',
+      headers,
+      body: { syncCollection: true },
     });
-    slowCollection=true;
-    const startTime=performance.now();
-    const collectionResponse=await request(`/api/me/subjects/${sid}/collection`,{
-      method:'PUT',headers,body:{status:'doing'},
+    slowCollection = true;
+    const startTime = performance.now();
+    const collectionResponse = await request(`/api/me/subjects/${sid}/collection`, {
+      method: 'PUT',
+      headers,
+      body: { status: 'doing' },
     });
-    const elapsed=performance.now()-startTime;
-    t.diagnostic('collection API ms: '+elapsed.toFixed(2));
-    assert.equal(collectionResponse.body.bangumiSync.pending,true);
-    assert.equal(collectionResponse.body.collection.status,'doing');
-    assert.ok(elapsed<800);
+    const elapsed = performance.now() - startTime;
+    t.diagnostic('collection API ms: ' + elapsed.toFixed(2));
+    assert.equal(collectionResponse.body.bangumiSync.pending, true);
+    assert.equal(collectionResponse.body.collection.status, 'doing');
+    assert.ok(elapsed < 800);
     const resultUrl = `/api/me/subjects/${sid}/collection?requestId=${collectionResponse.body.bangumiSync.requestId}`;
     assert.equal((await request(resultUrl, { headers })).body.state, 'pending');
-    await new Promise(resolve=>setTimeout(resolve,1100));
+    await new Promise((resolve) => setTimeout(resolve, 1100));
     assert.equal((await request(resultUrl, { headers })).body.state, 'success');
     assert.equal((await request(resultUrl + 'x', { headers })).body.state, 'unknown');
-    assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n,0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n, 0);
     slowCollection = false;
     slowWrites = true;
     await request('/api/me/bangumi/connection', {
-      method: 'PUT', headers, body: { syncRating: true },
+      method: 'PUT',
+      headers,
+      body: { syncRating: true },
     });
     const post = (path, body) => request(path, { method: 'POST', headers, body });
     const overall = await post('/api/me/notes', {
-      subjectId: sid, scope: 'overall', body: '后台短评', visibility: 'private',
+      subjectId: sid,
+      scope: 'overall',
+      body: '后台短评',
+      visibility: 'private',
     });
     const started = performance.now();
     const scored = await post(`/api/me/subjects/${sid}/ratings`, { score: 9 });
     const scoreTime = performance.now();
     const review = await post(`/api/me/notes/${overall.body.id}/publish`, {
-      expectedVersion: overall.body.version, syncReview: true,
+      expectedVersion: overall.body.version,
+      syncReview: true,
     });
-    t.diagnostic(`rating ${(scoreTime-started).toFixed(2)} ms, review ${(performance.now()-scoreTime).toFixed(2)} ms`);
+    t.diagnostic(
+      `rating ${(scoreTime - started).toFixed(2)} ms, review ${(performance.now() - scoreTime).toFixed(2)} ms`,
+    );
     const pending = [scored.body.bangumiSync, review.body.reviewSync];
     const jobState = async (job) =>
       (await request('/api/me/bangumi/writes/' + job.requestId, { headers })).body.state;
@@ -998,7 +1016,7 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     assert.equal(remote.rate, 0);
     assert.equal(remote.comment, '');
     for (const job of pending) {
-      for (let i = 0; i < 40 && await jobState(job) === 'pending'; i++)
+      for (let i = 0; i < 40 && (await jobState(job)) === 'pending'; i++)
         await new Promise((resolve) => setTimeout(resolve, 50));
       assert.equal(await jobState(job), 'success');
     }
@@ -1042,6 +1060,21 @@ test('invite management accepts administrators only and never lists plaintext co
       headers: { Origin: ADMIN_ORIGIN },
       body: { username: 'root_admin', password: PASSWORD },
     });
+    const panel = '/api/me/admin/dashboard';
+    assert.equal((await request(panel)).status, 401);
+    assert.equal((await requestFor(member, panel)).status, 403);
+    assert.equal((await requestFor(member, panel, 'POST', {})).status, 403);
+    assert.equal((await requestFor(member, '/api/me/avatar', 'POST', { rgb: 'bad' })).status, 400);
+    assert.equal(
+      (await requestFor(member, '/api/me/avatar', 'POST', { rgb: 'A'.repeat(65536) })).status,
+      200,
+    );
+    const dash = await requestFor(admin, panel);
+    assert.equal(dash.status, 200);
+    assert.ok(dash.body.active >= 1);
+    const { kind, id, actor } = dash.body.list.find((row) => row.kind === '头像');
+    assert.equal((await requestFor(admin, panel, 'POST', { kind, id, actor })).status, 200);
+    assert.equal((await requestFor(admin, panel, 'POST', { kind, id, actor })).status, 409);
     const issued = await requestFor(admin, path, 'POST', { days: 7 });
     assert.equal(issued.status, 201);
     assert.ok(issued.body.code);
@@ -1483,11 +1516,24 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
           body: { backup: {} },
         })
       ).status,
-      403,
+      400,
     );
     const exported = await request('/api/me/backup', { headers: me });
     assert.equal(exported.status, 200);
     assert.equal(exported.body.owner, userA.id);
+    const upload = (headers, body) =>
+      request('/api/me/backup/restore', {
+        method: 'POST',
+        headers: { ...headers, Origin: ADMIN_ORIGIN },
+        body: { backup: exported.body, ...body },
+      });
+    const preflight = await upload(me, { dryRun: true });
+    assert.equal(preflight.status, 200, preflight.text);
+    assert.equal((await upload(meB, { dryRun: true })).status, 400);
+    assert.equal(
+      (await upload(me, { dryRun: false, choices: '', token: preflight.body.token })).status,
+      200,
+    );
     assert.ok(exported.body.data.notes.every((note) => note.user_id === userA.id));
     assert.equal(JSON.stringify(exported.body).includes(PASSWORD), false);
 

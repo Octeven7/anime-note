@@ -15,6 +15,8 @@ export class BangumiClient {
     token = process.env.BANGUMI_TOKEN,
     intervalMs = 1100,
     pipeline = false,
+    retryCatalogReads = false,
+    onReadRetry = () => {},
   } = {}) {
     this.baseUrl = baseUrl;
     this.fetch = fetchImpl;
@@ -22,10 +24,12 @@ export class BangumiClient {
     this.token = token;
     this.intervalMs = intervalMs;
     this.pipeline = pipeline;
+    this.retryCatalogReads = retryCatalogReads;
+    this.onReadRetry = onReadRetry;
     this.queue = Promise.resolve();
     this.last = -Infinity;
   }
-  request(path, { method = 'GET', body, signal, anonymous = false } = {}) {
+  request(path, { method = 'GET', body, signal, anonymous = false, retried = false } = {}) {
     const slot = this.queue.then(async () => {
       signal?.throwIfAborted();
       let delay = this.last + this.intervalMs - performance.now();
@@ -62,10 +66,37 @@ export class BangumiClient {
       } catch (e) {
         signal?.throwIfAborted();
         if (e instanceof UpstreamError) throw e;
-        throw new UpstreamError('无法连接 Bangumi，请稍后重试');
+        const reason =
+          e?.name === 'TimeoutError'
+            ? '超时'
+            : e instanceof SyntaxError
+              ? '响应格式异常'
+              : [
+                    'ECONNRESET',
+                    'ETIMEDOUT',
+                    'ENETUNREACH',
+                    'EAI_AGAIN',
+                    'ENOTFOUND',
+                    'UND_ERR_SOCKET',
+                    'UND_ERR_CONNECT_TIMEOUT',
+                    'ECONNREFUSED',
+                  ].includes(e?.cause?.code)
+                ? e.cause.code
+                : '网络异常';
+        if (this.retryCatalogReads && !retried && method === 'GET' && !(e instanceof SyntaxError)) {
+          this.onReadRetry(reason);
+          await new Promise((resolve) => setTimeout(resolve, 750 + Math.random() * 500));
+          signal?.throwIfAborted();
+          return this.request(path, { method, signal, anonymous, retried: true });
+        }
+        throw new UpstreamError(
+          this.retryCatalogReads
+            ? '无法连接 Bangumi（' + reason + '）'
+            : '无法连接 Bangumi，请稍后重试',
+        );
       }
     });
-    this.queue = (this.pipeline ? slot : work).catch(() => {});
+    this.queue = (this.pipeline || this.retryCatalogReads ? slot : work).catch(() => {});
     return work;
   }
   calendar() {
@@ -122,8 +153,9 @@ export class BangumiClient {
       if (new Set(episodes.map((episode) => episode?.id)).size !== episodes.length)
         throw new UpstreamError('Bangumi 章节分页返回重复记录');
       if (
-        characters.some((item) => !validId(item) || !Array.isArray(item.actors) ||
-          !item.actors.every(validId)) ||
+        characters.some(
+          (item) => !validId(item) || !Array.isArray(item.actors) || !item.actors.every(validId),
+        ) ||
         !persons.every(validId)
       )
         throw new UpstreamError('Bangumi 关联资料格式不符合预期');

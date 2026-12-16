@@ -1,3 +1,4 @@
+import {Avatar} from './Avatar';
 import { useState } from 'react';
 import { UserCheck, UserPlus } from 'lucide-react';
 import { api, useRemote, formatDate, isApiCode } from './lib/api';
@@ -62,7 +63,7 @@ export default function ProfilePage({ userId }: { userId: string }) {
     <section className="profile-page">
       <header className="card profile-head pass">
         <span className="avatar large" aria-hidden="true">
-          {data.user.displayName[0]}
+          <Avatar id={data.user.id} name={data.user.displayName} />
         </span>
         <span className="profile-name">
           <h1 className="font-display">{data.user.displayName}</h1>

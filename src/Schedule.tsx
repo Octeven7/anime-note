@@ -140,7 +140,6 @@ export default function Schedule({
     <section className="schedule-page">
       <div className="pass">
         <h1 className="page-title">这一周的放送</h1>
-        <p className="page-lead">按星期看本季新番。看到想追的，点一下就加入在追。</p>
       </div>
 
       <div className="card schedule-controls">
@@ -195,7 +194,7 @@ export default function Schedule({
         <p className="schedule-notice">
           {selected === otherTab
             ? '本季集中上线、分批上线、分段复播及上映的作品。'
-            : `${remote.data?.notice || '正在读取放送资料……'} 未提供时刻的条目保留日本播出星期。放送日不等于平台上线日。`}
+            : `${remote.data?.notice || '正在读取放送资料……'} 放送日不等于平台上线日。`}
           {remote.data?.fetchedAt && ` 数据获取：${formatDate(remote.data.fetchedAt)}`}
         </p>
       </div>
@@ -367,9 +366,7 @@ export default function Schedule({
               </div>
             </article>
           ))}
-          {!dayItems.length && (
-            <Empty title={`${days[selected]}暂无放送`} description="留一点空白也很好。" />
-          )}
+          {!dayItems.length && <Empty title={`${days[selected]}暂无放送`} />}
         </section>
       )}
       {quick?.latestEpisode && (
@@ -377,7 +374,11 @@ export default function Schedule({
           subjectId={quick.id}
           subjectTitle={quick.title}
           episode={quick.latestEpisode}
-          hint={`放送表按最新播出的一话推荐（${quick.latestEpisode.air_date || '播出日未知'}）。如果你要记的是更早的一话，点「记别的话」去作品页选。`}
+          hint={
+            quick.latestEpisode.air_date
+              ? `最新一话，${quick.latestEpisode.air_date} 播出`
+              : undefined
+          }
           onSaved={onChanged}
           onClose={() => setQuick(null)}
         />

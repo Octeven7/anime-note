@@ -1,0 +1,234 @@
+import os from 'node:os';
+import { createHash } from 'node:crypto';
+import { readFileSync, statfsSync } from 'node:fs';
+import { crc32, deflateSync } from 'node:zlib';
+import { transaction } from './database.mjs';
+
+// Only accept fixed-size RGB pixels. No user-controlled file headers or metadata.
+export function avatarPng(rgb) {
+  if (typeof rgb !== 'string' || rgb.length !== 65536 || !/^[A-Za-z0-9+/]+$/.test(rgb)) return null;
+  const raw = Buffer.from(rgb, 'base64'),
+    lines = Buffer.alloc(128 * 385);
+  for (let y = 0; y < 128; y++) raw.copy(lines, y * 385 + 1, y * 384, (y + 1) * 384);
+  function chunk(name, data) {
+    const buf = Buffer.alloc(data.length + 12);
+    buf.writeUInt32BE(data.length);
+    buf.write(name, 4);
+    data.copy(buf, 8);
+    buf.writeUInt32BE(crc32(buf.subarray(4, -4)), buf.length - 4);
+    return buf;
+  }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.from('00000080000000800802000000', 'hex')),
+    chunk('IDAT', deflateSync(lines)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function sample() {
+  let rx = null,
+    tx = null,
+    available = os.freemem(),
+    disk = null;
+  try {
+    const dev = readFileSync('/proc/net/dev', 'utf8');
+    rx = tx = 0;
+    for (const line of dev.trim().split('\n').slice(2)) {
+      const [name, fields] = line.split(':');
+      if (name.trim() === 'lo') continue;
+      const a = fields.trim().split(/\s+/).map(Number);
+      rx += a[0];
+      tx += a[8];
+    }
+    available =
+      Number(readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/)[1]) * 1024;
+  } catch {
+    /* Non-Linux development host */
+  }
+  try {
+    const f = statfsSync('/');
+    disk = 1 - f.bavail / f.blocks;
+  } catch {
+    /* unavailable */
+  }
+  const cpu = os.cpus().map((c) => c.times);
+  return {
+    time: performance.now(),
+    idle: cpu.reduce((a, t) => a + t.idle, 0),
+    total: cpu.flatMap(Object.values).reduce((a, b) => a + b, 0),
+    rx,
+    tx,
+    disk,
+    memory: 1 - available / os.totalmem(),
+  };
+}
+
+const actions = [
+  [/\/admin\/dashboard$/, '转为私密'],
+  [/\/avatar$/, '头像'],
+  [/\/backup\/restore$/, '备份预检或恢复'],
+  [/\/bangumi\//, 'Bangumi 同步'],
+  [/\/notes\/[^/]+\/draft$/, '编辑草稿'],
+  [/\/publish$/, '发布笔记'],
+  [/\/unpublish$/, '撤回笔记'],
+  [/\/restore$/, '恢复笔记'],
+  [/\/notes$/, '新建笔记'],
+  [/\/notes\//, '笔记操作'],
+  [/\/preferences$/, '隐私设置'],
+  [/\/following\//, '关注操作'],
+  [/\/quick-record$/, '快速记录'],
+  [/\/ratings/, '评分'],
+  [/\/collection/, '收藏'],
+  [/\/episodes\//, '观看记录'],
+  [/\/replies/, '评论'],
+  [/\/like/, '点赞'],
+  [/\/auth\//, '账号验证'],
+];
+export function monitor(db) {
+  let last = sample(),
+    metrics = {},
+    cleanup = 0;
+  function observe(req, res, path) {
+    let actor = null;
+    const action =
+      req.method === 'DELETE' && /^\/api\/me\/notes\/[^/]+$/.test(path)
+        ? '删除笔记'
+        : actions.find(([pattern]) => pattern.test(path))?.[1];
+    res.once('finish', () => {
+      try {
+        const now = Date.now(),
+          status = res.statusCode;
+        if (
+          actor &&
+          status < 400 &&
+          !path.startsWith('/api/me/admin/') &&
+          path !== '/api/me/account/delete'
+        )
+          db.prepare(
+            `INSERT INTO activity VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET seen=excluded.seen WHERE seen<? OR date(seen/1000,'unixepoch','+8 hours')<>date(?/1000,'unixepoch','+8 hours')`,
+          ).run(actor, now, now - 60000, now);
+        if (status >= 400 || (actor && req.method !== 'GET' && action)) {
+          db.prepare('INSERT INTO operations(actor,action,status,at) VALUES(?,?,?,?)').run(
+            actor,
+            action ?? '接口请求',
+            status,
+            now,
+          );
+          if (now > cleanup) {
+            db.prepare('DELETE FROM operations WHERE at<?').run(now - 30 * 86400000);
+            cleanup = now + 3600000;
+          }
+        }
+      } catch {
+        console.warn('操作统计写入失败');
+      }
+    });
+    return (id) => {
+      actor = id;
+    };
+  }
+  function dashboard(page, logPage, previous) {
+    const now = Date.now(),
+      current = sample(),
+      seconds = (current.time - last.time) / 1000;
+    if (seconds >= 1) {
+      const rate = (k) =>
+        current[k] === null || last[k] === null
+          ? null
+          : Math.max(0, current[k] - last[k]) / seconds;
+      metrics = {
+        rx: rate('rx'),
+        tx: rate('tx'),
+        cpu: 1 - (current.idle - last.idle) / (current.total - last.total),
+      };
+      last = current;
+    }
+    const start = Math.floor((now + 28800000) / 86400000) * 86400000 - 28800000;
+    const list = db
+      .prepare(
+        `WITH published AS (
+ SELECT r.id,r.title,r.body,n.user_id,r.created_at FROM notes n JOIN note_revisions r ON n.published_revision_id=r.id
+ WHERE n.deleted_at IS NULL AND r.is_public=1 AND r.state='published' AND n.user_id<>'local-user')
+ SELECT '笔记' kind,id,title,body,user_id actor,created_at stamp FROM published
+ UNION ALL SELECT '评论',x.id,'',x.body,x.user_id,x.created_at FROM impression_replies x JOIN published p ON p.id=x.revision_id WHERE x.id NOT IN (SELECT id FROM hidden_replies)
+ UNION ALL SELECT '头像',cast(updated AS TEXT),'','',user_id,datetime(updated/1000,'unixepoch') FROM avatars WHERE hidden=0 AND user_id<>'local-user'
+ ORDER BY stamp DESC,id LIMIT 11 OFFSET ?`,
+      )
+      .all(page * 10);
+    // Revisions and replies are immutable. Avoid resending unchanged public text on each poll.
+    const tag = createHash('sha256')
+      .update(JSON.stringify(list.map((x) => [x.kind, x.id, x.actor])))
+      .digest('hex');
+    const logs = (failed) =>
+      db
+        .prepare(
+          `SELECT o.id,o.action,o.at,o.status,u.display_name name,o.actor FROM operations o LEFT JOIN users u ON u.id=o.actor WHERE ${failed ? 'status>=400' : 'status<400'} ORDER BY o.id DESC LIMIT 21 OFFSET ?`,
+        )
+        .all(failed ? 0 : logPage * 20);
+    return {
+      ...metrics,
+      now,
+      disk: current.disk,
+      memory: current.memory,
+      ...db
+        .prepare(
+          `SELECT count(*) users,count(a.seen) FILTER(WHERE a.seen>=?) active FROM account_credentials c JOIN users u ON c.user_id=u.id LEFT JOIN activity a ON a.user_id=u.id WHERE u.role='member'`,
+        )
+        .get(start),
+      ...db
+        .prepare(
+          `SELECT count(*) total,count(c.succeeded_at) FILTER(WHERE c.succeeded_at>?) fresh FROM subjects s LEFT JOIN catalog_refresh c ON c.subject_id=s.id WHERE s.nsfw=0`,
+        )
+        .get(now - 86400000),
+      cooldown: db.prepare('SELECT until_at FROM detail_cooldown WHERE until_at>?').get(now)
+        ?.until_at,
+      failed: db.prepare('SELECT count(*) n FROM detail_failures').get().n,
+      watched: db
+        .prepare('SELECT count(*) n FROM bangumi_watched_retries WHERE retry_at IS NULL')
+        .get().n,
+      list: previous === tag ? undefined : list,
+      tag,
+      failuresToday: db
+        .prepare('SELECT count(*) n FROM operations WHERE at>=? AND status>=400')
+        .get(start).n,
+      logs: logs(false),
+      errors: logs(true),
+    };
+  }
+  return { observe, dashboard };
+}
+
+export function restrict(db, { kind, id, actor }) {
+  if (typeof id !== 'string' || typeof actor !== 'string') return false;
+  return transaction(db, () => {
+    if (kind === '头像')
+      return !!db
+        .prepare(
+          'UPDATE avatars SET hidden=1 WHERE hidden=0 AND user_id=? AND cast(updated AS TEXT)=?',
+        )
+        .run(actor, id).changes;
+    if (kind === '评论')
+      return !!db
+        .prepare(
+          `INSERT OR IGNORE INTO hidden_replies SELECT x.id FROM impression_replies x JOIN notes n ON n.published_revision_id=x.revision_id JOIN note_revisions r ON r.id=x.revision_id WHERE x.id=? AND x.user_id=? AND n.deleted_at IS NULL AND r.is_public=1`,
+        )
+        .run(id, actor).changes;
+    if (kind !== '笔记') return false;
+    const note = db
+      .prepare(
+        `SELECT n.id FROM notes n JOIN note_revisions r ON n.published_revision_id=r.id WHERE r.id=? AND n.user_id=? AND n.deleted_at IS NULL AND r.is_public=1`,
+      )
+      .get(id, actor);
+    if (!note) return false;
+    const t = new Date().toISOString();
+    db.prepare(
+      'UPDATE notes SET published_revision_id=NULL,version=version+1,updated_at=? WHERE id=?',
+    ).run(t, note.id);
+    db.prepare(
+      'UPDATE note_drafts SET is_public=0,updated_at=? WHERE note_id=? AND is_public=1',
+    ).run(t, note.id);
+    db.prepare('UPDATE note_revisions SET is_public=0 WHERE id=?').run(id);
+    return true;
+  });
+}

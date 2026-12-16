@@ -1,3 +1,4 @@
+import {Avatar} from '../Avatar';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Trash2 } from 'lucide-react';
 import { api, formatDate, isApiCode } from '../lib/api';
@@ -226,7 +227,7 @@ export function ImpressionReplies({
               {items.map((reply) => (
                 <li key={reply.id} className="reply">
                   <span className="avatar tiny" aria-hidden="true">
-                    {reply.author?.[0] || '?'}
+                    <Avatar id={reply.authorId} name={reply.author} />
                   </span>
                   <div className="reply-main">
                     <p className="reply-meta">

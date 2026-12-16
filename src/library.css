@@ -207,6 +207,12 @@
   margin: 16px 0;
 }
 
+/* 单部作品的笔记：收成一栏阅读宽度，居中 */
+.notes-reader {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
 /* 紧凑的笔记索引（详情页、抽屉里） */
 .note-index-row {
   border-bottom: 2px dashed rgb(var(--line));
@@ -238,6 +244,32 @@
   background: var(--blue-soft);
   color: var(--on-sticker);
 }
+/* 展开后的笔记按阅读排版：正文约 38 字一行，字号和行距放大 */
+.note-index-row > .note-card {
+  gap: 14px;
+  margin: 4px 0 18px;
+  padding: 24px 32px 16px;
+  box-shadow: 4px 4px 0 var(--shadow);
+}
+/* 行标题已写明作品和集数，卡片里不再重复 */
+.note-index-row > .note-card .note-subject,
+.note-index-row > .note-card .note-scope {
+  display: none;
+}
+.note-index-row > .note-card .prose-note {
+  max-width: 40em;
+  margin-top: 0;
+  font-size: 17px;
+  line-height: 1.9;
+  letter-spacing: 0.01em;
+}
+.note-index-row > .note-card .prose-note p + p {
+  margin-top: 0.9em;
+}
+.note-index-row > .note-card .scene-line {
+  font-size: 15px;
+  line-height: 1.7;
+}
 .empty-index {
   margin: 0;
   color: rgb(var(--muted));
@@ -261,21 +293,39 @@
   font-size: 18px;
   font-weight: 900;
 }
-/* 名场面截图：缩略图挂在对应名场面下方，描边和投影与编辑器截图一致，点开放大 */
+/* 名场面：纯文字的逐行排列；带截图的两列图卡，图在上、时间和描述在下 */
+.note-scenes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 10px 16px;
+  margin-top: 6px;
+}
+.note-scenes-title {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: rgb(var(--muted));
+}
 .scene-entry {
+  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+}
+.scene-entry.has-shots {
+  grid-column: auto;
+  margin-bottom: 6px;
 }
 .scene-thumbs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding-left: 2px;
+  display: grid;
+  gap: 8px;
 }
 .scene-thumb {
   position: relative;
-  width: min(200px, 100%);
+  width: 100%;
   aspect-ratio: 16 / 9;
   padding: 0;
   overflow: hidden;
@@ -396,11 +446,13 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 560px) {
-  .scene-thumb {
-    width: calc(50% - 5px);
+  .note-scenes {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 10px;
   }
-  .scene-thumbs > .scene-thumb:only-child {
-    width: min(100%, 320px);
+  .scene-entry.has-shots .scene-line {
+    font-size: 13px;
+    gap: 6px;
   }
   .scene-lightbox-stage {
     padding: 10px;
@@ -489,6 +541,13 @@
   }
   .note-actions .button-ghost:last-child {
     margin-left: 0;
+  }
+  .note-index-row > .note-card {
+    padding: 18px 16px 12px;
+  }
+  .note-index-row > .note-card .prose-note {
+    font-size: 16px;
+    line-height: 1.85;
   }
 }
 /* 总集数未知：虚线空槽，不画成 0% 的进度 */

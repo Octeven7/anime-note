@@ -159,8 +159,8 @@ export function NoteList({
           {active
             ? '没有找到匹配的记录。'
             : scope === 'overall'
-              ? '还没有文字记录。评分无需写总评，想写时再留下感想。'
-              : '还没有单集笔记，想记录时再留下感想。'}
+              ? '还没有总评。'
+              : '还没有单集笔记。'}
         </p>
       ) : (
         <Empty
@@ -224,7 +224,7 @@ function SubjectNotes({
   );
   if (selected)
     return (
-      <>
+      <div className="notes-reader">
         <Button variant="outline" className="small" onClick={() => setSelected(null)}>
           ← 返回番剧{contentName}
         </Button>
@@ -238,7 +238,7 @@ function SubjectNotes({
           onChanged={onChanged}
           onEdit={onEdit}
         />
-      </>
+      </div>
     );
   return (
     <>
@@ -455,7 +455,6 @@ export default function NotesPage({
       <div className="library-head pass">
         <div>
           <h1 className="page-title">我的追番</h1>
-          <p className="page-lead">想看的、正在看的、看完仍难忘的，还有一路写下的笔记和总评。</p>
         </div>
         <nav className="segmented" aria-label="我的追番内容">
           {[
@@ -474,7 +473,7 @@ export default function NotesPage({
         </nav>
       </div>
       {!account.canPersonal ? (
-        <Empty title="登录后查看自己的追番" description="番剧、笔记和总评都跟随账号保存。" />
+        <Empty title="登录后查看自己的追番" />
       ) : mode !== 'library' ? (
         <div className="enter" key={mode}>
           <SubjectNotes

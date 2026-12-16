@@ -70,7 +70,7 @@ type ApiFailure = { error: string; code?: string }
 
 番剧搜索、详情和单张海报可匿名访问。普通放送表在请求未附带账号头时返回公共结果，`collection: null`、`watched: false`、`feeling: null`。附带账号头时按个人请求验证会话并补充当前账号的数据。`following=true` 始终要求有效会话和匹配的账号头。
 
-邀请制允许导出自己的个人备份。网页恢复和服务器自动备份状态返回 `403 FEATURE_DISABLED`。首批旧记录由维护者导入指定站内账号。番剧导入、主动刷新和维护型海报接口仅向管理员开放。强制刷新放送表使用 `POST /api/calendar/refresh`，正文为 `{}`。
+登录账号可导出、上传和预检个人备份，确认冲突选择后仅写入当前账号。见[个人接口说明](PERSONAL_API.md)。服务器自动备份状态仍返回 `403 FEATURE_DISABLED`。番剧导入、主动刷新和维护型海报接口仅向管理员开放。强制刷新放送表使用 `POST /api/calendar/refresh`，正文为 `{}`。
 
 ## 书架与年度统计
 

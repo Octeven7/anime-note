@@ -166,7 +166,6 @@ export function SceneLightbox({
           </div>
           <DialogDescription id="scene-lightbox-text" className="scene-lightbox-text">
             {shot.text.trim() || '这个名场面没有写描述。'}
-            <span className="side-sub">　团子陪看截图，仅自己可见</span>
           </DialogDescription>
         </DialogContent>
       </DialogPortal>

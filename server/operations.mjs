@@ -143,6 +143,26 @@ export function monitor(db) {
   let last = sample(),
     metrics = {},
     cleanup = 0;
+  // In-memory counters include successful reads and every autosave, independent of audit log merging.
+  const dayStart = (now) => Math.floor((now + 28800000) / 86400000) * 86400000 - 28800000;
+  const startedAt = Date.now();
+  let rates;
+  function counters(now) {
+    const since = Math.max(startedAt, dayStart(now));
+    if (rates?.since !== since)
+      rates = {
+        since,
+        read: { ok: 0, total: 0 },
+        write: { ok: 0, total: 0 },
+        watched: { ok: 0, total: 0 },
+      };
+    return rates;
+  }
+  function record(key, ok) {
+    const row = counters(Date.now())[key];
+    row.total++;
+    if (ok) row.ok++;
+  }
   function observe(req, res, path) {
     let actor = null,
       draftTarget = null;
@@ -159,6 +179,12 @@ export function monitor(db) {
       try {
         const now = Date.now(),
           status = res.statusCode;
+        const read = req.method === 'GET' || req.method === 'HEAD';
+        if (
+          path.startsWith('/api/') &&
+          !(read && (path === '/api/health' || path === '/api/me/admin/dashboard'))
+        )
+          record(read ? 'read' : 'write', status < 400);
         if (
           actor &&
           status < 400 &&
@@ -226,7 +252,7 @@ export function monitor(db) {
       };
       last = current;
     }
-    const start = Math.floor((now + 28800000) / 86400000) * 86400000 - 28800000;
+    const start = dayStart(now);
     const list = db
       .prepare(
         `WITH published AS (
@@ -257,6 +283,7 @@ export function monitor(db) {
         .all(...(failed ? [start, 0] : [logPage * 20]));
     return {
       ...metrics,
+      rates: structuredClone(counters(now)),
       companion,
       catalogErrors: db
         .prepare(
@@ -294,7 +321,7 @@ export function monitor(db) {
       errors: logs(true),
     };
   }
-  return { observe, dashboard };
+  return { observe, dashboard, onWatched: (ok) => record('watched', ok) };
 }
 
 export function restrict(db, { kind, id, actor }) {

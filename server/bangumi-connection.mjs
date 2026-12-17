@@ -22,6 +22,7 @@ export function bangumiConnectionService(
     clientSecret = process.env.BANGUMI_OAUTH_CLIENT_SECRET,
     encryptionKey = process.env.BANGUMI_OAUTH_ENCRYPTION_KEY,
     fetchImpl = fetch,
+    onWatched,
   } = {},
 ) {
   const configured = Boolean(
@@ -235,7 +236,7 @@ export function bangumiConnectionService(
     userId,
     id,
     target,
-    { jobId, rating, restoreType } = {},
+    { jobId, rating, restoreType, beforeCreate } = {},
   ) {
     const key = JSON.stringify([userId, account.userId, id]);
     const previous = pendingCollections.get(key) ?? Promise.resolve();
@@ -283,6 +284,7 @@ export function bangumiConnectionService(
           if ((!jobId && !restoreType) || remote.type === type) return remote;
           await patchCollection(account, target, { type });
         } else {
+          beforeCreate?.();
           await account.request(`/v0/users/-/collections/${target}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -362,35 +364,88 @@ export function bangumiConnectionService(
     };
   }
 
+  // A successful PATCH is provisional until the user's episode list confirms the entire batch.
+  async function writeWatched(account, userId, id, target, ids, isCurrent) {
+    let confirmed = false;
+    try {
+      await patchAndConfirm(account, userId, id, target, ids, isCurrent);
+      confirmed = true;
+    } finally {
+      onWatched?.(confirmed);
+    }
+  }
+  async function patchAndConfirm(account, userId, id, target, ids, isCurrent) {
+    const path = `/v0/users/-/collections/${target}/episodes`;
+    function guard() {
+      if (!account.current().sync_watched || !isCurrent())
+        throw new ServiceError(409, '进度或同步设置已变化');
+    }
+    let repaired = false;
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      const patch = () => {
+        guard();
+        return account.request(path, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ episode_id: chunk, type: 2 }),
+        });
+      };
+      try {
+        await patch();
+      } catch (error) {
+        if (repaired || ![400, 404].includes(error.status) || !account.current().sync_collection)
+          throw error;
+        guard();
+        // Only create a private collection on confirmed absence. Never change an existing shelf.
+        if (
+          !db
+            .prepare('SELECT 1 FROM subjects WHERE id=? AND bangumi_id=? AND nsfw=0')
+            .get(id, target)
+        )
+          throw error;
+        await ensureCollection(account, userId, id, target, { beforeCreate: guard });
+        repaired = true;
+        await patch();
+      }
+    }
+    for (const wait of [0, 350]) {
+      if (wait) await delay(wait);
+      guard();
+      const waiting = new Set(ids);
+      for (let offset = 0; waiting.size;) {
+        const page = await account.request(path + '?limit=1000&offset=' + offset);
+        if (!Array.isArray(page?.data) || !page.data.length) break;
+        for (const x of page.data) if (x.type === 2) waiting.delete(x.episode?.id);
+        offset += page.data.length;
+        if (!Number.isSafeInteger(page.total) || offset >= page.total || offset >= 10000) break;
+      }
+      if (!waiting.size) {
+        guard();
+        return;
+      }
+    }
+    throw new ServiceError(502, '章节读回尚未确认');
+  }
+
   async function deliverWatched(userId, subjectId, requestId) {
     const started = Date.now();
     try {
       const account = await linkedAccount(userId);
       if (!account.current().sync_watched) return null;
-      const rows = db
-        .prepare(
-          `SELECT e.bangumi_id FROM bangumi_watched_retries q
-        JOIN episodes e ON e.id=q.episode_id WHERE q.user_id=? AND q.request_id=?
-        ORDER BY e.sort,e.id`,
-        )
-        .all(userId, requestId);
+      const pending = db.prepare(`SELECT e.bangumi_id,e.subject_id FROM bangumi_watched_retries q
+        JOIN episodes e ON e.id=q.episode_id JOIN subjects s ON s.id=e.subject_id
+        JOIN episode_progress p ON p.episode_id=e.id AND p.user_id=q.user_id
+        WHERE q.user_id=? AND q.request_id=? AND p.watched=1 AND s.bangumi_id=? ORDER BY e.sort,e.id`);
+      const rows = pending.all(userId, requestId, subjectId);
       if (!rows.length) return null;
-      const ids = rows.map((row) => row.bangumi_id);
-      const path = `/v0/users/-/collections/${subjectId}/episodes`;
-      await account.request(path, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ episode_id: ids, type: 2 }),
+      const ids = rows.map((r) => r.bangumi_id);
+      await writeWatched(account, userId, rows[0].subject_id, subjectId, ids, () => {
+        const current = pending.all(userId, requestId, subjectId);
+        return (
+          current.length === ids.length && current.every((row, i) => row.bangumi_id === ids[i])
+        );
       });
-      const waiting = new Set(ids);
-      for (let offset = 0; waiting.size;) {
-        const page = await account.request(path + '?limit=1000&offset=' + offset);
-        if (!Array.isArray(page?.data) || !page.data.length) break;
-        for (const entry of page.data) if (entry.type === 2) waiting.delete(entry.episode?.id);
-        offset += page.data.length;
-        if (!Number.isSafeInteger(page.total) || offset >= page.total) break;
-      }
-      if (waiting.size) throw new ServiceError(502, '章节读回尚未确认');
       db.prepare('DELETE FROM bangumi_watched_retries WHERE user_id=? AND request_id=?').run(
         userId,
         requestId,
@@ -427,6 +482,13 @@ export function bangumiConnectionService(
     }
   }
 
+  function resumeWatched(userId, id) {
+    db.prepare(
+      `UPDATE bangumi_watched_retries SET retry_at=? WHERE user_id=? AND retry_at IS NULL
+      AND EXISTS(SELECT 1 FROM bangumi_connections WHERE user_id=? AND sync_watched=1 AND sync_collection=1)
+      AND episode_id IN (SELECT episode_id FROM episode_progress WHERE user_id=? AND watched=1 AND (? IS NULL OR subject_id=?))`,
+    ).run(Date.now(), userId, userId, userId, id, id);
+  }
   let deliveringCollections = false;
   const collectionResults = new Map();
   async function deliverCollections() {
@@ -448,6 +510,13 @@ export function bangumiConnectionService(
           await ensureCollection(account, job.user_id, job.subject_id, job.target, {
             jobId: job.request_id,
           });
+          if (
+            db
+              .prepare('SELECT 1 FROM bangumi_collection_jobs WHERE request_id=? AND user_id=?')
+              .get(job.request_id, job.user_id)
+          ) {
+            resumeWatched(job.user_id, job.subject_id);
+          }
           state = 'success';
         } catch (error) {
           console.warn('Bangumi collection sync incomplete', {
@@ -661,31 +730,14 @@ export function bangumiConnectionService(
         if (!saved?.ok) throw new ServiceError(409, '评分未确认');
       }
       if (task.episodes) {
-        const path = `/v0/users/-/collections/${bgm}/episodes`;
         const lookup = db.prepare(
           'SELECT e.bangumi_id FROM episodes e JOIN episode_progress p ON p.episode_id=e.id WHERE e.id=? AND e.subject_id=? AND p.user_id=? AND p.watched=1',
         );
-        for (let i = 0; i < task.episodes.length; i += 50) {
-          if (!account.current().sync_watched) throw new ServiceError(409, '同步已关闭');
-          const ids = task.episodes
-            .slice(i, i + 50)
-            .map((ep) => lookup.get(ep, id, userId)?.bangumi_id);
-          if (ids.some((x) => !x)) throw new ServiceError(409, '进度已变化');
-          await account.request(path, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ episode_id: ids, type: 2 }),
-          });
-        }
-        const waiting = new Set(task.episodes.map((ep) => lookup.get(ep, id, userId)?.bangumi_id));
-        for (let offset = 0; waiting.size;) {
-          const page = await account.request(path + '?limit=1000&offset=' + offset);
-          if (!Array.isArray(page?.data) || !page.data.length) break;
-          for (const x of page.data) if (x.type === 2) waiting.delete(x.episode?.id);
-          offset += page.data.length;
-          if (!Number.isSafeInteger(page.total) || offset >= page.total) break;
-        }
-        if (waiting.size) throw new ServiceError(502, '进度未确认');
+        const ids = task.episodes.map((ep) => lookup.get(ep, id, userId)?.bangumi_id);
+        if (ids.some((x) => !x)) throw new ServiceError(409, '进度已变化');
+        await writeWatched(account, userId, id, bgm, ids, () =>
+          task.episodes.every((ep, i) => lookup.get(ep, id, userId)?.bangumi_id === ids[i]),
+        );
       }
       account.current();
     },
@@ -921,6 +973,7 @@ export function bangumiConnectionService(
         !Object.values(input).every((value) => typeof value === 'boolean')
       )
         throw new InputError('无效的 Bangumi 同步设置');
+      const previous = select.get(userId);
       if (
         !db
           .prepare(
@@ -934,6 +987,11 @@ export function bangumiConnectionService(
           ).changes
       )
         throw new ServiceError(409, '请先绑定 Bangumi 账号');
+      if (
+        (input.syncCollection && !previous.sync_collection) ||
+        (input.syncWatched && !previous.sync_watched)
+      )
+        resumeWatched(userId, null);
       return status(userId);
     },
     unlink(userId) {

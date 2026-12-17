@@ -140,6 +140,44 @@ async function check() {
   const score = await a('/catalog/' + subjectId + '/community-rating');
   assert.equal(score.count, 5);
   assert.equal(score.score, 8);
+  if (process.argv.includes('--rates')) {
+    const base = '/me/subjects/' + subjectId;
+    const before = (await admin(panel)).rates;
+    const counts = { draft: 0, rating: 0, collection: 0 };
+    await Promise.all(
+      users.map(async (call, index) => {
+        let saved = await call(
+          '/me/notes',
+          'POST',
+          { subjectId, scope: 'overall', visibility: 'private', body: 'test' },
+          201,
+        );
+        const path = '/me/notes/' + saved.id;
+        for (let i = 0; i < 20; i++) {
+          const body = 'save-' + index + '-' + i;
+          saved = await call(path + '/draft', 'PUT', { expectedVersion: saved.version, body });
+          assert.equal((await call(path)).draft.body, body);
+          counts.draft++;
+          const score = ((i + index) % 10) + 1;
+          await call(base + '/ratings', 'POST', { score }, 201);
+          assert.equal((await call(base + '/ratings')).current.score, score);
+          counts.rating++;
+          const status = i % 2 ? 'doing' : 'hold';
+          await call(base + '/collection', 'PUT', { status });
+          assert.equal((await call(base + '/progress')).collection.status, status);
+          counts.collection++;
+        }
+      }),
+    );
+    assert.deepEqual(counts, { draft: 100, rating: 100, collection: 100 });
+    const after = (await admin(panel)).rates;
+    for (const key of ['total', 'ok']) {
+      assert.equal(after.write[key] - before.write[key], 305);
+      assert.equal(after.read[key] - before.read[key], 300);
+    }
+    assert.equal(after.watched.total, 0);
+    console.log('PASS verified writes', counts);
+  }
   console.log(
     'PASS schema',
     (await a('/health')).schemaVersion,

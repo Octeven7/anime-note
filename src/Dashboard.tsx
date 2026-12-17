@@ -20,7 +20,9 @@ type Entry = {
   items: number | null;
 };
 type Post = { id: string; actor: string; kind: string; title: string; body: string };
+type Counts = { ok: number; total: number };
 type Snapshot = {
+  rates?: { since: number; read: Counts; write: Counts; watched: Counts };
   tag: string;
   failuresToday: number;
   companion: { today: number; month: number; records: number; users: number };
@@ -75,6 +77,9 @@ function ReviewImage({ src }: { src: string }) {
 }
 const reasons: Record<string, string> = {
   AUTH_REQUIRED: '未登录或会话已失效',
+  SESSION_INVALID: '会话无效或已过期',
+  SESSION_MISSING: '请求未携带登录会话',
+  ROUTE_NOT_FOUND: '接口地址或请求方法不匹配',
   INVALID_CREDENTIALS: '登录凭据不匹配',
   EXPECTED_USER_REQUIRED: '缺少账号标识',
   ACCOUNT_CHANGED: '账号已切换',
@@ -277,6 +282,33 @@ export function Dashboard() {
       </article>
       <article className="card">
         <h2>异常与同步</h2>
+        {data.rates && (
+          <div>
+            <small>自 {date(data.rates.since)} 起 · 北京时间每日或服务重启后重计</small>
+            {(
+              [
+                ['接口读取', data.rates.read],
+                ['接口写入', data.rates.write],
+                ['Bangumi 进度回读', data.rates.watched],
+              ] as const
+            ).map(([name, { ok, total }]) => (
+              <div key={name}>
+                {name}　
+                {total ? (
+                  <>
+                    {ok}/{total} · {((ok / total) * 100).toFixed(2)}%{' '}
+                    {ok * 100 < 95 * total && <strong>低于 95%</strong>}
+                  </>
+                ) : (
+                  '暂无样本'
+                )}
+              </div>
+            ))}
+            <small>
+              接口按已完成响应统计，含 4xx，不含健康检查和后台轮询。进度按写入批次统计，重试另计。
+            </small>
+          </div>
+        )}
         <p>
           Bangumi {data.cooldown ? '退避至 ' + date(data.cooldown) : '当前未退避'} · 目录失败{' '}
           {data.failed} 部 · 进度未排期 {data.watched} 条

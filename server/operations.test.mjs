@@ -87,8 +87,8 @@ test('草稿仅同账号、同集、北京时间同日合并，失败单列，�
       name,
       '2026-12-16',
     );
-  const ops = monitor(db);
   t.mock.method(Date, 'now', () => Date.parse('2026-12-16T15:59:59Z'));
+  const ops = monitor(db);
   function save(actor, ep, statusCode = 200) {
     let finish;
     const res = {
@@ -109,7 +109,23 @@ test('草稿仅同账号、同集、北京时间同日合并，失败单列，�
   save('b', 1);
   save('a', 2);
   save('a', 1, 409);
-  assert.equal(ops.dashboard(0, 0).errors.length, 1);
+  ops.onWatched(false);
+  ops.onWatched(true);
+  for (const path of ['/api/health', '/api/me/admin/dashboard', '/api/catalog', '/api/unknown']) {
+    ops.observe(
+      { method: 'GET' },
+      { statusCode: path === '/api/unknown' ? 404 : 200, once: (_, cb) => cb() },
+      path,
+    );
+  }
+  const snapshot = ops.dashboard(0, 0);
+  assert.equal(snapshot.errors.length, 2);
+  assert.deepEqual(snapshot.rates, {
+    since: Date.now(),
+    read: { ok: 1, total: 2 },
+    write: { ok: 4, total: 5 },
+    watched: { ok: 1, total: 2 },
+  });
   Date.now.mock.mockImplementation(() => Date.parse('2026-12-16T16:00:01Z'));
   save('a', 1);
   const data = ops.dashboard(0, 0);
@@ -119,5 +135,8 @@ test('草稿仅同账号、同集、北京时间同日合并，失败单列，�
   );
   assert.equal(data.errors.length, 0);
   assert.equal(data.failuresToday, 0);
+  assert.deepEqual(data.rates.write, { ok: 1, total: 1 });
+  assert.equal(data.rates.watched.total, 0);
+  assert.equal(data.rates.since, Date.parse('2026-12-16T16:00:00Z'));
   assert.doesNotMatch(JSON.stringify(data), /private-note|private-subject|edit_key/);
 });

@@ -135,6 +135,7 @@ export function createApp({
   const calendar = calendarService(db, client);
   const bangumiConnection = bangumiConnectionService(db, {
     ...bangumiOptions,
+    onWatched: ops?.onWatched,
     origin: runtime.appOrigin,
   });
   const restores = restoreQueue(db, bangumiConnection);
@@ -143,7 +144,11 @@ export function createApp({
   let cleanupTimer;
   const send = (res, status, data, headers = {}) => {
     if (status >= 400) {
-      res.operationCode = AUTH_ERROR_CODES.has(data?.code)
+      if (data?.code === 'AUTH_REQUIRED')
+        res.operationCode = requestSessionToken(res.req, runtime)
+          ? 'SESSION_INVALID'
+          : 'SESSION_MISSING';
+      res.operationCode ??= AUTH_ERROR_CODES.has(data?.code)
         ? data.code
         : {
             413: 'PAYLOAD_TOO_LARGE',
@@ -1191,6 +1196,7 @@ export function createApp({
           }
           return;
         }
+        res.operationCode = 'ROUTE_NOT_FOUND';
         send(res, 404, { error: '接口不存在', code: 'NOT_FOUND' });
       } catch (error) {
         const status =

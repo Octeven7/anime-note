@@ -312,6 +312,12 @@ test('note image preview returns only the owner’s current captured scenes', as
     });
     const dashboard = '/api/me/admin/dashboard';
     assert.equal((await request(dashboard)).status, 401);
+    assert.equal(
+      (await request(dashboard, { headers: { Cookie: cookie(admin).split('=')[0] + '=invalid' } }))
+        .status,
+      401,
+    );
+    assert.equal((await request('/api/unknown-secret?code=secret')).status, 404);
     await request('/api/posters/secret?code=secret');
     const snapshot = await request(dashboard, {
       headers: { Cookie: cookie(admin), 'X-Expected-User-Id': admin.body.user.id },
@@ -321,9 +327,17 @@ test('note image preview returns only the owner’s current captured scenes', as
     const edits = snapshot.body.logs.filter((x) => x.action === '编辑草稿');
     assert.equal(edits.length, 1);
     assert.equal(edits[0].times, 2);
-    const denied = snapshot.body.errors.find((x) => x.route === dashboard);
+    assert.ok(
+      snapshot.body.errors.some((x) => x.route === dashboard && x.code === 'SESSION_INVALID'),
+    );
+    assert.ok(
+      snapshot.body.errors.some((x) => x.route === '其他接口' && x.code === 'ROUTE_NOT_FOUND'),
+    );
+    const denied = snapshot.body.errors.find(
+      (x) => x.route === dashboard && x.code === 'SESSION_MISSING',
+    );
     assert.equal(denied.method, 'GET');
-    assert.equal(denied.code, 'AUTH_REQUIRED');
+    assert.equal(denied.status, 401);
     assert.equal(denied.action, '查看管理后台');
     assert.ok(
       !snapshot.text.includes('secret') &&

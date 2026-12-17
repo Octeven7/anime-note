@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 27;
+export const SUPPORTED_SCHEMA_VERSION = 28;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -244,6 +244,11 @@ function inspectAppDatabase(db, { exitCode, label }) {
     throw fail(exitCode, `无法读取${label}的表结构`, { cause: error });
   }
   const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
+  if (
+    version >= 28 &&
+    !db.prepare("SELECT 1 FROM pragma_table_info('operations') WHERE name='edit_key'").get()
+  )
+    missing.push('operations.edit_key');
   if (version >= 27 && !tables.has('restore_sync')) missing.push('restore_sync');
   if (version >= 26)
     for (const table of ['avatars', 'activity', 'operations', 'hidden_replies'])

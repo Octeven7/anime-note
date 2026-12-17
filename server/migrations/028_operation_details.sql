@@ -1,0 +1,11 @@
+ALTER TABLE operations ADD COLUMN method TEXT;
+ALTER TABLE operations ADD COLUMN route TEXT;
+ALTER TABLE operations ADD COLUMN code TEXT;
+ALTER TABLE operations ADD COLUMN upstream INTEGER;
+ALTER TABLE operations ADD COLUMN elapsed INTEGER;
+ALTER TABLE operations ADD COLUMN edit_key TEXT;
+ALTER TABLE operations ADD COLUMN times INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE operations ADD COLUMN items INTEGER;
+CREATE UNIQUE INDEX daily_draft ON operations(actor,edit_key);
+CREATE INDEX companion_reports ON operations(at,actor) WHERE items IS NOT NULL;
+INSERT INTO schema_migrations VALUES(28,strftime('%Y-%m-%dT%H:%M:%fZ','now'));

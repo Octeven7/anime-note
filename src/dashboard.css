@@ -65,3 +65,35 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.ops-count {
+  white-space: nowrap;
+  color: rgb(var(--muted));
+}
+.ops-diagnostic {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+}
+.ops-thumb {
+  cursor: zoom-in;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.ops-preview {
+  margin: auto;
+  padding: 16px;
+  border: none;
+  border-radius: 18px;
+  background: Canvas;
+  color: CanvasText;
+  text-align: center;
+}
+.ops-preview::backdrop {
+  background: rgb(12 16 38 / 75%);
+}
+.ops-preview img {
+  display: block;
+  width: min(75vw, 65vh, 512px);
+  margin-bottom: 12px;
+  border-radius: 10px;
+}

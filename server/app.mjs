@@ -142,6 +142,17 @@ export function createApp({
   const poster = posterService(db, posterOptions);
   let cleanupTimer;
   const send = (res, status, data, headers = {}) => {
+    if (status >= 400) {
+      res.operationCode = AUTH_ERROR_CODES.has(data?.code)
+        ? data.code
+        : {
+            413: 'PAYLOAD_TOO_LARGE',
+            405: 'METHOD_NOT_ALLOWED',
+            500: 'INTERNAL_ERROR',
+            502: 'UPSTREAM_ERROR',
+          }[status];
+      if (Number.isInteger(data?.upstreamStatus)) res.operationUpstream = data.upstreamStatus;
+    }
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
@@ -781,7 +792,22 @@ export function createApp({
         }
         if (req.method === 'POST' && url.pathname === '/api/me/companion') {
           const body = await readPersonalJson(req, me, 5 * 1024 * 1024);
-          send(res, 201, importCompanion(db, me.userId, body));
+          send(
+            res,
+            201,
+            importCompanion(
+              db,
+              me.userId,
+              body,
+              ops
+                ? () => {
+                    db.prepare(
+                      "INSERT INTO operations(actor,action,status,at,method,route,items) VALUES(?,'陪看回传',201,?,'POST','/api/me/companion',?)",
+                    ).run(me.userId, Date.now(), body.rows.length);
+                  }
+                : undefined,
+            ),
+          );
           return;
         }
         const captureImages = url.pathname.match(
@@ -835,6 +861,10 @@ export function createApp({
             const body = await readPersonalJson(req, me);
             const previous = getNote(db, me.userId, id);
             const saved = saveDraft(db, me.userId, id, body);
+            identify?.(
+              me.userId,
+              saved.episodeId ? ['episode', saved.subjectId, saved.episodeId] : ['overall', id],
+            );
             const bangumiSync =
               !saved.companion &&
               saved.episodeId &&

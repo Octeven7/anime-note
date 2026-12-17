@@ -32,7 +32,7 @@ export function companionHashParts(value, subjectId, episodeId) {
   return null;
 }
 
-export function importCompanion(db, userId, input) {
+export function importCompanion(db, userId, input, onCreated) {
   object(input, ['id', 'subjectId', 'episodeId', 'rows']);
   if (
     !/^[0-9a-f-]{36}$/i.test(input.id) ||
@@ -126,6 +126,7 @@ export function importCompanion(db, userId, input) {
       idempotencyKey: key,
     }, { updateProgress: false });
     db.prepare('INSERT INTO companion_batches VALUES(?,?)').run(note.id, json);
+    onCreated?.();
     return getNote(db, userId, note.id);
   });
 }

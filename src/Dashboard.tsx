@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useAccount } from './components/Account';
 import { api } from './lib/api';
 import { Button } from './components/ui/button';
@@ -11,11 +11,21 @@ type Entry = {
   action: string;
   status: number;
   at: number;
+  times: number;
+  method: string | null;
+  route: string | null;
+  code: string | null;
+  elapsed: number | null;
+  upstream: number | null;
+  items: number | null;
 };
 type Post = { id: string; actor: string; kind: string; title: string; body: string };
 type Snapshot = {
   tag: string;
   failuresToday: number;
+  companion: { today: number; month: number; records: number; users: number };
+  catalogErrors: { subject: number; attempts: number; retry: number; reason: string }[];
+  stalledAttempts: number | null;
   now: number;
   users: number;
   active: number;
@@ -37,6 +47,44 @@ const path = '/api/me/admin/dashboard';
 const date = (time: number) =>
   new Date(time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const rate = (value?: number) => (value == null ? '—' : (value / 1024).toFixed(1) + ' KiB/s');
+function ReviewImage({ src }: { src: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button
+        type="button"
+        className="ops-thumb"
+        aria-label="放大公开头像"
+        onClick={() => dialog.current?.showModal()}
+      >
+        <img width="72" alt="公开头像" src={src} />
+      </button>
+      <dialog
+        aria-label="公开头像预览"
+        className="ops-preview"
+        ref={dialog}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) dialog.current?.close();
+        }}
+      >
+        <img alt="放大的公开头像" src={src} />
+        <Button onClick={() => dialog.current?.close()}>关闭</Button>
+      </dialog>
+    </>
+  );
+}
+const reasons: Record<string, string> = {
+  AUTH_REQUIRED: '未登录或会话已失效',
+  INVALID_CREDENTIALS: '登录凭据不匹配',
+  EXPECTED_USER_REQUIRED: '缺少账号标识',
+  ACCOUNT_CHANGED: '账号已切换',
+  VALIDATION_ERROR: '提交数据未通过校验',
+  FORBIDDEN: '权限不足',
+  ORIGIN_FORBIDDEN: '请求来源不允许',
+  RATE_LIMITED: '请求过于频繁',
+  NOT_FOUND: '请求的资源或接口不存在',
+  FEATURE_DISABLED: '功能未开启',
+};
 function events(rows: Entry[]) {
   return rows.length ? (
     rows.slice(0, 20).map((row) => (
@@ -45,7 +93,11 @@ function events(rows: Entry[]) {
           {row.name || '未识别账号'}
           <small>{row.actor?.slice(-8)}</small>
         </span>
-        <span>{row.action}</span>
+        <span>
+          {row.action}
+          {row.times > 1 && <b className="ops-count"> ×{row.times}</b>}
+          {row.items != null && <small>{row.items} 条记录</small>}
+        </span>
         <b>
           {row.status}{' '}
           <small>
@@ -53,7 +105,7 @@ function events(rows: Entry[]) {
               (
                 {
                   400: '请求有误',
-                  401: '登录失效',
+                  401: '未通过身份验证',
                   403: '权限不足',
                   404: '未找到',
                   409: '版本冲突',
@@ -68,6 +120,27 @@ function events(rows: Entry[]) {
           </small>
         </b>
         <time>{date(row.at)}</time>
+        {row.status >= 400 && (
+          <small className="ops-diagnostic">
+            {row.method ? (
+              <>
+                <code>
+                  {row.method} {row.route}
+                </code>{' '}
+                · {row.elapsed} ms{' '}
+                {row.code && (
+                  <>
+                    {' '}
+                    · {reasons[row.code] ?? '错误码'}（{row.code}）
+                  </>
+                )}
+                {row.upstream && <> · 上游 HTTP {row.upstream}</>}
+              </>
+            ) : (
+              '历史记录未采集接口及错误详情'
+            )}
+          </small>
+        )}
       </div>
     ))
   ) : (
@@ -184,11 +257,38 @@ export function Dashboard() {
         ))}
       </div>
       <article className="card">
+        <h2>团子陪看</h2>
+        <div className="ops-grid">
+          {[
+            ['今日回传', data.companion.today],
+            ['今日使用人数', data.companion.users],
+            ['今日记录条数', data.companion.records],
+            ['近 30 天回传', data.companion.month],
+          ].map(([name, value]) => (
+            <div key={name}>
+              <small>{name}</small>
+              <strong>{value}</strong>
+            </div>
+          ))}
+        </div>
+        <p className="side-sub">
+          从启用统计起，主站成功接收一批陪看记录计一次。重复提交、备份恢复和仅打开插件不计入。
+        </p>
+      </article>
+      <article className="card">
         <h2>异常与同步</h2>
         <p>
           Bangumi {data.cooldown ? '退避至 ' + date(data.cooldown) : '当前未退避'} · 目录失败{' '}
           {data.failed} 部 · 进度未排期 {data.watched} 条
         </p>
+        {data.catalogErrors.map((x) => (
+          <small key={x.subject}>
+            Bangumi #{x.subject} · {x.reason} · 已尝试 {x.attempts} 次 · 计划重试 {date(x.retry)}
+          </small>
+        ))}
+        {data.watched > 0 && (
+          <small>已看进度最多尝试 {data.stalledAttempts} 次，尚未安排重试。</small>
+        )}
         <details>
           <summary>今日接口失败 {data.failuresToday} 次 · 查看最近 20 条</summary>
           {events(data.errors)}
@@ -196,7 +296,9 @@ export function Dashboard() {
       </article>
       <article className="card">
         <h2>操作记录</h2>
-        <p className="side-sub">最近 30 天 · 仅记录操作类型和结果，不显示私密笔记内容。</p>
+        <p className="side-sub">
+          最近 30 天 · 同一账号同一集的草稿保存按北京时间自然日合并，显示最后保存时间。
+        </p>
         {events(data.logs)}
         {pages(log, history, data.logs.length > 20)}
       </article>
@@ -215,7 +317,7 @@ export function Dashboard() {
               </Button>
             </div>
             {item.kind === '头像' ? (
-              <img width="72" alt="公开头像" src={'/api/avatars/' + item.actor + '?v=' + item.id} />
+              <ReviewImage src={'/api/avatars/' + item.actor + '?v=' + item.id} />
             ) : (
               <details>
                 <summary>{item.title || '查看公开' + item.kind}</summary>

@@ -34,10 +34,10 @@ const inviteConfig = () =>
     APP_ORIGIN: 'https://notes.example.com',
   });
 
-test('v27 migrates from empty and v12 databases and keeps local-user credential-free', () => {
+test('v28 migrates from empty and v12 databases and keeps local-user credential-free', () => {
   const empty = openDatabase(':memory:');
   try {
-    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 27);
+    assert.equal(empty.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 28);
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='auth_sessions'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='invite_codes'").get());
     assert.ok(empty.prepare("SELECT 1 FROM sqlite_master WHERE name='account_credentials'").get());
@@ -109,7 +109,7 @@ test('v27 migrates from empty and v12 databases and keeps local-user credential-
     `);
     db.close();
     db = openDatabase(file);
-    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 27);
+    assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 28);
     assert.equal(db.prepare('SELECT id FROM users').all().length, 1);
     assert.equal(db.prepare('SELECT count(*) n FROM account_credentials').get().n, 0);
     db.close();

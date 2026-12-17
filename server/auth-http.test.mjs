@@ -254,7 +254,7 @@ test('note image preview returns only the owner’s current captured scenes', as
     const b = await register('image_outsider');
     const image = 'data:image/jpeg;base64,/9j/2Q==';
     const secondImage = 'data:image/jpeg;base64,/9j/2g==';
-    const capture = await a.call('/api/me/companion', 'POST', {
+    const batch = {
       id: crypto.randomUUID(),
       subjectId: sid,
       episodeId: 'bgm-episode-10',
@@ -263,8 +263,10 @@ test('note image preview returns only the owner’s current captured scenes', as
         { seconds: 3, text: '', image },
         { seconds: 3, text: '', image: secondImage },
       ],
-    });
+    };
+    const capture = await a.call('/api/me/companion', 'POST', batch);
     assert.equal(capture.status, 201);
+    assert.equal((await a.call('/api/me/companion', 'POST', batch)).body.id, capture.body.id);
     const notePath = `/api/me/notes/${capture.body.id}`;
     const imagesPath = notePath + '/images';
     const [timeOnlyScene, firstScene, secondScene] = capture.body.draft.scenes;
@@ -303,6 +305,31 @@ test('note image preview returns only the owner’s current captured scenes', as
       scenes: [timeOnlyScene],
     });
     assert.equal(timeOnly.status, 200);
+    const admin = await request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'root_admin', password: PASSWORD },
+    });
+    const dashboard = '/api/me/admin/dashboard';
+    assert.equal((await request(dashboard)).status, 401);
+    await request('/api/posters/secret?code=secret');
+    const snapshot = await request(dashboard, {
+      headers: { Cookie: cookie(admin), 'X-Expected-User-Id': admin.body.user.id },
+    });
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(snapshot.body.companion, { today: 1, users: 1, records: 3, month: 1 });
+    const edits = snapshot.body.logs.filter((x) => x.action === '编辑草稿');
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].times, 2);
+    const denied = snapshot.body.errors.find((x) => x.route === dashboard);
+    assert.equal(denied.method, 'GET');
+    assert.equal(denied.code, 'AUTH_REQUIRED');
+    assert.equal(denied.action, '查看管理后台');
+    assert.ok(
+      !snapshot.text.includes('secret') &&
+        !snapshot.text.includes(capture.body.id) &&
+        !snapshot.text.includes(image),
+    );
     assert.deepEqual((await a.call(imagesPath)).body, { items: [] });
     assert.equal(
       (await a.call(notePath, 'DELETE', { expectedVersion: timeOnly.body.version })).status,

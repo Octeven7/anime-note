@@ -64,7 +64,61 @@ function sample() {
   };
 }
 
+// Only return known route templates. Never store query strings, raw IDs or user text.
+const routes = [
+  '/api/auth/session',
+  '/api/auth/login',
+  '/api/auth/logout',
+  '/api/auth/redeem',
+  '/api/auth/email/status',
+  '/api/auth/register/:action',
+  '/api/auth/password-reset/:action',
+  '/api/calendar',
+  '/api/catalog',
+  '/api/catalog/tags',
+  '/api/catalog/companion',
+  '/api/catalog/:subject',
+  '/api/catalog/:subject/impressions',
+  '/api/catalog/:subject/community-rating',
+  '/api/users/:user',
+  '/api/posters/:poster',
+  '/api/impressions/:note/replies',
+  '/api/me/admin/dashboard',
+  '/api/me/admin/invites',
+  '/api/me/backup',
+  '/api/me/backup/restore',
+  '/api/me/backup/sync',
+  '/api/me/companion',
+  '/api/me/companion/:note/images',
+  '/api/me/avatar',
+  '/api/me/notes',
+  '/api/me/notes/:note',
+  ...['draft', 'publish', 'unpublish', 'restore', 'history', 'images'].map(
+    (k) => '/api/me/notes/:note/' + k,
+  ),
+  ...[
+    'ratings',
+    'collection',
+    'progress',
+    'notebook',
+    'episodes/:episode',
+    'episodes/:episode/quick-record',
+  ].map((k) => '/api/me/subjects/:subject/' + k),
+  '/api/me/preferences',
+  '/api/me/notifications',
+  '/api/me/impressions/:note/replies',
+  '/api/me/impressions/:note/like',
+  '/api/me/bangumi',
+  '/api/me/bangumi/:action',
+  '/api/me/bangumi/:action/:id',
+  '/api/me/account/:action',
+  '/api/me/import/bangumi/:action',
+].map((template) => [new RegExp('^' + template.replace(/:\w+/g, '[^/]+') + '$'), template]);
 const actions = [
+  [/\/me\/companion$/, '陪看回传'],
+  [/\/posters\//, '获取海报'],
+  [/\/catalog\//, '番剧资料'],
+  [/\/users\//, '用户主页'],
   [/\/admin\/dashboard$/, '转为私密'],
   [/\/avatar$/, '头像'],
   [/\/backup\/restore$/, '备份预检或恢复'],
@@ -90,11 +144,17 @@ export function monitor(db) {
     metrics = {},
     cleanup = 0;
   function observe(req, res, path) {
-    let actor = null;
+    let actor = null,
+      draftTarget = null;
+    const started = performance.now();
     const action =
-      req.method === 'DELETE' && /^\/api\/me\/notes\/[^/]+$/.test(path)
-        ? '删除笔记'
-        : actions.find(([pattern]) => pattern.test(path))?.[1];
+      path === '/api/me/admin/dashboard' && req.method !== 'POST'
+        ? '查看管理后台'
+        : path === '/api/me/backup/sync'
+          ? '备份同步核对'
+          : req.method === 'DELETE' && /^\/api\/me\/notes\/[^/]+$/.test(path)
+            ? '删除笔记'
+            : actions.find(([pattern]) => pattern.test(path))?.[1];
     res.once('finish', () => {
       try {
         const now = Date.now(),
@@ -108,12 +168,33 @@ export function monitor(db) {
           db.prepare(
             `INSERT INTO activity VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET seen=excluded.seen WHERE seen<? OR date(seen/1000,'unixepoch','+8 hours')<>date(?/1000,'unixepoch','+8 hours')`,
           ).run(actor, now, now - 60000, now);
-        if (status >= 400 || (actor && req.method !== 'GET' && action)) {
-          db.prepare('INSERT INTO operations(actor,action,status,at) VALUES(?,?,?,?)').run(
+        if (
+          status >= 400 ||
+          (actor && req.method !== 'GET' && action && path !== '/api/me/companion')
+        ) {
+          const key =
+            status < 400 && draftTarget
+              ? createHash('sha256')
+                  .update(
+                    JSON.stringify([Math.floor((now + 28800000) / 86400000), actor, draftTarget]),
+                  )
+                  .digest('hex')
+              : null;
+          const route = routes.find(([re]) => re.test(path))?.[1] ?? '其他接口';
+          db.prepare(
+            `INSERT INTO operations(actor,action,status,at,method,route,code,upstream,elapsed,edit_key) VALUES(?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(actor,edit_key) DO UPDATE SET times=operations.times+1,at=excluded.at,elapsed=excluded.elapsed`,
+          ).run(
             actor,
             action ?? '接口请求',
             status,
             now,
+            req.method,
+            route,
+            res.operationCode ?? null,
+            res.operationUpstream ?? null,
+            Math.round(performance.now() - started),
+            key,
           );
           if (now > cleanup) {
             db.prepare('DELETE FROM operations WHERE at<?').run(now - 30 * 86400000);
@@ -124,8 +205,9 @@ export function monitor(db) {
         console.warn('操作统计写入失败');
       }
     });
-    return (id) => {
+    return (id, target) => {
       actor = id;
+      draftTarget = target;
     };
   }
   function dashboard(page, logPage, previous) {
@@ -160,14 +242,30 @@ export function monitor(db) {
     const tag = createHash('sha256')
       .update(JSON.stringify(list.map((x) => [x.kind, x.id, x.actor])))
       .digest('hex');
+    const companion = db
+      .prepare(
+        `SELECT count(*) month,count(*) FILTER(WHERE at>=?) today,
+ count(DISTINCT actor) FILTER(WHERE at>=?) users,coalesce(sum(items) FILTER(WHERE at>=?),0) records
+ FROM operations WHERE items IS NOT NULL AND at>=?`,
+      )
+      .get(start, start, start, now - 30 * 86400000);
     const logs = (failed) =>
       db
         .prepare(
-          `SELECT o.id,o.action,o.at,o.status,u.display_name name,o.actor FROM operations o LEFT JOIN users u ON u.id=o.actor WHERE ${failed ? 'status>=400' : 'status<400'} ORDER BY o.id DESC LIMIT 21 OFFSET ?`,
+          `SELECT o.id,CASE WHEN o.method IS NULL AND o.status>=400 AND o.action='转为私密' THEN '管理后台请求' ELSE o.action END action,o.at,o.status,u.display_name name,o.actor,o.method,o.route,o.code,o.upstream,o.elapsed,o.times,o.items FROM operations o LEFT JOIN users u ON u.id=o.actor WHERE ${failed ? 'status>=400 AND o.at>=?' : 'status<400'} ORDER BY o.at DESC,o.id DESC LIMIT 21 OFFSET ?`,
         )
-        .all(failed ? 0 : logPage * 20);
+        .all(...(failed ? [start, 0] : [logPage * 20]));
     return {
       ...metrics,
+      companion,
+      catalogErrors: db
+        .prepare(
+          `SELECT bangumi_id subject,attempts,retry_at retry,CASE WHEN reason LIKE 'Bangumi 请求失败（404）%' THEN '上游条目不可用（404）' WHEN reason LIKE '无法连接%' THEN '连接失败' ELSE '目录更新失败' END reason FROM detail_failures ORDER BY retry_at LIMIT 5`,
+        )
+        .all(),
+      stalledAttempts: db
+        .prepare('SELECT max(attempts) n FROM bangumi_watched_retries WHERE retry_at IS NULL')
+        .get().n,
       now,
       disk: current.disk,
       memory: current.memory,

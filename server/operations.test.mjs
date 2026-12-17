@@ -77,3 +77,47 @@ test('周期刷新仅对连接故障重试一次，遵守上游限流', async ()
   );
   assert.equal(calls, 3);
 });
+
+test('草稿仅同账号、同集、北京时间同日合并，失败单列，旧异常不混入今天', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  for (const name of ['a', 'b'])
+    db.prepare('INSERT INTO users(id,display_name,created_at) VALUES(?,?,?)').run(
+      name,
+      name,
+      '2026-12-16',
+    );
+  const ops = monitor(db);
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-16T15:59:59Z'));
+  function save(actor, ep, statusCode = 200) {
+    let finish;
+    const res = {
+      statusCode,
+      once: (_, cb) => {
+        finish = cb;
+      },
+    };
+    ops.observe(
+      { method: 'PUT' },
+      res,
+      '/api/me/notes/private-note/draft',
+    )(actor, ['episode', 'private-subject', ep]);
+    finish();
+  }
+  save('a', 1);
+  save('a', 1);
+  save('b', 1);
+  save('a', 2);
+  save('a', 1, 409);
+  assert.equal(ops.dashboard(0, 0).errors.length, 1);
+  Date.now.mock.mockImplementation(() => Date.parse('2026-12-16T16:00:01Z'));
+  save('a', 1);
+  const data = ops.dashboard(0, 0);
+  assert.deepEqual(
+    data.logs.map((x) => x.times),
+    [1, 1, 1, 2],
+  );
+  assert.equal(data.errors.length, 0);
+  assert.equal(data.failuresToday, 0);
+  assert.doesNotMatch(JSON.stringify(data), /private-note|private-subject|edit_key/);
+});

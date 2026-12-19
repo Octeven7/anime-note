@@ -144,6 +144,7 @@ export interface CalendarData {
   fetchedAt: string | null;
   warning: string | null;
   sourceTimeZone: string;
+  scheduleFetchedAt?: string | null;
   notice: string;
   items: CalendarItem[];
   otherReleases: {

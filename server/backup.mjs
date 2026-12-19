@@ -1,6 +1,12 @@
 import { upsertSubject, InputError } from './catalog.mjs';
 import { LOCAL_USER_ID, object, string, validateContent, ServiceError } from './personal.mjs';
-import { companionHashParts, companionKeyPattern, recoveredCompanionHash } from './companion.mjs';
+import {
+  companionBatchBytes,
+  companionHashParts,
+  companionKeyPattern,
+  recoveredCompanionHash,
+  validCompanionImage,
+} from './companion.mjs';
 
 const names = [
   'subjects',
@@ -327,7 +333,7 @@ export function restorePersonal(
       check(
         noteMap.has(batch.note_id) &&
           typeof batch.images === 'string' &&
-          batch.images.length <= 5 * 1024 * 1024,
+          batch.images.length <= companionBatchBytes,
         '陪看附件无效',
       );
       let images;
@@ -343,9 +349,7 @@ export function restorePersonal(
             (p) =>
               typeof p?.time === 'string' &&
               /^\d{1,2}:\d{2}(:\d{2})?$/.test(p.time) &&
-              typeof p.image === 'string' &&
-              p.image.length <= 180000 &&
-              /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(p.image),
+              validCompanionImage(p.image),
           ),
         '截图格式',
       );

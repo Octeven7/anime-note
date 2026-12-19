@@ -99,6 +99,22 @@ export class BangumiClient {
     this.queue = (this.pipeline || this.retryCatalogReads ? slot : work).catch(() => {});
     return work;
   }
+  async broadcastData() {
+    // Public bangumi-data feed. Never forward a Bangumi access token or user information.
+    const response = await this.fetch(
+      'https://cdn.jsdelivr.net/npm/bangumi-data@latest/dist/data.json',
+      { redirect: 'error', signal: AbortSignal.timeout(12000) },
+    );
+    if (!response.ok) throw new Error('排程源不可用');
+    const parts = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > 24 * 1024 * 1024) throw new Error('排程数据过大');
+      parts.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(parts).toString('utf8')).items;
+  }
   calendar() {
     return this.request('/calendar');
   }

@@ -112,6 +112,8 @@ const routes = [
   '/api/me/bangumi/:action',
   '/api/me/bangumi/:action/:id',
   '/api/me/account/:action',
+  '/api/me/import/bangumi/preview',
+  '/api/me/import/bangumi/apply',
   '/api/me/import/bangumi/:action',
 ].map((template) => [new RegExp('^' + template.replace(/:\w+/g, '[^/]+') + '$'), template]);
 const actions = [
@@ -122,6 +124,8 @@ const actions = [
   [/\/admin\/dashboard$/, '转为私密'],
   [/\/avatar$/, '头像'],
   [/\/backup\/restore$/, '备份预检或恢复'],
+  [/\/import\/bangumi\/preview$/, '收藏导入预览'],
+  [/\/import\/bangumi\/apply$/, '确认收藏导入'],
   [/\/bangumi\//, 'Bangumi 同步'],
   [/\/notes\/[^/]+\/draft$/, '编辑草稿'],
   [/\/publish$/, '发布笔记'],
@@ -155,13 +159,17 @@ export function monitor(db) {
         read: { ok: 0, total: 0 },
         write: { ok: 0, total: 0 },
         watched: { ok: 0, total: 0 },
+        collection: { ok: 0, total: 0 },
+        rating: { ok: 0, total: 0 },
+        review: { ok: 0, total: 0 },
       };
     return rates;
   }
-  function record(key, ok) {
+  function record(key, ok, status) {
     const row = counters(Date.now())[key];
     row.total++;
     if (ok) row.ok++;
+    else if (Number.isInteger(status)) row.lastFailure = { status, at: Date.now() };
   }
   function observe(req, res, path) {
     let actor = null,
@@ -285,11 +293,19 @@ export function monitor(db) {
       ...metrics,
       rates: structuredClone(counters(now)),
       companion,
+      openFeedback: db.prepare("SELECT count(*) n FROM feedback WHERE status='open'").get().n,
       catalogErrors: db
         .prepare(
           `SELECT bangumi_id subject,attempts,retry_at retry,CASE WHEN reason LIKE 'Bangumi 请求失败（404）%' THEN '上游条目不可用（404）' WHEN reason LIKE '无法连接%' THEN '连接失败' ELSE '目录更新失败' END reason FROM detail_failures ORDER BY retry_at LIMIT 5`,
         )
         .all(),
+      syncQueues: db
+        .prepare(
+          `SELECT (SELECT count(*) FROM bangumi_collection_jobs) collections,
+      (SELECT count(*) FROM bangumi_writes)+(SELECT count(*) FROM bangumi_rating_retries) writes,
+      (SELECT count(*) FROM bangumi_watched_retries WHERE retry_at IS NOT NULL) progress`,
+        )
+        .get(),
       stalledAttempts: db
         .prepare('SELECT max(attempts) n FROM bangumi_watched_retries WHERE retry_at IS NULL')
         .get().n,
@@ -321,7 +337,12 @@ export function monitor(db) {
       errors: logs(true),
     };
   }
-  return { observe, dashboard, onWatched: (ok) => record('watched', ok) };
+  return {
+    observe,
+    dashboard,
+    onDelivery: record,
+    onWatched: (ok, status) => record('watched', ok, status),
+  };
 }
 
 export function restrict(db, { kind, id, actor }) {

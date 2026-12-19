@@ -125,6 +125,9 @@ test('草稿仅同账号、同集、北京时间同日合并，失败单列，�
     read: { ok: 1, total: 2 },
     write: { ok: 4, total: 5 },
     watched: { ok: 1, total: 2 },
+    collection: { ok: 0, total: 0 },
+    rating: { ok: 0, total: 0 },
+    review: { ok: 0, total: 0 },
   });
   Date.now.mock.mockImplementation(() => Date.parse('2026-12-16T16:00:01Z'));
   save('a', 1);
@@ -137,6 +140,13 @@ test('草稿仅同账号、同集、北京时间同日合并，失败单列，�
   assert.equal(data.failuresToday, 0);
   assert.deepEqual(data.rates.write, { ok: 1, total: 1 });
   assert.equal(data.rates.watched.total, 0);
+  ops.onDelivery('review', false, 400);
+  ops.onDelivery('review', true);
+  assert.deepEqual(ops.dashboard(0, 0).rates.review, {
+    ok: 1,
+    total: 2,
+    lastFailure: { at: Date.now(), status: 400 },
+  });
   assert.equal(data.rates.since, Date.parse('2026-12-16T16:00:00Z'));
   assert.doesNotMatch(JSON.stringify(data), /private-note|private-subject|edit_key/);
 });

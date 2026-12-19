@@ -1,6 +1,6 @@
 import { transaction } from './database.mjs';
 import { createServer } from 'node:http';
-import { importCompanion, companionImages } from './companion.mjs';
+import { importCompanion, companionImages, companionBatchBytes } from './companion.mjs';
 import {
   searchCatalog,
   searchCompanionCatalog,
@@ -55,6 +55,7 @@ import { accountEmailService } from './auth-email.mjs';
 import * as community from './community.mjs';
 
 import { monitor, avatarPng, restrict } from './operations.mjs';
+import * as messages from './messages.mjs';
 const MAX_BODY = 4096;
 const AUTH_BODY = 16 * 1024;
 const AUTH_ERROR_CODES = new Set([
@@ -78,6 +79,12 @@ const AUTH_ERROR_CODES = new Set([
   'RATE_LIMITED',
   'HOST_FORBIDDEN',
   'IMPORT_PREVIEW_STALE',
+  'BGM_USER_MISSING',
+  'BGM_PAGE_MISSING',
+  'BGM_LINK_MISSING',
+  'BGM_THROTTLED',
+  'IMPORT_BUSY',
+  'IMPORT_CAPACITY',
   'EPISODE_ALREADY_WATCHED',
 ]);
 
@@ -120,6 +127,7 @@ export function createApp({
   authOptions,
   bangumiOptions,
   emailOptions,
+  releaseNotes,
 }) {
   const runtime = completeRuntimeConfig(config);
   const ops = runtime.mode === 'invite' ? monitor(db) : null;
@@ -136,11 +144,17 @@ export function createApp({
   const bangumiConnection = bangumiConnectionService(db, {
     ...bangumiOptions,
     onWatched: ops?.onWatched,
+    onDelivery: ops?.onDelivery,
     origin: runtime.appOrigin,
   });
   const restores = restoreQueue(db, bangumiConnection);
   const bangumiImport = bangumiImportService(db, client, bangumiConnection);
   const poster = posterService(db, posterOptions);
+  try {
+    messages.syncReleaseNotes(db, releaseNotes ?? messages.loadReleaseNotes());
+  } catch (error) {
+    console.error(`Release notes skipped: ${error.message}`);
+  }
   let cleanupTimer;
   const send = (res, status, data, headers = {}) => {
     if (status >= 400) {
@@ -565,6 +579,82 @@ export function createApp({
             return;
           }
         }
+        if (url.pathname === '/api/me/announcements') {
+          if (req.method === 'GET') {
+            send(res, 200, messages.announcements(db, me.userId));
+            return;
+          }
+          if (req.method === 'PUT') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            send(res, 200, messages.markAnnouncements(db, me.userId, body));
+            return;
+          }
+        }
+        if (url.pathname === '/api/me/feedback') {
+          if (runtime.mode === 'local')
+            throw new ServiceError(
+              403,
+              '本机模式无法提交反馈，请在正式站登录后提交',
+              'FEATURE_DISABLED',
+            );
+          if (req.method === 'GET') {
+            send(res, 200, messages.myFeedback(db, me.userId));
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readPersonalJson(req, me, 16 * 1024);
+            send(
+              res,
+              201,
+              messages.submitFeedback(db, me.userId, body, {
+                userAgent: req.headers['user-agent'],
+              }),
+            );
+            return;
+          }
+        }
+        const adminMessage = url.pathname.match(
+          /^\/api\/me\/admin\/(announcements|feedback)(?:\/((?:ann|fb)_[a-f0-9-]{36}|release-v\d+\.\d+\.\d+))?$/,
+        );
+        if (adminMessage) {
+          if (!requireAdmin(req, res)) return;
+          const [, resource, itemId] = adminMessage;
+          if (req.method === 'GET' && !itemId) {
+            send(
+              res,
+              200,
+              resource === 'feedback'
+                ? messages.adminFeedback(db, url.searchParams)
+                : messages.adminAnnouncements(db),
+            );
+            return;
+          }
+          if (req.method === 'POST' && !itemId && resource === 'announcements') {
+            const body = await readPersonalJson(req, me, 64 * 1024);
+            revalidateAdmin(req);
+            send(res, 201, messages.createAnnouncement(db, body));
+            return;
+          }
+          if (req.method === 'PUT' && itemId) {
+            const body = await readPersonalJson(req, me, 64 * 1024);
+            revalidateAdmin(req);
+            send(
+              res,
+              200,
+              resource === 'feedback'
+                ? messages.updateFeedback(db, itemId, body)
+                : messages.updateAnnouncement(db, itemId, body),
+            );
+            return;
+          }
+          if (req.method === 'DELETE' && itemId && resource === 'announcements') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            object(body, []);
+            send(res, 200, messages.deleteAnnouncement(db, itemId));
+            return;
+          }
+        }
         if (req.method === 'POST' && url.pathname === '/api/me/share-card') {
           if (!runtime.shareCardsEnabled)
             throw new ServiceError(403, '分享卡片暂未开放', 'FEATURE_DISABLED');
@@ -796,7 +886,7 @@ export function createApp({
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/me/companion') {
-          const body = await readPersonalJson(req, me, 5 * 1024 * 1024);
+          const body = await readPersonalJson(req, me, companionBatchBytes);
           send(
             res,
             201,
@@ -1213,7 +1303,9 @@ export function createApp({
         send(res, status, {
           error: status === 500 ? '服务器内部错误' : error.message,
           ...(code ? { code } : {}),
-          ...(error instanceof UpstreamError ? { upstreamStatus: error.upstreamStatus } : {}),
+          ...(Number.isInteger(error.upstreamStatus)
+            ? { upstreamStatus: error.upstreamStatus }
+            : {}),
         });
       }
     },

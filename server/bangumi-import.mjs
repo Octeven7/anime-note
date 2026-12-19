@@ -18,6 +18,27 @@ const statuses = [null, 'wish', 'done', 'doing', 'hold', 'dropped'];
 const fields = ['collection', 'rating', 'comment'];
 const previewLifetime = 15 * 60_000;
 
+// Only retry reads; never repeat a write on an ambiguous response.
+async function readPage(work, signal) {
+  try {
+    return await work();
+  } catch (e) {
+    const status = e.upstreamStatus ?? e.status;
+    const transient = !status || status >= 500 || status === 429;
+    const wait = Math.max(400, (e.retryAt || 0) - Date.now());
+    if (!transient || signal.aborted || wait > 3000 || (status === 429 && !e.retryAt)) throw e;
+    await delay(wait, undefined, { signal });
+    return work();
+  }
+}
+function sourceName(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  return (
+    /^(?:https?:\/\/)?(?:www\.)?(?:bgm\.tv|bangumi\.tv|chii\.in)\/user\/([a-z0-9_-]{1,64})\/?(?:[?#].*)?$/i.exec(
+      raw,
+    )?.[1] ?? raw.replace(/^@/, '')
+  );
+}
 async function loadCollections(loadPage, includePrivate) {
   const items = new Map();
   let total;
@@ -27,7 +48,34 @@ async function loadCollections(loadPage, includePrivate) {
     try {
       page = await loadPage(offset);
     } catch (error) {
-      if (error.upstreamStatus === 404) throw new ServiceError(404, 'Bangumi 用户不存在');
+      const status = error.upstreamStatus ?? error.status;
+      if (status === 404 || status === 429) {
+        const missing = status === 404;
+        const failure = new ServiceError(
+          missing ? (includePrivate || offset ? 502 : 422) : 429,
+          missing
+            ? offset
+              ? '收藏列表读取中断，请重新预览'
+              : includePrivate
+                ? '未找到绑定账号的收藏，请检查授权'
+                : '未找到 Bangumi 用户，请填写个人主页地址、用户名或数字 UID，不要填写昵称'
+            : 'Bangumi 暂时限制读取，请稍后再试',
+          missing
+            ? offset
+              ? 'BGM_PAGE_MISSING'
+              : includePrivate
+                ? 'BGM_LINK_MISSING'
+                : 'BGM_USER_MISSING'
+            : 'BGM_THROTTLED',
+          {
+            retryAfter: missing
+              ? null
+              : Math.max(1, Math.ceil(((error.retryAt || Date.now() + 60000) - Date.now()) / 1000)),
+          },
+        );
+        failure.upstreamStatus = status;
+        throw failure;
+      }
       throw error;
     }
     if (!Array.isArray(page?.data) || !Number.isSafeInteger(page.total) || page.total < 0)
@@ -234,9 +282,13 @@ async function exactEpisodes(account, subjectId, signal) {
   let total;
   do {
     signal.throwIfAborted();
-    const page = await account.request(
-      `/v0/users/-/collections/${subjectId}/episodes?limit=100&offset=${items.size}`,
-      { signal },
+    const page = await readPage(
+      () =>
+        account.request(
+          `/v0/users/-/collections/${subjectId}/episodes?limit=100&offset=${items.size}`,
+          { signal },
+        ),
+      signal,
     );
     if (!Array.isArray(page?.data) || !Number.isSafeInteger(page.total) || page.total < 0)
       throw new UpstreamError('Bangumi 章节收藏格式无效');
@@ -256,13 +308,24 @@ async function exactEpisodes(account, subjectId, signal) {
 
 export function bangumiImportService(db, client, connection) {
   const plans = new Map();
-  const busy = new Set();
-  async function exclusive(userId, work) {
-    if (busy.has(userId) || busy.size >= 3)
-      throw new ServiceError(429, '有导入正在处理，请稍后重试', 'RATE_LIMITED');
-    busy.add(userId);
+  const busy = new Map();
+  async function exclusive(userId, key, revalidate, work) {
+    const running = busy.get(userId);
+    if (running) {
+      if (running.key !== key)
+        throw new ServiceError(409, '另一项导入正在进行，请等它完成后再操作', 'IMPORT_BUSY');
+      const result = await running.task;
+      revalidate();
+      return result;
+    }
+    if (busy.size >= 3)
+      throw new ServiceError(429, '导入队列已满，请稍后重试', 'IMPORT_CAPACITY', {
+        retryAfter: 15,
+      });
+    const task = Promise.resolve().then(work);
+    busy.set(userId, { key, task });
     try {
-      return await work();
+      return await task;
     } finally {
       busy.delete(userId);
     }
@@ -278,53 +341,78 @@ export function bangumiImportService(db, client, connection) {
       object(input, ['username', 'authorized']);
       if (input.authorized !== undefined && typeof input.authorized !== 'boolean')
         throw new InputError('无效导入来源');
-      const publicUsername = typeof input.username === 'string' ? input.username.trim() : '';
+      const publicUsername = sourceName(input.username);
       if (!input.authorized && !/^[a-z\d_-]{1,64}$/i.test(publicUsername))
         throw new InputError('请输入 Bangumi 用户名或数字 UID');
-      return exclusive(userId, async () => {
-        const signal = AbortSignal.timeout(65_000);
-        const account = input.authorized ? await connection.linkedAccount(userId) : null;
-        const username = account?.username ?? publicUsername;
-        let items;
-        try {
-          items = await loadCollections((offset) => {
-            if (!account) return client.publicAnimeCollections(username, offset, signal);
-            return account.request(
-              `/v0/users/${encodeURIComponent(username)}/collections?subject_type=2&limit=50&offset=${offset}`,
-              { signal },
+      return exclusive(
+        userId,
+        input.authorized ? 'authorized' : 'public:' + publicUsername,
+        revalidate,
+        async () => {
+          const signal = AbortSignal.timeout(65_000);
+          const account = input.authorized ? await connection.linkedAccount(userId) : null;
+          const username = account?.username ?? publicUsername;
+          let items;
+          try {
+            let lookup = username;
+            items = await loadCollections(
+              (offset) =>
+                readPage(async () => {
+                  if (!account) return client.publicAnimeCollections(username, offset, signal);
+                  const request = () =>
+                    account.request(
+                      `/v0/users/${encodeURIComponent(lookup)}/collections?subject_type=2&limit=50&offset=${offset}`,
+                      { signal },
+                    );
+                  try {
+                    return await request();
+                  } catch (error) {
+                    if (
+                      offset !== 0 ||
+                      error.status !== 404 ||
+                      !account.userId ||
+                      lookup === String(account.userId)
+                    )
+                      throw error;
+                    account.current();
+                    lookup = String(account.userId);
+                    return request();
+                  }
+                }, signal),
+              Boolean(account),
             );
-          }, Boolean(account));
-        } catch (error) {
-          if (signal.aborted)
-            throw new ServiceError(504, '读取 Bangumi 收藏超时，未生成预览，请稍后重试');
-          throw error;
-        }
-        revalidate();
-        account?.current();
-        const entries = items.map((item) => {
-          item.authorized = Boolean(account);
-          const context = inspect(db, userId, item);
-          return { item, row: publicRow(item, context), snapshot: snapshot(context) };
-        });
-        const token = randomUUID();
-        const time = Date.now();
-        for (const [owner, plan] of plans) if (plan.expires <= time) plans.delete(owner);
-        plans.delete(userId);
-        if (plans.size >= 24) plans.delete(plans.keys().next().value);
-        plans.set(userId, {
-          token,
-          username,
-          entries,
-          bangumiId: account?.userId,
-          expires: time + previewLifetime,
-        });
-        return {
-          token,
-          username,
-          authorized: Boolean(account),
-          rows: entries.map(({ row }) => row),
-        };
-      });
+          } catch (error) {
+            if (signal.aborted)
+              throw new ServiceError(504, '读取 Bangumi 收藏超时，未生成预览，请稍后重试');
+            throw error;
+          }
+          revalidate();
+          account?.current();
+          const entries = items.map((item) => {
+            item.authorized = Boolean(account);
+            const context = inspect(db, userId, item);
+            return { item, row: publicRow(item, context), snapshot: snapshot(context) };
+          });
+          const token = randomUUID();
+          const time = Date.now();
+          for (const [owner, plan] of plans) if (plan.expires <= time) plans.delete(owner);
+          plans.delete(userId);
+          if (plans.size >= 24) plans.delete(plans.keys().next().value);
+          plans.set(userId, {
+            token,
+            username,
+            entries,
+            bangumiId: account?.userId,
+            expires: time + previewLifetime,
+          });
+          return {
+            token,
+            username,
+            authorized: Boolean(account),
+            rows: entries.map(({ row }) => row),
+          };
+        },
+      );
     },
     async apply(userId, input, revalidate) {
       object(input, [
@@ -348,7 +436,7 @@ export function bangumiImportService(db, client, connection) {
             !input.episodeSubjects.every((id) => Number.isSafeInteger(id) && id > 0)))
       )
         throw new InputError('无效导入选项');
-      return exclusive(userId, async () => {
+      return exclusive(userId, 'apply:' + JSON.stringify(input), revalidate, async () => {
         const plan = currentPlan(userId, input.token);
         const account = plan.bangumiId ? await connection.linkedAccount(userId) : null;
         if (account && account.userId !== plan.bangumiId)

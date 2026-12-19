@@ -18,7 +18,8 @@ class App : Form {
     static readonly string Profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DangoPotPlayer");
     #endif
     static readonly HttpClient Client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){Timeout=TimeSpan.FromSeconds(10)};
-    readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=8000000};
+    // One import can carry 25 JPEG data URLs of up to 512,000 characters each.
+    readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=16*1024*1024};
     readonly Player player=new Player();
     readonly Timer poll=new Timer{Interval=1100};
     readonly WebView2 panel=new WebView2{Dock=DockStyle.Fill};
@@ -26,6 +27,7 @@ class App : Form {
     Form browser;
     CoreWebView2Environment env;
     int hotkey, hotMods, hotCode;
+    bool fullHD;
     string shortcut, last;
     bool capturing, nearEnd, mini, pinBeforeMini;
     float scale=1;
@@ -129,16 +131,22 @@ class App : Form {
         var r=mini?fullBounds:(WindowState==FormWindowState.Normal?Bounds:RestoreBounds);
         try { Directory.CreateDirectory(Profile); File.WriteAllText(BoundsFile,r.X+","+r.Y+","+r.Width+","+r.Height); } catch(Exception) {}
     }
+    int miniRadius=18;
+    bool miniPill;
     void Round(){
-        int r=(int)(36*scale);
+        // 药丸形直接用窗口实际高度做圆角直径，和网页里的 999px 圆角一致
+        int r=miniPill?Height:(int)Math.Round(2*miniRadius*scale);
         var handle=CreateRoundRectRgn(0,0,Width+1,Height+1,r,r);
         if(handle==IntPtr.Zero) return;
         try { Region=Region.FromHrgn(handle); }
         finally { DeleteObject(handle); }
     }
-    void Mode(string mode,int width,int height){
+    void Mode(string mode,int width,int height,int radius){
         if(mode=="mini"){
-            var size=new Size((int)(Math.Max(320,Math.Min(width,640))*scale),(int)(Math.Max(48,Math.Min(height,240))*scale));
+            miniRadius=Math.Max(0,Math.Min(radius,height/2));
+            // 向上取整：截断会让网页可用高度比内容少零点几像素，底边被裁掉
+            var size=new Size((int)Math.Ceiling(Math.Max(320,Math.Min(width,640))*scale),(int)Math.Ceiling(Math.Max(48,Math.Min(height,240))*scale));
+            miniPill=radius*2>=height;
             if(!mini){
                 if(WindowState!=FormWindowState.Normal) WindowState=FormWindowState.Normal;
                 fullBounds=Bounds; pinBeforeMini=TopMost; mini=true;
@@ -176,7 +184,7 @@ class App : Form {
             var name=player.Name;
             var seconds=player.Time/1000;
             string image="";
-            try { image=await player.Frame(); } catch(System.ComponentModel.Win32Exception) {} catch(IOException) {}
+            try { image=await player.Frame(fullHD); } catch(System.ComponentModel.Win32Exception) {} catch(IOException) {}
             Send(new{type="capture",playback,name,seconds,image});
         } catch(Exception e){ Send(new{type="error",error=e.Message}); }
         finally { capturing=false; }
@@ -233,13 +241,14 @@ class App : Form {
 #endif
                 case "ready": Bind(m["mods"],m["code"]); Inspect(true); poll.Start(); break;
                 case "bind": Bind(m["mods"],m["code"]); break;
+                case "quality": fullHD=(int)m["value"]==1080; break;
                 case "capture": TakeFrame(); break;
                 case "show": if(WindowState==FormWindowState.Minimized) WindowState=FormWindowState.Normal; Activate(); break;
                 case "pin":
                     var want=m.ContainsKey("value")?(bool)m["value"]:!TopMost;
                     if(mini) pinBeforeMini=want; else TopMost=want;
                     Send(new{type="pin",value=mini||TopMost}); break;
-                case "mode": Mode((string)m["mode"],m.ContainsKey("width")?(int)m["width"]:440,m.ContainsKey("height")?(int)m["height"]:58); break;
+                case "mode": Mode((string)m["mode"],m.ContainsKey("width")?(int)m["width"]:440,m.ContainsKey("height")?(int)m["height"]:58,m.ContainsKey("radius")?(int)m["radius"]:18); break;
                 case "drag": if(mini){ ReleaseCapture(); SendMessage(Handle,0xA1,2,0); } break;
                 case "folder": Directory.CreateDirectory(Profile); System.Diagnostics.Process.Start("explorer.exe","\""+Profile+"\""); break;
                 case "yield": if(player.Window!=IntPtr.Zero && IsWindow(player.Window)) SetForegroundWindow(player.Window); break;

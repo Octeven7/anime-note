@@ -88,16 +88,30 @@
       bilibili || biliVideo ? location.origin + location.pathname + (part ? '#' + part : '') : '';
     return { ...parsed, key, selected: part ? part + ':' + (selected || '') : selected };
   }
-  function jpeg(v) {
+  function jpeg(v, quality) {
     try {
-      if (v.mediaKeys) return '';
+      if (v.mediaKeys || !v.videoWidth || !v.videoHeight) return '';
+      const hd = quality === 1080;
+      const landscape = v.videoWidth >= v.videoHeight;
+      const long = hd ? 1920 : 1280;
+      const short = hd ? 1080 : 720;
+      const scale = Math.min(
+        1,
+        (landscape ? long : short) / v.videoWidth,
+        (landscape ? short : long) / v.videoHeight,
+      );
       const c = document.createElement('canvas');
-      c.width = Math.min(v.videoWidth, 720);
-      c.height = Math.max(1, Math.round((v.videoHeight * c.width) / v.videoWidth));
-      if (c.height > 960) return '';
-      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-      const data = c.toDataURL('image/jpeg', 0.68);
-      return data.length <= 180000 ? data : '';
+      c.width = Math.max(1, Math.round(v.videoWidth * scale));
+      c.height = Math.max(1, Math.round(v.videoHeight * scale));
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      // Re-encode the same frame for busy scenes without seeking or changing dimensions.
+      for (const q of [hd ? 0.92 : 0.88, 0.82, 0.68, 0.5, 0.3, 0.15]) {
+        const data = c.toDataURL('image/jpeg', q);
+        if (data.startsWith('data:image/jpeg;base64,') && data.length <= 512000) return data;
+      }
+      return '';
     } catch {
       return '';
     }
@@ -190,7 +204,7 @@
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
     return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, '0')).join('');
   }
-  async function mark() {
+  async function mark(quality) {
     const v = videos()[0];
     if (!v || !Number.isFinite(v.currentTime)) throw Error('当前页未找到可读取的视频');
     const meta = info(),
@@ -205,7 +219,7 @@
         id: crypto.randomUUID(),
         seconds: Math.floor(v.currentTime),
         text: '',
-        image: jpeg(v),
+        image: jpeg(v, quality),
       };
     const playback = await videoFingerprint(v, meta);
     const result = await chrome.runtime.sendMessage({ type: 'add', id, meta, row, playback });
@@ -215,7 +229,7 @@
     }
     if (result?.sealed) {
       batch = undefined;
-      return mark();
+      return mark(quality);
     }
     if (!result?.ok) throw Error(result?.error || '保存失败');
     if (result.imageDropped) {
@@ -252,7 +266,7 @@
       return true;
     }
     if (msg.type === 'mark') {
-      mark().then(
+      mark(msg.quality).then(
         () => respond({ ok: true }),
         (e) => {
           notice(e.message);

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
@@ -327,15 +327,33 @@ type Shelf = Page<
     nextEpisode?: { id: string; sort: number; name: string; name_cn: string } | null;
   }
 > & { counts?: Record<string, number> };
+// 「在看」是默认标签，「全部」放在最后。
 const STATUSES: [string, string][] = [
-  ['', '全部'],
   ['doing', '在看'],
   ['wish', '想看'],
   ['done', '看完'],
   ['hold', '搁置'],
   ['dropped', '弃番'],
+  ['', '全部'],
 ];
-const STATUS_LABEL = Object.fromEntries(STATUSES.slice(1)) as Record<string, string>;
+const STATUS_LABEL = Object.fromEntries(STATUSES.filter(([v]) => v)) as Record<string, string>;
+
+/**
+ * 书架筛选写在地址里（#/library?status=done&page=2），从作品页返回或刷新时回到原来的标签。
+ * 没有 status 时默认「在看」；在看为空而书架有其他作品时显示全部。
+ */
+export function readShelfQuery(query: string) {
+  const params = new URLSearchParams(query);
+  const raw = params.get('status');
+  const status = raw === 'all' ? '' : raw && STATUSES.some(([v]) => v && v === raw) ? raw : null;
+  const page = Math.max(1, parseInt(params.get('page') || '', 10) || 1);
+  return { status, page };
+}
+export function shelfUrl(status: string, page: number) {
+  const params = new URLSearchParams({ status: status || 'all' });
+  if (page > 1) params.set('page', String(page));
+  return `#/library?${params}`;
+}
 
 /**
  * 书架进度。总集数未知时返回 percent: null，界面显示“总集数未知”，
@@ -423,20 +441,38 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
 
 export default function NotesPage({
   mode,
+  query = '',
   revision,
   onChanged,
   onEdit,
 }: {
   mode: 'library' | 'notes' | 'reviews';
+  query?: string;
   revision: number;
   onChanged: () => void;
   onEdit: (n: Note) => void;
 }) {
   const account = useAccount();
-  const [status, setStatus] = useState(''),
-    [page, setPage] = useState(1),
+  const [filter, setFilter] = useState(() => readShelfQuery(query)),
+    [doingEmpty, setDoingEmpty] = useState(false),
     // 对话框放在书架列表外面：保存后书架重新加载，对话框不随列表卸载，用户能看到结果。
     [quick, setQuick] = useState<ShelfItem | null>(null);
+  const status = filter.status ?? (doingEmpty ? '' : 'doing'),
+    page = filter.page;
+  // 点顶部导航「追番」等地址变化时重新读取筛选；标签切换用 replaceState，不触发这里。
+  useEffect(() => {
+    if (mode !== 'library') return;
+    const changed = () => {
+      const [path, q = ''] = location.hash.slice(1).split('?');
+      if (path === '/library') setFilter(readShelfQuery(q));
+    };
+    window.addEventListener('hashchange', changed);
+    return () => window.removeEventListener('hashchange', changed);
+  }, [mode]);
+  function choose(nextStatus: string, nextPage: number) {
+    setFilter({ status: nextStatus, page: nextPage });
+    history.replaceState(history.state, '', shelfUrl(nextStatus, nextPage));
+  }
   const result = useRemote<Shelf>(
     `${mode}:${status}:${page}:${revision}`,
     (signal, ctx) =>
@@ -449,6 +485,9 @@ export default function NotesPage({
     usePersonalScope(),
   );
   const counts = result.data?.counts;
+  useEffect(() => {
+    if (filter.status === null && !doingEmpty && counts && counts.doing === 0) setDoingEmpty(true);
+  }, [filter.status, doingEmpty, counts]);
   const all = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : null;
   return (
     <section className="library-page">
@@ -491,10 +530,7 @@ export default function NotesPage({
                 type="button"
                 aria-pressed={status === value}
                 key={value}
-                onClick={() => {
-                  setStatus(value);
-                  setPage(1);
-                }}
+                onClick={() => choose(value, 1)}
               >
                 {label}
                 {(value ? counts?.[value] : all) != null && (
@@ -523,14 +559,18 @@ export default function NotesPage({
           )}
           {(result.data?.total || 0) > 24 && (
             <div className="pagination">
-              <Button variant="outline" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>
+              <Button
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() => choose(status, page - 1)}
+              >
                 上一页
               </Button>
               <span>共 {result.data?.total || 0} 部</span>
               <Button
                 variant="outline"
                 disabled={page * 24 >= (result.data?.total || 0)}
-                onClick={() => setPage((n) => n + 1)}
+                onClick={() => choose(status, page + 1)}
               >
                 下一页
               </Button>

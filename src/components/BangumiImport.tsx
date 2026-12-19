@@ -110,6 +110,7 @@ export function BangumiImport({
   }
 
   async function loadPreview(authorized: boolean, retryEpisodes: number[] = []) {
+    if (busy) return;
     setBusy('preview');
     setError('');
     setPreview(null);
@@ -137,6 +138,7 @@ export function BangumiImport({
   }
 
   async function apply(plan: Preview) {
+    if (busy) return;
     setBusy('apply');
     setError('');
     try {
@@ -170,7 +172,7 @@ export function BangumiImport({
       <p className="side-sub">先预览再导入，短评保存为私密总评。</p>
       <form className="bangumi-import-form" onSubmit={load}>
         <label className="login-field">
-          Bangumi 用户名或数字 UID
+          Bangumi 个人主页链接、用户名或数字 UID
           <input
             value={username}
             onChange={(e) => {
@@ -180,7 +182,7 @@ export function BangumiImport({
               setError('');
             }}
             required
-            maxLength={64}
+            maxLength={256}
             autoCapitalize="none"
             spellCheck={false}
             disabled={!!busy}

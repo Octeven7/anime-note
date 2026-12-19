@@ -477,6 +477,36 @@ kbd {
 .workspace .mark {
   margin-top: 2px;
 }
+.quality {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 800;
+}
+.quality > span {
+  margin-right: auto;
+}
+.quality button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 2px solid rgb(var(--line));
+  border-radius: var(--radius-sm);
+  background: rgb(var(--surface-2));
+}
+.quality button[aria-pressed='true'] {
+  border-color: rgb(var(--outline));
+  background: var(--yellow);
+  color: var(--on-sticker);
+}
+.quality small {
+  background: var(--pink-soft);
+  color: var(--on-sticker);
+  padding: 1px 5px;
+  border-radius: 6px;
+}
 .record {
   display: flex;
   flex-direction: column;

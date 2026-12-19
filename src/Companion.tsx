@@ -130,7 +130,7 @@ export function CompanionImport({
         return;
       if (m.type === 'ack' && synced && m.ok) {
         const target = '#/subject/' + synced.subjectId + '?note=' + synced.id;
-        if (synced.subjectId === subjectId) history.replaceState(null, '', target);
+        if (synced.subjectId === subjectId) history.replaceState(history.state, '', target);
         else location.replace(target);
         return;
       }

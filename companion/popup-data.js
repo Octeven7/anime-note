@@ -173,6 +173,7 @@
       `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><defs><linearGradient id="g" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue} 70% 72%)"/><stop offset="1" stop-color="hsl(${hue + 50} 60% 45%)"/></linearGradient></defs><rect width="320" height="180" fill="url(#g)"/><circle cx="250" cy="52" r="26" fill="#fff8" /><text x="16" y="164" font-family="sans-serif" font-size="18" font-weight="700" fill="#fff">${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}</text></svg>`,
     );
   const mock = {
+    captureQuality: 720,
     focus: false,
     page: empty
       ? { host: 'www.example.com', enabled: false, detected: false, parsed: null }
@@ -274,6 +275,7 @@
       .reverse();
     return {
       focus: !!data.focus,
+      captureQuality: data.captureQuality === 1080 ? 1080 : 720,
 
       page: {
         host,
@@ -331,6 +333,12 @@
       }
       await sleep(220, signal);
       return mockEpisodes(subjectId);
+    },
+    async setCaptureQuality(value) {
+      const captureQuality = value === 1080 ? 1080 : 720;
+      if (live) return chrome.storage.local.set({ captureQuality });
+      mock.captureQuality = captureQuality;
+      emit();
     },
     async setFocus(value) {
       if (live) return chrome.storage.local.set({ focus: value });

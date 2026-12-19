@@ -88,7 +88,71 @@ export function currentSeason(date = new Date()) {
     quarter: Math.ceil(Number(parts.find((p) => p.type === 'month').value) / 3),
   };
 }
+// bangumi-data broadcast uses ISO 8601 repeating intervals. A premiere alone is not a weekly schedule.
+export function weeklySlots(entries, now = Date.now()) {
+  const slots = {};
+  for (const item of entries) {
+    const match = /^R\/(.+(?:Z|[+-]\d\d:\d\d))\/P7D$/.exec(item?.broadcast);
+    if (!match || !Array.isArray(item.sites)) continue;
+    const start = Date.parse(match[1]);
+    if (
+      !Number.isFinite(start) ||
+      start > now + 7 * 86400000 ||
+      Date.parse(item.end) < now - 7 * 86400000
+    )
+      continue;
+    const jst = new Date(start + 9 * 3600000);
+    for (const site of item.sites) {
+      const id = Number(site?.id);
+      if (
+        site?.site !== 'bangumi' ||
+        !Number.isSafeInteger(id) ||
+        id <= 0 ||
+        slots[id]?.start >= start
+      )
+        continue;
+      slots[id] = {
+        weekday: jst.getUTCDay() || 7,
+        time: jst.toISOString().slice(11, 16),
+        start,
+        end: Date.parse(item.end) || null,
+      };
+    }
+  }
+  return slots;
+}
+
 export function calendarService(db, client) {
+  let slotJob,
+    nextTry = 0;
+  async function times(force) {
+    const read = () => db.prepare("SELECT * FROM calendar_cache WHERE key='weekly-v1'").get();
+    let saved = read();
+    if (
+      client.broadcastData &&
+      Date.now() >= nextTry &&
+      (force || !saved || Date.now() - Date.parse(saved.fetched_at) > 86400000)
+    ) {
+      slotJob ??= Promise.resolve()
+        .then(async () => {
+          const values = weeklySlots(await client.broadcastData());
+          if (!Object.keys(values).length) throw new Error('空排程');
+          db.prepare(
+            "INSERT INTO calendar_cache VALUES('weekly-v1',?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at",
+          ).run(JSON.stringify(values), new Date().toISOString());
+        })
+        .catch(() => {
+          nextTry = Date.now() + 900000;
+        })
+        .finally(() => {
+          slotJob = null;
+        });
+      await slotJob;
+      saved = read();
+    }
+    if (!saved || Date.now() - Date.parse(saved.fetched_at) > 7 * 86400000) return null;
+    return { slots: JSON.parse(saved.payload), at: saved.fetched_at };
+  }
   let pending = null;
   let retryAfter = 0;
   return async function getCalendar(p, { userId = null } = {}) {
@@ -120,7 +184,11 @@ export function calendarService(db, client) {
     if (live) {
       const cachedSeason = cached && currentSeason(new Date(cached.fetched_at));
       const hasCurrentCache = cachedSeason?.year === year && cachedSeason.quarter === quarter;
-      if (p.get('refresh') === 'true' || (!hasCurrentCache && Date.now() >= retryAfter)) {
+      if (
+        p.get('refresh') === 'true' ||
+        ((!hasCurrentCache || Date.now() - Date.parse(cached.fetched_at) > 86400000) &&
+          Date.now() >= retryAfter)
+      ) {
         try {
           if (!pending)
             pending = client
@@ -128,6 +196,7 @@ export function calendarService(db, client) {
               .then((payload) => {
                 if (
                   !Array.isArray(payload) ||
+                  !payload.some((d) => d?.items?.length) ||
                   payload.some(
                     (d) =>
                       !Number.isInteger(d.weekday?.id) ||
@@ -200,6 +269,7 @@ export function calendarService(db, client) {
     const collectionFor = db.prepare(
       'SELECT status FROM collections WHERE user_id=? AND subject_id=?',
     );
+    const schedule = mode === 'calendar' ? await times(p.get('refresh') === 'true') : null;
     const items = [];
     for (const s of sourceRows) {
       if (animeCategory(s.platform)?.code === 'movie' || nonWeekly.has(s.id)) continue;
@@ -212,11 +282,24 @@ export function calendarService(db, client) {
       let time = null;
       const info = (source && JSON.parse(source.payload).infobox) || [];
       const archivedInfo = archive ? JSON.parse(archive.fields) : [];
+      let weekday = s.weekday,
+        timeSource = null;
       if (mode === 'calendar') {
-        const value = [...info, ...archivedInfo].find((f) => f.key === '放送时间')?.value;
-        if (typeof value === 'string') {
-          const match = value.match(/(?:^|\s)([0-2]?\d):([0-5]\d)/);
-          if (match && Number(match[1]) < 30) time = `${match[1].padStart(2, '0')}:${match[2]}`;
+        const slot = schedule?.slots[s.bangumi_id];
+        if (slot && (!slot.end || slot.end >= Date.now() - 7 * 86400000)) {
+          time = slot.time;
+          weekday = slot.weekday;
+          timeSource = 'bangumi-data';
+        } else {
+          for (const f of [...info, ...archivedInfo]) {
+            if (f.key !== '放送时间' || typeof f.value !== 'string') continue;
+            const match = f.value.normalize('NFKC').match(/(?:^|[^0-9])([0-2]?\d):([0-5]\d)(?!\d)/);
+            if (match) {
+              time = match[1].padStart(2, '0') + ':' + match[2];
+              timeSource = 'Bangumi';
+              break;
+            }
+          }
         }
       }
       const latest = db
@@ -243,7 +326,8 @@ export function calendarService(db, client) {
         bangumiId: s.bangumi_id,
         title: s.name_cn || s.name,
         image: s.image_url,
-        weekday: s.weekday,
+        weekday,
+        timeSource,
         time,
         collection,
         totalEpisodes: declaredEpisodeCount(info, archivedInfo),
@@ -258,6 +342,7 @@ export function calendarService(db, client) {
       mode,
       fetchedAt: mode === 'calendar' ? cached.fetched_at : null,
       warning,
+      scheduleFetchedAt: schedule?.at ?? null,
       sourceTimeZone: 'Asia/Tokyo',
       items,
       otherReleases: only
@@ -265,7 +350,7 @@ export function calendarService(db, client) {
         : releases,
       notice:
         mode === 'calendar'
-          ? '每周放送来自 Bangumi。章节按已收录的播出日期显示。'
+          ? '每周放送来自 Bangumi，时刻按所选时区显示。'
           : '历史/其他季度按首播日期归类，不代表当时实际每周播出安排。',
     };
   };

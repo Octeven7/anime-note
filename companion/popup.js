@@ -312,7 +312,38 @@ function workspaceCard() {
       ),
     ),
     ui.picking ? pickBlock() : [recordBlock(), bindingBlock()],
+    ui.picking ? null : qualityPicker(),
     markButton(),
+  );
+}
+
+function qualityPicker() {
+  return h(
+    'div',
+    {
+      class: 'quality',
+      role: 'group',
+      'aria-label': '截图画质',
+      title: '仅影响新截图，最高以视频源为准',
+    },
+    h('span', null, '截图画质'),
+    [720, 1080].map((quality) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          'aria-pressed': String(data.captureQuality === quality),
+          disabled: !!ui.busy,
+          onclick: () =>
+            act('quality', async () => {
+              await S.setCaptureQuality(quality);
+              toast('新截图最高 ' + quality + 'p，以视频源为准');
+            }),
+        },
+        quality + 'p',
+        quality === 1080 ? h('small', null, '限免') : null,
+      ),
+    ),
   );
 }
 

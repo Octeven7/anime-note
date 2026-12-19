@@ -1,6 +1,15 @@
 (async () => {
   const log = (value) => sendNative({ type: 'test', value });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function dimensions(row, label) {
+    const image = new Image();
+    image.src = row.image;
+    await image.decode();
+    const size = [image.naturalWidth, image.naturalHeight];
+    log(label + ' ' + size.join('x'));
+    if (row.image.length > 512000) throw Error('oversize JPEG');
+    return size;
+  }
   async function until(fn, label) {
     for (let n = 0; n < 80; n++) {
       if (await fn()) {
@@ -35,6 +44,11 @@
     sendNative({ type: 'testKey' });
     await until(() => recordRow()?.row, 'capture');
     const { batch, row } = recordRow();
+    const normal = await dimensions(row, '720p');
+    openPop('settings');
+    document.querySelector('[data-key="quality-1080"]').click();
+    if (pref.get('captureQuality') !== 1080) throw Error('quality preference');
+    closePop();
     log('seconds ' + row.seconds + ' jpeg ' + row.image.length);
     await sleep(250);
     const field = document.querySelector('[data-key="text"]');
@@ -47,6 +61,16 @@
       'focus capture preserves draft',
     );
     const extra = currentBatch().rows[1];
+    const hd = await dimensions(extra, '1080p');
+    if (
+      Math.max(...normal) > 1280 ||
+      Math.min(...normal) > 720 ||
+      Math.max(...hd) > 1920 ||
+      Math.min(...hd) > 1080 ||
+      hd[0] < normal[0] ||
+      hd[1] < normal[1]
+    )
+      throw Error('unexpected dimensions');
     await S.removeRow(batch.id, extra.id);
     await until(
       () => currentBatch()?.rows.length === 1 && currentBatch().rows[0].id === row.id,

@@ -603,6 +603,7 @@ async function setup({
     db,
     client,
     config: { ...config(), communityEnabled, publicSignupEnabled },
+    releaseNotes: { notes: [], appVersion: '0.3.7' },
     authOptions: { kdfOptions: FAST_KDF },
     bangumiOptions,
     emailOptions,
@@ -1752,6 +1753,101 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
     assert.equal(limited.status, 429);
     assert.equal(limited.body.code, 'RATE_LIMITED');
     assert.ok(Number(limited.headers['retry-after']) >= 1);
+  } finally {
+    await close();
+  }
+});
+
+test('announcements and feedback reach admins only through the admin routes', async () => {
+  const { db, request, cookie, close } = await setup();
+  try {
+    const as = (session, path, method = 'GET', body) =>
+      request(path, {
+        method,
+        body,
+        headers: {
+          Origin: ADMIN_ORIGIN,
+          Cookie: cookie(session),
+          'X-Expected-User-Id': session.body.user.id,
+          'User-Agent': 'TestAgent/1.0',
+        },
+      });
+    const admin = await request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'root_admin', password: PASSWORD },
+    });
+    const created = await as(admin, '/api/me/admin/announcements', 'POST', {
+      title: '更新',
+      body: '- 新功能',
+      version: 'v0.3.7',
+      publish: true,
+    });
+    assert.equal(created.status, 201);
+    const member = await request('/api/auth/redeem', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: {
+        inviteCode: issueInvite(db).code,
+        username: 'feedback_member',
+        displayName: '会员',
+        password: PASSWORD,
+        confirmPassword: PASSWORD,
+      },
+    });
+    // Registered after publication: no unread, no popup.
+    assert.equal((await as(member, '/api/me/announcements')).body.unreadCount, 0);
+    db.prepare("UPDATE users SET created_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(
+      member.body.user.id,
+    );
+    const list = await as(member, '/api/me/announcements');
+    assert.equal(list.body.unreadCount, 1);
+    assert.equal(list.body.items[0].version, '0.3.7');
+    const read = await as(member, '/api/me/announcements', 'PUT', {
+      ids: [created.body.id],
+      mark: 'read',
+    });
+    assert.equal(read.body.unreadCount, 0);
+
+    for (const path of ['/api/me/admin/feedback', '/api/me/admin/announcements'])
+      assert.equal((await as(member, path)).status, 403);
+    assert.equal(
+      (await as(member, '/api/me/admin/announcements', 'POST', { title: 'x', body: 'y' })).status,
+      403,
+    );
+    const sent = await as(member, '/api/me/feedback', 'POST', {
+      kind: 'bug',
+      body: '笔记保存失败',
+      page: '/library',
+      appVersion: 'v0.3.7',
+    });
+    assert.equal(sent.status, 201);
+    const pendingCount = async () => (await as(admin, '/api/me/admin/dashboard')).body.openFeedback;
+    assert.equal(await pendingCount(), 1);
+    const inbox = await as(admin, '/api/me/admin/feedback?status=open');
+    assert.equal(inbox.body.open, 1);
+    assert.equal(inbox.body.items[0].user.username, 'feedback_member');
+    assert.equal(inbox.body.items[0].userAgent, 'TestAgent/1.0');
+    assert.equal(
+      (await as(member, `/api/me/admin/feedback/${sent.body.id}`, 'PUT', { status: 'done' }))
+        .status,
+      403,
+    );
+    const handled = await as(admin, `/api/me/admin/feedback/${sent.body.id}`, 'PUT', {
+      status: 'done',
+      reply: '已修复，谢谢',
+    });
+    assert.equal(handled.status, 200);
+    assert.equal(await pendingCount(), 0);
+    await as(admin, `/api/me/admin/feedback/${sent.body.id}`, 'PUT', { status: 'open' });
+    assert.equal(await pendingCount(), 1);
+    const mine = await as(member, '/api/me/feedback');
+    assert.equal(mine.body.items[0].reply, '已修复，谢谢');
+    assert.equal(mine.body.items[0].userAgent, undefined);
+    assert.equal(
+      (await as(admin, `/api/me/admin/announcements/${created.body.id}`, 'DELETE', {})).status,
+      200,
+    );
   } finally {
     await close();
   }

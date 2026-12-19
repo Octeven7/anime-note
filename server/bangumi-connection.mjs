@@ -23,6 +23,7 @@ export function bangumiConnectionService(
     encryptionKey = process.env.BANGUMI_OAUTH_ENCRYPTION_KEY,
     fetchImpl = fetch,
     onWatched,
+    onDelivery,
   } = {},
 ) {
   const configured = Boolean(
@@ -366,13 +367,13 @@ export function bangumiConnectionService(
 
   // A successful PATCH is provisional until the user's episode list confirms the entire batch.
   async function writeWatched(account, userId, id, target, ids, isCurrent) {
-    let confirmed = false;
     try {
       await patchAndConfirm(account, userId, id, target, ids, isCurrent);
-      confirmed = true;
-    } finally {
-      onWatched?.(confirmed);
+    } catch (error) {
+      onWatched?.(false, error.status ?? 0);
+      throw error;
     }
+    onWatched?.(true);
   }
   async function patchAndConfirm(account, userId, id, target, ids, isCurrent) {
     const path = `/v0/users/-/collections/${target}/episodes`;
@@ -518,7 +519,9 @@ export function bangumiConnectionService(
             resumeWatched(job.user_id, job.subject_id);
           }
           state = 'success';
+          onDelivery?.('collection', true);
         } catch (error) {
+          onDelivery?.('collection', false, error.status ?? 0);
           console.warn('Bangumi collection sync incomplete', {
             status: error.status,
             attempt: job.attempts + 1,
@@ -644,6 +647,7 @@ export function bangumiConnectionService(
               state = 'success';
             }
           } catch (error) {
+            onDelivery?.(job.kind, false, error.status ?? 0);
             // A review is an explicit overwrite. Never replay it against a changed remote comment.
             if (
               job.kind === 'rating' &&
@@ -663,6 +667,7 @@ export function bangumiConnectionService(
               continue;
             }
           }
+          if (state === 'success') onDelivery?.(job.kind, true);
           if (
             db.prepare('DELETE FROM bangumi_writes WHERE request_id=?').run(job.request_id).changes
           ) {
@@ -795,13 +800,41 @@ export function bangumiConnectionService(
             )
               throw new ServiceError(409, '收藏或总评已变化，请重新预览');
           }
-          await patchCollection(account, subjectId, {
-            comment: preview.body,
-            ...(preview.targetPrivate ? { private: true } : {}),
-          });
-          const confirmed = await readCollection(account, subjectId);
-          if (confirmed?.comment !== preview.body)
-            throw new ServiceError(502, 'Bangumi 尚未返回刚保存的短评，请稍后核对。');
+          // Never replay an ambiguous comment write. Only repeat reads while the same revision is current.
+          let rejected;
+          try {
+            await patchCollection(account, subjectId, {
+              comment: preview.body,
+              ...(preview.targetPrivate ? { private: true } : {}),
+            });
+          } catch (error) {
+            if (error.status && error.status < 500 && error.status !== 400) throw error;
+            rejected = error;
+          }
+          for (const wait of [0, 350, 900]) {
+            if (wait) await delay(wait);
+            revalidate();
+            if (getNote(db, userId, noteId).published?.id !== local.id)
+              throw new ServiceError(409, '总评已变化');
+            let confirmed;
+            try {
+              confirmed = await readCollection(account, subjectId);
+            } catch (error) {
+              if (error.status === 404 || error.status >= 500 || !error.status) continue;
+              throw error;
+            }
+            if (
+              confirmed?.comment === preview.body &&
+              (!preview.targetPrivate || confirmed.private === true)
+            )
+              return { ok: true, message: '已同步为 Bangumi 收藏短评。' };
+            if (
+              rejected?.status === 400 ||
+              (confirmed?.comment && confirmed.comment !== preview.existing)
+            )
+              break;
+          }
+          throw rejected ?? new ServiceError(502, 'Bangumi 尚未返回刚保存的短评，请稍后核对。');
         } catch (error) {
           const reference = randomUUID();
           console.warn('Bangumi review sync incomplete', {
@@ -855,6 +888,10 @@ export function bangumiConnectionService(
             });
           } else {
             await patchCollection(account, subject.bangumi_id, { rate: rating.score });
+            confirmed = await readCollection(account, subject.bangumi_id);
+          }
+          if (confirmed?.rate !== rating.score) {
+            await delay(350);
             confirmed = await readCollection(account, subject.bangumi_id);
           }
           if (confirmed?.rate !== rating.score)

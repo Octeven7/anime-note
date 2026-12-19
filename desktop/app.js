@@ -124,6 +124,26 @@ function hashTint(text) {
   return tint(n);
 }
 
+/** 作品海报；没有海报或加载失败时显示首字色块。 */
+function poster(s) {
+  const fallback = h(
+    'span',
+    { class: 'poster-none', style: `background:${hashTint(titleOf(s))}` },
+    titleOf(s).slice(0, 1),
+  );
+  const box = h('span', { class: 'poster' });
+  if (s.image_url) {
+    const img = h('img', {
+      src: s.image_url,
+      alt: '',
+      loading: 'lazy',
+      referrerpolicy: 'no-referrer',
+    });
+    img.addEventListener('error', () => img.replaceWith(fallback));
+    box.append(img);
+  } else box.append(fallback);
+  return box;
+}
 function toast(text, err) {
   ui.toast = { text, err: !!err };
   ui.fresh.add('toast');
@@ -233,6 +253,7 @@ function render() {
   const range =
     key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
   const scroll = app.querySelector('.shots')?.scrollTop;
+  document.documentElement.classList.toggle('mini-mode', ui.mini);
   app.replaceChildren(ui.mini ? miniView() : mainView());
   ui.fresh.clear();
   if (scroll) {
@@ -860,7 +881,18 @@ function matchPop() {
     p.results?.length
       ? h(
           'ul',
-          { class: 'cands', role: 'radiogroup', 'aria-label': '作品' },
+          {
+            class: 'cands',
+            role: 'radiogroup',
+            'aria-label': '作品',
+            // 鼠标滚轮横向滚动候选
+            onwheel: (e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.currentTarget.scrollLeft += e.deltaY;
+                e.preventDefault();
+              }
+            },
+          },
           p.results.slice(0, 8).map((s) =>
             h(
               'li',
@@ -872,25 +904,19 @@ function matchPop() {
                   class: 'cand',
                   role: 'radio',
                   'aria-checked': String(p.subject?.id === s.id),
-                  title: s.name && s.name !== titleOf(s) ? s.name : null,
+                  title: [titleOf(s), s.name]
+                    .filter((v, i, a) => v && a.indexOf(v) === i)
+                    .join(' / '),
                   onclick: () => chooseSubject(s),
                 },
+                poster(s),
+                h('strong', null, titleOf(s)),
                 h(
-                  'span',
-                  { class: 'tile', style: `background:${hashTint(titleOf(s))}` },
-                  titleOf(s).slice(0, 1),
-                ),
-                h(
-                  'span',
+                  'small',
                   null,
-                  h('strong', null, titleOf(s)),
-                  h(
-                    'small',
-                    null,
-                    [(s.air_date || '').slice(0, 4), s.eps ? `${s.eps} 话` : '']
-                      .filter(Boolean)
-                      .join(' · ') || ' ',
-                  ),
+                  [(s.air_date || '').slice(0, 4), s.eps ? `${s.eps} 话` : '']
+                    .filter(Boolean)
+                    .join(' · ') || ' ',
                 ),
               ),
             ),
@@ -1073,6 +1099,7 @@ function startListening() {
 }
 function settingsPop() {
   const theme = pref.get('theme', 'system');
+  const quality = pref.get('captureQuality', 720) === 1080 ? 1080 : 720;
   const autoFinish = pref.get('autoFinish', true);
   const pinDefault = pref.get('pinDefault', true);
   const toggle = (label, on, flip) =>
@@ -1147,6 +1174,31 @@ function settingsPop() {
               { type: 'button', class: 'btn sm', key: 'listen', onclick: startListening },
               '改键',
             ),
+      ),
+      h(
+        'div',
+        { class: 'set', title: '仅影响新截图，最高以视频源为准' },
+        h('span', null, '截图画质'),
+        h(
+          'span',
+          { class: 'seg', role: 'group', 'aria-label': '截图画质' },
+          [720, 1080].map((value) =>
+            h(
+              'button',
+              {
+                type: 'button',
+                'aria-pressed': String(quality === value),
+                key: 'quality-' + value,
+                onclick: () => {
+                  pref.set('captureQuality', value);
+                  send({ type: 'quality', value });
+                  render();
+                },
+              },
+              value === 1080 ? '1080p 限免' : '720p',
+            ),
+          ),
+        ),
       ),
       toggle('记下后直接继续看', data.focus, () => act('focus', () => S.setFocus(!data.focus))),
       toggle('片尾自动同步', autoFinish, () => {
@@ -1258,8 +1310,13 @@ function setMini(on) {
 function syncMiniSize() {
   const box = app.querySelector('.mini');
   if (!box) return;
-  const height = [...box.children].reduce((sum, el) => sum + el.offsetHeight, 4);
-  if (height !== syncMiniSize.last) send({ type: 'mode', mode: 'mini', width: 440, height });
+  // 胶囊固定 54 + 上下描边 4；胶囊本身会撑满窗口，不能拿它的实际高度来算
+  const strip = box.querySelector('.strip');
+  const height = 58 + (strip ? strip.offsetHeight : 0);
+  // 只有胶囊时整窗是药丸形，下面多一条时用 18px 圆角
+  const radius = box.classList.contains('pill') ? Math.floor(height / 2) : 18;
+  if (height !== syncMiniSize.last)
+    send({ type: 'mode', mode: 'mini', width: 440, height, radius });
   syncMiniSize.last = height;
 }
 function miniView() {
@@ -1269,7 +1326,7 @@ function miniView() {
   const strip = ui.alert ? miniAlert() : ui.strip ? miniStrip() : null;
   return h(
     'div',
-    { class: 'mini' },
+    { class: strip ? 'mini' : 'mini pill' },
     h(
       'div',
       {
@@ -1280,10 +1337,10 @@ function miniView() {
           if (e.button === 0 && !e.target.closest('button,input')) send({ type: 'drag' });
         },
       },
-      logo(30),
+      h('span', { class: 'logo' }, logo(30)),
       h(
         'strong',
-        null,
+        { title: detected ? [info.title, info.ep].filter(Boolean).join(' ') : null },
         detected ? info.title : '还没开播',
         ' ',
         detected && info.ep
@@ -1297,11 +1354,12 @@ function miniView() {
           type: 'button',
           class: 'btn yellow',
           style: 'height:38px',
+          title: data.shortcut ? '记下这一帧 ' + data.shortcut : '记下这一帧',
           disabled: !detected,
           onclick: () => act('mark', () => S.mark()),
         },
+        icon('camera', 16),
         '记下',
-        data.shortcut ? h('kbd', { style: 'font-size:11px;padding:0 4px' }, data.shortcut) : null,
       ),
       iconButton('expand', '展开窗口', () => setMini(false)),
     ),
@@ -1518,5 +1576,6 @@ async function refresh() {
   render();
 }
 S.onChange(() => void refresh());
+send({ type: 'quality', value: pref.get('captureQuality', 720) === 1080 ? 1080 : 720 });
 refresh();
 if (pref.get('pinDefault', true)) send({ type: 'pin', value: true });

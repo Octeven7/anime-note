@@ -19,6 +19,7 @@
   const subjects = [
     {
       id: 'subject_0a1b2c3d-0001',
+      bangumi_id: 400602,
       name: '葬送のフリーレン',
       name_cn: '葬送的芙莉莲',
       air_date: '2023-09-29',

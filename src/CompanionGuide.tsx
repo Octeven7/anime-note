@@ -73,6 +73,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           ，插件会记下当前时间点，并在能截图时截下这一帧。随后弹出「刚记下」，可以改时间、写一句此刻的想法，不想写直接点「不改了」。
         </p>
         <p>
+          在「截图画质」里可选默认的 720p 或限时免费的 1080p。设置从下一张截图生效，清晰度最高以当前视频源为准。
+        </p>
+        <p>
           打开「专注」后按快捷键只记录、不弹窗，适合连续记。快捷键可以从插件底部的「快捷键」进入浏览器设置修改。
         </p>
       </>
@@ -139,13 +142,20 @@ export default function CompanionGuide({
           <div className="guide-hero-actions">
             <a className="button button-primary" href={download} download>
               <Download size={18} aria-hidden="true" />
-              下载团子陪看 {version}
+              下载浏览器插件 {version}
             </a>
             <span className="guide-req">
               <MonitorSmartphone size={16} aria-hidden="true" />
               电脑上的 Chrome 或 Edge
             </span>
           </div>
+          <div className="guide-hero-actions">
+            <a className="button button-primary" href="/DangoPotPlayer-win-x64-0.3.7.zip" download>
+              <Download size={18} aria-hidden="true" />
+              下载 PotPlayer 陪看 · Windows x64
+            </a>
+          </div>
+          <p>解压后运行 Dango.exe，在客户端打开主站并登录。用 PotPlayer 播放本地视频，按 Alt+Shift+D 记录画面。截图需要 FFmpeg，可放在程序目录或系统 PATH 中。客户端需要 WebView2 和 .NET Framework 4.8。</p>
         </div>
       </header>
 

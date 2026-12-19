@@ -3,6 +3,8 @@ void store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 const syncOrigin = 'https://dangonote.com';
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const batchLimit = 5;
+// A full batch of 25 HD frames can exceed Chrome's default local quota.
+const expandedStorage = chrome.runtime.getManifest?.().permissions?.includes('unlimitedStorage');
 const catalogRequests = new Map();
 async function get(key) {
   return (await store.get(key))[key];
@@ -51,6 +53,13 @@ async function inject(tabId) {
     target: { tabId },
     files: ['parser.js', 'dock.js', 'capture.js'],
   });
+}
+async function markVideo(tabId) {
+  const [quality] = await Promise.all([get('captureQuality'), inject(tabId)]);
+  // The add message from capture.js also uses the worker queue. Don't await its reply here.
+  void chrome.tabs
+    .sendMessage(tabId, { type: 'mark', quality })
+    .catch(() => chrome.action.setBadgeText({ tabId, text: '!' }).catch(() => {}));
 }
 async function inspectTab(tab) {
   if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) return null;
@@ -286,8 +295,7 @@ async function run(msg, sender) {
     }
     if (msg.type === 'mark') {
       const tab = await tabForPopup();
-      await inject(tab.id);
-      void chrome.tabs.sendMessage(tab.id, { type: 'mark' }).catch(() => {});
+      await markVideo(tab.id);
       return {};
     }
     if (msg.type === 'open' && uuid.test(id)) {
@@ -412,6 +420,7 @@ async function run(msg, sender) {
     const row = { ...msg.row };
     if (
       row.image &&
+      !expandedStorage &&
       store.getBytesInUse &&
       (await store.getBytesInUse(null)) + row.image.length + 512 * 1024 > store.QUOTA_BYTES
     )
@@ -463,8 +472,7 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'mark') return;
   const tab = await current();
   try {
-    await inject(tab.id);
-    await chrome.tabs.sendMessage(tab.id, { type: 'mark' });
+    await markVideo(tab.id);
   } catch {
     await chrome.action.setBadgeText({ tabId: tab.id, text: '!' });
   }

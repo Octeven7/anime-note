@@ -251,6 +251,12 @@
   padding: 24px 32px 16px;
   box-shadow: 4px 4px 0 var(--shadow);
 }
+/* 卡片再宽，内容也收成居中的一栏：正文和名场面图卡同宽 */
+.note-index-row > .note-card > * {
+  width: 100%;
+  max-width: 680px;
+  margin-inline: auto;
+}
 /* 行标题已写明作品和集数，卡片里不再重复 */
 .note-index-row > .note-card .note-subject,
 .note-index-row > .note-card .note-scope {

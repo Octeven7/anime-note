@@ -117,6 +117,10 @@ export default function Schedule({
     setBusy('refresh');
     setError('');
     try {
+      if (account.mode !== 'local' && account.user?.role !== 'admin') {
+        remote.reload();
+        return;
+      }
       await api('/api/calendar/refresh', {
         method: 'POST',
         body: {},
@@ -195,6 +199,20 @@ export default function Schedule({
           {selected === otherTab
             ? '本季集中上线、分批上线、分段复播及上映的作品。'
             : `${remote.data?.notice || '正在读取放送资料……'} 放送日不等于平台上线日。`}
+          {remote.data?.scheduleFetchedAt && selected !== otherTab && (
+            <>
+              {' '}
+              时刻来源{' '}
+              <a
+                href="https://github.com/bangumi-data/bangumi-data"
+                target="_blank"
+                rel="noreferrer"
+              >
+                bangumi-data
+              </a>
+              （{formatDate(remote.data.scheduleFetchedAt)} 核对）
+            </>
+          )}
           {remote.data?.fetchedAt && ` 数据获取：${formatDate(remote.data.fetchedAt)}`}
         </p>
       </div>
@@ -309,7 +327,7 @@ export default function Schedule({
               <div className="airing-info">
                 <div className="airing-top">
                   <time className={`airing-time${item.time ? '' : ' is-unknown'}`}>
-                    {item.time || '时刻未提供'}
+                    {item.time || days[item.day]}
                   </time>
                   {item.collection === 'doing' && (
                     <span className="status-sticker status-doing static">在看</span>

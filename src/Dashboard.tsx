@@ -20,11 +20,21 @@ type Entry = {
   items: number | null;
 };
 type Post = { id: string; actor: string; kind: string; title: string; body: string };
-type Counts = { ok: number; total: number };
+type Counts = { ok: number; total: number; lastFailure?: { status: number; at: number } };
 type Snapshot = {
-  rates?: { since: number; read: Counts; write: Counts; watched: Counts };
+  rates?: {
+    since: number;
+    read: Counts;
+    write: Counts;
+    watched: Counts;
+    collection: Counts;
+    rating: Counts;
+    review: Counts;
+  };
   tag: string;
+  syncQueues?: { collections: number; writes: number; progress: number };
   failuresToday: number;
+  openFeedback: number;
   companion: { today: number; month: number; records: number; users: number };
   catalogErrors: { subject: number; attempts: number; retry: number; reason: string }[];
   stalledAttempts: number | null;
@@ -87,6 +97,12 @@ const reasons: Record<string, string> = {
   FORBIDDEN: '权限不足',
   ORIGIN_FORBIDDEN: '请求来源不允许',
   RATE_LIMITED: '请求过于频繁',
+  BGM_USER_MISSING: '公开用户未找到',
+  BGM_PAGE_MISSING: '上游收藏分页缺失',
+  BGM_LINK_MISSING: '绑定账号收藏不可用',
+  BGM_THROTTLED: 'Bangumi 限流',
+  IMPORT_BUSY: '同账号另有导入',
+  IMPORT_CAPACITY: '站内导入队列已满',
   NOT_FOUND: '请求的资源或接口不存在',
   FEATURE_DISABLED: '功能未开启',
 };
@@ -115,6 +131,7 @@ function events(rows: Entry[]) {
                   404: '未找到',
                   409: '版本冲突',
                   413: '数据过大',
+                  422: '输入无法匹配',
                   429: '请求过快',
                   500: '服务异常',
                   502: '上游异常',
@@ -230,6 +247,7 @@ export function Dashboard() {
       <header className="ops-bar">
         <h1 className="font-display">管理后台</h1>
         <span>每 5 秒更新 · 北京时间 {date(data.now)}</span>
+        <a href="#/admin/messages">反馈与公告 · 待处理 {data.openFeedback ?? '—'} 条 ↗</a>
         <a href="#/admin/invites">管理邀请码 ↗</a>
       </header>
       <div className="ops-grid">
@@ -290,14 +308,23 @@ export function Dashboard() {
                 ['接口读取', data.rates.read],
                 ['接口写入', data.rates.write],
                 ['Bangumi 进度回读', data.rates.watched],
+                ['收藏回写', data.rates.collection ?? { ok: 0, total: 0 }],
+                ['评分回写', data.rates.rating ?? { ok: 0, total: 0 }],
+                ['总评回写', data.rates.review ?? { ok: 0, total: 0 }],
               ] as const
-            ).map(([name, { ok, total }]) => (
+            ).map(([name, { ok, total, lastFailure }]) => (
               <div key={name}>
                 {name}　
                 {total ? (
                   <>
                     {ok}/{total} · {((ok / total) * 100).toFixed(2)}%{' '}
                     {ok * 100 < 95 * total && <strong>低于 95%</strong>}
+                    {lastFailure && (
+                      <small>
+                        {' '}
+                        · 最近失败 {date(lastFailure.at)} · {lastFailure.status || '连接异常'}
+                      </small>
+                    )}
                   </>
                 ) : (
                   '暂无样本'
@@ -305,7 +332,8 @@ export function Dashboard() {
               </div>
             ))}
             <small>
-              接口按已完成响应统计，含 4xx，不含健康检查和后台轮询。进度按写入批次统计，重试另计。
+              接口按已完成响应统计，含
+              4xx，不含健康检查和后台轮询。回写按任务尝试统计，重试另计。收藏导入和目录刷新不计入回写。
             </small>
           </div>
         )}
@@ -313,6 +341,12 @@ export function Dashboard() {
           Bangumi {data.cooldown ? '退避至 ' + date(data.cooldown) : '当前未退避'} · 目录失败{' '}
           {data.failed} 部 · 进度未排期 {data.watched} 条
         </p>
+        {data.syncQueues && (
+          <small>
+            待回写 · 收藏 {data.syncQueues.collections} · 评分及总评 {data.syncQueues.writes} ·
+            已排期进度 {data.syncQueues.progress}
+          </small>
+        )}
         {data.catalogErrors.map((x) => (
           <small key={x.subject}>
             Bangumi #{x.subject} · {x.reason} · 已尝试 {x.attempts} 次 · 计划重试 {date(x.retry)}

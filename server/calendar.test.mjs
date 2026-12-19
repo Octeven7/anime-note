@@ -233,3 +233,39 @@ test('公开评分关联版本，编辑旧总评不改变后续评分，备份�
     target.close();
   }
 });
+
+test('weekly data uses matching IDs and JST, daily refresh preserves good caches on outage', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let calls = 0;
+  const service = calendarService(db, {
+    calendar: async () => [
+      {
+        weekday: { id: 5 },
+        items: [
+          { id: 123, type: 2, name: '番剧' },
+          { id: 124, type: 2, name: '无时刻' },
+        ],
+      },
+    ],
+    async broadcastData() {
+      if (++calls > 1) throw Error('offline');
+      return [
+        { sites: [{ site: 'bangumi', id: '123' }], broadcast: 'R/2020-01-05T15:30:00.000Z/P7D' },
+        { sites: [{ site: 'bangumi', id: '124' }], begin: '2020-01-01T01:00:00Z' },
+      ];
+    },
+  });
+  const query = () => service(new URLSearchParams());
+  const [a] = await Promise.all([query(), query()]);
+  assert.equal(a.items[0].weekday, 1);
+  assert.equal(a.items[0].time, '00:30');
+  assert.equal(a.items[1].time, null);
+  assert.equal(calls, 1);
+  db.prepare("UPDATE calendar_cache SET fetched_at=? WHERE key='weekly-v1'").run(
+    new Date(Date.now() - 90000000).toISOString(),
+  );
+  assert.equal((await query()).items[0].time, '00:30');
+  await query();
+  assert.equal(calls, 2);
+});

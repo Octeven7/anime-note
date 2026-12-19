@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Heart, MessageCircle } from 'lucide-react';
+import { Heart, MessageCircle, MessageSquareText } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
 import { Empty, ErrorNotice, Skeleton } from './components/common';
@@ -10,9 +10,103 @@ import {
   profileUrl,
   type NotificationPage,
 } from './lib/community';
+import { announcementDate, type AnnouncementList } from './lib/messages';
+import { AnnouncementBody } from './components/Inbox';
+import './inbox.css';
 
-/** 点赞与回复通知。社区关闭时提示功能未开启；未登录时引导登录。 */
-export default function NotificationsPage({ onRead }: { onRead: () => void }) {
+type Remote<T> = { data: T | null; loading: boolean; error: string; reload: () => void };
+
+/** 通知页：更新公告和互动消息两栏。社区关闭或本机模式时只有更新公告。 */
+export default function NotificationsPage({
+  query,
+  community,
+  communityUnread,
+  announcements,
+  onRead,
+  onAcknowledge,
+}: {
+  query: string;
+  community: boolean;
+  communityUnread: number;
+  announcements: Remote<AnnouncementList>;
+  onRead: () => void;
+  onAcknowledge: (ids: string[] | 'all') => void;
+}) {
+  const account = useAccount();
+  const tab =
+    community && new URLSearchParams(query).get('tab') === 'community' ? 'community' : 'updates';
+  if (account.mode === 'invite' && !account.user)
+    return (
+      <Empty title="登录后查看通知">
+        <a href="#/login">去登录</a>
+      </Empty>
+    );
+  const data = announcements.data;
+  return (
+    <section className="notifications-page">
+      <div className="section-top pass">
+        <h1 className="page-title">通知</h1>
+        {tab === 'updates' && !!data?.unreadCount && (
+          <Button variant="outline" onClick={() => onAcknowledge('all')}>
+            全部标为已读
+          </Button>
+        )}
+      </div>
+      {community && (
+        <nav className="segmented notifications-tabs" aria-label="通知类型">
+          <a href="#/notifications" aria-current={tab === 'updates' ? 'page' : undefined}>
+            更新公告{data?.unreadCount ? ` · ${data.unreadCount}` : ''}
+          </a>
+          <a
+            href="#/notifications?tab=community"
+            aria-current={tab === 'community' ? 'page' : undefined}
+          >
+            互动消息{communityUnread ? ` · ${communityUnread}` : ''}
+          </a>
+        </nav>
+      )}
+      {tab === 'community' ? (
+        <CommunityNotifications onRead={onRead} />
+      ) : announcements.error ? (
+        <ErrorNotice message={announcements.error} retry={announcements.reload} />
+      ) : announcements.loading && !data ? (
+        <Skeleton />
+      ) : !data?.items.length ? (
+        <Empty title="还没有更新公告" description="版本更新后，更新说明会显示在这里。" />
+      ) : (
+        <ul className="announcement-list">
+          {data.items.map((a) => (
+            <li key={a.id} className={`card announcement-card${a.read ? '' : ' is-unread'}`}>
+              <header>
+                <span className="announcement-version">
+                  {a.version ? `v${a.version}` : a.kind === 'release' ? '版本更新' : '站内公告'}
+                </span>
+                <h2>{a.title}</h2>
+                <span className="side-sub">{announcementDate(a.publishedAt)}</span>
+                {!a.read && <span className="unread-dot" aria-label="未读" />}
+              </header>
+              <AnnouncementBody body={a.body} />
+              {!a.read && (
+                <footer>
+                  <Button variant="outline" onClick={() => onAcknowledge([a.id])}>
+                    我已知晓
+                  </Button>
+                </footer>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="side-sub notifications-feedback">
+        <MessageSquareText size={14} aria-hidden="true" />{' '}
+        遇到问题或有想法，点右上角铃铛里的「反馈问题」，或页面底部的「反馈」。
+      </p>
+    </section>
+  );
+}
+
+/** 点赞与回复通知。社区关闭时提示功能未开启。 */
+function CommunityNotifications({ onRead }: { onRead: () => void }) {
   const account = useAccount();
   const [page, setPage] = useState(1),
     [readIds, setReadIds] = useState<string[]>([]),
@@ -31,15 +125,6 @@ export default function NotificationsPage({ onRead }: { onRead: () => void }) {
       }),
     usePersonalScope(),
   );
-
-  if (account.mode === 'local')
-    return <Empty title="本机模式没有社区通知" description="通知只在邀请制站点开启社区后提供。" />;
-  if (!account.user)
-    return (
-      <Empty title="登录后查看通知">
-        <a href="#/login">去登录</a>
-      </Empty>
-    );
 
   const isRead = (id: string, readAt: string | null) => allRead || !!readAt || readIds.includes(id);
 
@@ -87,15 +172,17 @@ export default function NotificationsPage({ onRead }: { onRead: () => void }) {
       )
     : 0;
   return (
-    <section className="notifications-page">
-      <div className="section-top pass">
-        <h1 className="page-title">通知</h1>
-        {data && unread > 0 && (
-          <Button variant="outline" disabled={busy} onClick={() => void readAll()}>
-            全部标为已读
-          </Button>
-        )}
-      </div>
+    <>
+      {data && unread > 0 && (
+        <Button
+          variant="outline"
+          className="notifications-readall"
+          disabled={busy}
+          onClick={() => void readAll()}
+        >
+          互动消息全部已读
+        </Button>
+      )}
       {error && <ErrorNotice message={error} />}
       {remote.error ? (
         <ErrorNotice message={remote.error} retry={remote.reload} />
@@ -156,6 +243,6 @@ export default function NotificationsPage({ onRead }: { onRead: () => void }) {
           )}
         </>
       )}
-    </section>
+    </>
   );
 }

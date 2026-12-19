@@ -239,6 +239,8 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   let remote = { private: false, comment: '原短评' };
   let unavailable = false;
   let discardPatch = false;
+  let rejectComment = false,
+    staleComment = false;
   let delayedRead = false;
   const patches = [];
   const service = bangumiConnectionService(db, {
@@ -262,6 +264,8 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
       if (options.method === 'PATCH') {
         if (unavailable) return new Response(null, { status: 503 });
         patches.push(JSON.parse(options.body));
+        if (rejectComment && patches.at(-1).comment) return new Response(null, { status: 400 });
+        if (staleComment && patches.at(-1).comment) delayedRead = true;
         if (!discardPatch) Object.assign(remote, patches.at(-1));
         return new Response(null, { status: 204 });
       }
@@ -327,6 +331,24 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
     { comment: '私密总评' },
     { comment: '私密总评', private: true },
   ]);
+  remote.comment = '等待更新';
+  rejectComment = true;
+  const beforeReject = patches.length;
+  const beforeToken = (await service.previewReview(user, draft.id)).token;
+  await assert.rejects(
+    service.syncReview(user, draft.id, { token: beforeToken }, () => {}),
+    { status: 400 },
+  );
+  assert.equal(patches.length, beforeReject + 1);
+  assert.equal(remote.comment, '等待更新');
+  rejectComment = false;
+  staleComment = true;
+  assert.equal(
+    (await service.syncReview(user, draft.id, { token: beforeToken }, () => {})).ok,
+    true,
+  );
+  assert.equal(patches.length, beforeReject + 2);
+  staleComment = false;
   const pendingRating = () =>
     db.prepare('SELECT rating_id FROM bangumi_rating_retries').get()?.rating_id;
   unavailable = true;

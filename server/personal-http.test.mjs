@@ -25,6 +25,11 @@ test('个人接口端到端：草稿、发布、冲突、软删除、进度、�
     return { status: response.status, body: await response.json() };
   };
   try {
+    assert.equal(
+      (await request('POST', '/api/me/feedback', { kind: 'bug', body: 'test' })).status,
+      403,
+    );
+    assert.equal(db.prepare('SELECT count(*) n FROM feedback').get().n, 0);
     assert.equal((await request('POST', '/api/me/notes', { userId: 'other' })).status, 400);
     let result = await request('POST', '/api/me/notes', {
       subjectId: sid,

@@ -63,24 +63,37 @@ class Player {
         } catch (ArgumentException) { Name=null; }
         finally { target=IntPtr.Zero; }
     }
-    public async Task<string> Frame() {
+    public async Task<string> Frame(bool fullHD) {
         string file=path;
         string seconds=(Time/1000.0).ToString("F3",CultureInfo.InvariantCulture);
+        // Bound both axes, swap the box for vertical videos, never enlarge the source.
+        string filter=String.Format(CultureInfo.InvariantCulture,
+            "scale='min(iw,if(gte(iw,ih),{0},{1}))':'min(ih,if(gte(iw,ih),{1},{0}))':force_original_aspect_ratio=decrease",
+            fullHD?1920:1280, fullHD?1080:720);
         return await Task.Run(async delegate {
             var exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ffmpeg.exe");
-            var start=new ProcessStartInfo(File.Exists(exe)?exe:"ffmpeg.exe",
-                "-nostdin -v error -protocol_whitelist file -ss "+seconds+" -i \""+file+
-                "\" -map 0:V:0 -frames:v 1 -vf scale=720:960:force_original_aspect_ratio=decrease -q:v 6 -f image2pipe -c:v mjpeg pipe:1"){
-                UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true
-            };
-            using(var proc=Process.Start(start))
-            using(var buffer=new MemoryStream()){
-                var read=proc.StandardOutput.BaseStream.CopyToAsync(buffer);
-                if(!proc.WaitForExit(10000)) { proc.Kill(); return ""; }
-                await read;
-                if(proc.ExitCode!=0 || buffer.Length==0 || buffer.Length>134970) return "";
-                return "data:image/jpeg;base64,"+Convert.ToBase64String(buffer.ToArray());
+            var timer=Stopwatch.StartNew();
+            foreach(int q in new[]{fullHD?3:4,7,13,24,31}) {
+                var start=new ProcessStartInfo(File.Exists(exe)?exe:"ffmpeg.exe",
+                    "-nostdin -v error -protocol_whitelist file -ss "+seconds+" -i \""+file+
+                    "\" -map 0:V:0 -frames:v 1 -vf "+filter+" -q:v "+q+" -f image2pipe -c:v mjpeg pipe:1"){
+                    UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true
+                };
+                using(var proc=Process.Start(start))
+                using(var buffer=new MemoryStream()){
+                    var read=proc.StandardOutput.BaseStream.CopyToAsync(buffer);
+                    if(!proc.WaitForExit(Math.Max(0,10000-(int)timer.ElapsedMilliseconds))) {
+                        proc.Kill();
+                        await read;
+                        return "";
+                    }
+                    await read;
+                    if(proc.ExitCode!=0 || buffer.Length==0) return "";
+                    if(buffer.Length<=383982)
+                        return "data:image/jpeg;base64,"+Convert.ToBase64String(buffer.ToArray());
+                }
             }
+            return "";
         });
     }
 }

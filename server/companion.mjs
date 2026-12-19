@@ -13,6 +13,15 @@ import {
 
 export const companionKeyPattern = /^companion:[0-9a-f-]{36}$/i;
 export const recoveredCompanionHash = 'recovered-from-scene-id';
+// Room for 25 full-size data URLs plus scene text and the JSON envelope.
+export const companionBatchBytes = 13 * 1024 * 1024;
+export function validCompanionImage(image) {
+  return (
+    typeof image === 'string' &&
+    image.length <= 512000 &&
+    /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]*={0,2}$/.test(image)
+  );
+}
 
 // Original catalog IDs are needed to verify the request after a restore remaps them.
 export function companionHashParts(value, subjectId, episodeId) {
@@ -66,12 +75,7 @@ export function importCompanion(db, userId, input, onCreated) {
     const sceneId = 'capture-' + input.id.toLowerCase() + '-' + index;
     scenes.push({ time, text: row.text, sceneId });
     if (row.image) {
-      if (
-        typeof row.image !== 'string' ||
-        row.image.length > 180000 ||
-        !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]*={0,2}$/.test(row.image)
-      )
-        throw new InputError('截图格式不受支持');
+      if (!validCompanionImage(row.image)) throw new InputError('截图格式不受支持');
       images.push({ time, image: row.image, sceneId });
     }
   }

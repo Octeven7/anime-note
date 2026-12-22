@@ -728,19 +728,19 @@ function markEpisodes(
 }
 
 export function quickRecordEpisode(db, userId, subjectId, episodeId, input) {
-  object(input, ['feeling', 'body', 'idempotencyKey']);
+  object(input, ['feeling', 'body', 'idempotencyKey', 'allowWatched']);
+  if (input.allowWatched !== undefined && typeof input.allowWatched !== 'boolean')
+    throw new InputError('allowWatched 必须为布尔值');
   if (!feelings.includes(input.feeling)) throw new InputError('请选择单集观感');
   const idempotencyKey = `quick-record:${string(input.idempotencyKey, '幂等键', 100)}`;
   return transaction(db, () => {
     const existing = db
       .prepare('SELECT 1 FROM idempotency_keys WHERE user_id=? AND key=?')
       .get(userId, idempotencyKey);
-    if (
-      !existing &&
-      db
-        .prepare('SELECT 1 FROM episode_progress WHERE user_id=? AND episode_id=? AND watched=1')
-        .get(userId, episodeId)
-    )
+    const watched = db
+      .prepare('SELECT 1 FROM episode_progress WHERE user_id=? AND episode_id=? AND watched=1')
+      .get(userId, episodeId);
+    if (!existing && watched && !input.allowWatched)
       throw new ServiceError(
         409,
         '这一话已经标为已看，可打开笔记补写感想',
@@ -760,9 +760,15 @@ export function quickRecordEpisode(db, userId, subjectId, episodeId, input) {
       },
       { updateProgress: false },
     );
-    if (!existing)
+    const progressChanged = !existing && !watched;
+    if (progressChanged)
       markEpisodes(db, userId, subjectId, episodeId, true, { manual: true, onlyEpisode: true });
-    return { note, progress: progress(db, userId, subjectId), replayed: !!existing };
+    return {
+      note,
+      progress: progress(db, userId, subjectId),
+      replayed: !!existing,
+      progressChanged,
+    };
   });
 }
 export function ratingHistory(db, userId, subjectId) {

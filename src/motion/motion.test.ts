@@ -90,6 +90,16 @@ describe('看完的判断', () => {
       'e1',
     );
   });
+  it('总话数未知的老番不能在明确的播出日期之前庆祝', () => {
+    const show = { totalEpisodes: null, air_date: '2010-04-01' };
+    expect(finalEpisode(show, eps, new Date('2026-04-30T14:59:59Z'))).toBeNull();
+    expect(finalEpisode(show, eps, new Date('2026-04-30T15:00:00Z'))?.id).toBe('e1');
+  });
+  it('缺日期的周年界限同样按日本零点算', () => {
+    const show = { totalEpisodes: null, air_date: '2025-05-01' };
+    expect(finalEpisode(show, undated, new Date('2026-04-30T14:59:59Z'))).toBeNull();
+    expect(finalEpisode(show, undated, new Date('2026-04-30T15:00:00Z'))?.id).toBe('e1');
+  });
   it('标记或记录最后一话都算，刚打开页面不算', () => {
     const none = { watched: false, notes: 0 };
     expect(justFinished(none, { watched: true, notes: 1 })).toBe(true);

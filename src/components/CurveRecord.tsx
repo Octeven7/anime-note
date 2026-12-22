@@ -3,7 +3,7 @@ import { Check, PenLine } from 'lucide-react';
 import { Button } from './ui/button';
 import { FeelFace } from './common';
 import { useAccount } from './Account';
-import { api, isApiCode } from '../lib/api';
+import { api } from '../lib/api';
 import { feelings, type Episode, type Feeling } from '../types';
 import { feelMood, logoMood, shake } from '../motion/moods';
 
@@ -55,33 +55,16 @@ export function CurveRecord({
     if (!pick || busy) return;
     setBusy(true);
     setError('');
-    const personal = { accountId: account.accountId };
-    const note = () =>
-      api('/api/me/notes', {
-        method: 'POST',
-        body: {
-          subjectId,
-          episodeId: episode.id,
-          scope: 'episode',
-          feeling: pick,
-          visibility: 'private',
-          idempotencyKey: key.current,
-        },
-        ...personal,
-      });
     try {
-      if (seen) await note();
-      else
-        try {
-          await api(
-            `/api/me/subjects/${encodeURIComponent(subjectId)}/episodes/${encodeURIComponent(episode.id)}/quick-record`,
-            { method: 'POST', body: { feeling: pick, idempotencyKey: key.current }, ...personal },
-          );
-        } catch (e) {
-          // 刚在别的页面标过已看：改为给这一话补一条观感
-          if (!isApiCode(e, 'EPISODE_ALREADY_WATCHED')) throw e;
-          await note();
-        }
+      // 由服务端在同一事务判断已看状态。重试和跨标签页补记共用同一个幂等键。
+      await api(
+        `/api/me/subjects/${encodeURIComponent(subjectId)}/episodes/${encodeURIComponent(episode.id)}/quick-record`,
+        {
+          method: 'POST',
+          body: { feeling: pick, idempotencyKey: key.current, allowWatched: true },
+          accountId: account.accountId,
+        },
+      );
       choose(null);
       logoMood('nod');
       onSaved();

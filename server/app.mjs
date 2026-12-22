@@ -729,9 +729,16 @@ export function createApp({
         if (req.method === 'POST' && quickEpisode) {
           const [, subjectId, episodeId] = quickEpisode;
           const body = await readPersonalJson(req, me);
-          const result = quickRecordEpisode(db, me.userId, subjectId, episodeId, body);
+          const { progressChanged, ...result } = quickRecordEpisode(
+            db,
+            me.userId,
+            subjectId,
+            episodeId,
+            body,
+          );
           const bangumiSync =
-            result.replayed && !bangumiConnection.pendingWatched(me.userId, episodeId)
+            !progressChanged &&
+            !(result.replayed && bangumiConnection.pendingWatched(me.userId, episodeId))
               ? null
               : await bangumiConnection.syncEpisodes(me.userId, subjectId, { episodeId });
           if (bangumiSync) revalidatePersonal(req, me);

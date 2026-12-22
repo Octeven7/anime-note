@@ -16,11 +16,12 @@ export function finalEpisode<T extends Pick<Episode, 'id' | 'air_date'>>(
   if (!last) return null;
   const total = subject.totalEpisodes;
   if (total && main.length < total) return null;
-  if (total && last.air_date) return last.air_date <= inJapan(today) ? last : null;
-  // 不知道总话数，或老番缺单集日期：开播满一年才当作已经播完
-  const year = new Date(today);
-  year.setFullYear(year.getFullYear() - 1);
-  return subject.air_date && subject.air_date <= inJapan(year) ? last : null;
+  const day = inJapan(today);
+  if (last.air_date && last.air_date > day) return null;
+  if (total && last.air_date) return last;
+  // 用日本日历比较周年，避免客户端时区和夏令时改变日期。
+  const cutoff = String(Number(day.slice(0, 4)) - 1) + day.slice(4);
+  return subject.air_date && subject.air_date <= cutoff ? last : null;
 }
 
 export interface FinalState {

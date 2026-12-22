@@ -1753,6 +1753,18 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
     assert.equal(limited.status, 429);
     assert.equal(limited.body.code, 'RATE_LIMITED');
     assert.ok(Number(limited.headers['retry-after']) >= 1);
+
+    // 一个来源的垃圾登录只拦自己，其他来源的正常用户仍可登录。
+    const loginFrom = (address, username) =>
+      request('/api/auth/login', {
+        method: 'POST',
+        headers: { Origin: ADMIN_ORIGIN, 'X-Forwarded-For': address },
+        body: { username, password: PASSWORD },
+      });
+    const junk = [];
+    for (let i = 0; i < 31; i++) junk.push((await loginFrom('203.0.113.1', 'junk_' + i)).status);
+    assert.deepEqual([junk[0], junk[29], junk[30]], [401, 401, 429]);
+    assert.equal((await loginFrom('198.51.100.1', 'retry_user')).status, 200);
   } finally {
     await close();
   }

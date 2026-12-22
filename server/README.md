@@ -104,7 +104,7 @@ node --env-file-if-exists=.env server/auth-cli.mjs sessions revoke <username|use
 
 登录密码使用异步 scrypt：`N=2^17, r=8, p=1`、每个账号独立随机盐、256 MiB `maxmem`，摘要用恒时比较。会话与邀请码都只保存 32 字节随机令牌的摘要；会话绝对有效期七天，Cookie 在生产为 `__Host-paper-screen-session`（`Secure; HttpOnly; SameSite=Lax; Path=/`，无 `Domain`）。登录和兑换都会吊销请求携带的旧会话；退出会吊销当前服务端会话并清 Cookie。过期会话、邀请码在启动和每小时清理。
 
-服务应用层限流按规范化用户名和全局计数，不把 `X-Forwarded-For` 当作身份；真实客户端 IP 的限流应由可信的 Caddy/入口执行。单次登录/兑换正文最多 16 KiB，同时最多两个 KDF，排队有界。登录失败（含未知用户名）统一返回 `401 INVALID_CREDENTIALS`；超限返回 `429 RATE_LIMITED` 和 `Retry-After`。
+服务应用层限流每分钟按来源（30 次）、来源加用户名（5 次）和用户名合计（60 次）计数，没有全站上限。来源只用于限流，不当作身份：请求来自回环代理时取 `X-Forwarded-For` 的最后一项，即 Caddy 写入的客户端地址，IPv6 按 /64 计。Caddy 前若再加 CDN，需先调整来源取法，否则所有人会算成同一来源。单次登录/兑换正文最多 16 KiB，同时最多两个 KDF，排队有界。登录失败（含未知用户名）统一返回 `401 INVALID_CREDENTIALS`；超限返回 `429 RATE_LIMITED` 和 `Retry-After`。
 
 ### 旧记录迁移
 
@@ -342,7 +342,7 @@ v11 的完整归档导入另用 `archive_records` 保存相关原始归档行，
 - 整体评分单独追加保存、1–10 整数；API 取最新评分，单集观感不能自动生成整体评分。连续评分采用递增的服务端时间，避免同毫秒写入及备份恢复后次序颠倒。
 - 本机模式保留 `local-user` 档案并继续检查回环 Host/Origin；它没有账号凭据，不能登录，邀请码也不会认领其数据。邀请模式从服务端会话得到可信 `userId`，只把 `X-Expected-User-Id` 当作界面绑定一致性检查。
 - 邀请模式的 `/api/me/*`、放送表个人字段、导出和私密发布按会话用户隔离。跨账号私人资源统一返回 404。社区功能由 `APP_COMMUNITY_ENABLED` 控制。网页恢复和自动备份状态持续关闭。主动刷新、番剧导入、海报预取和诊断仅管理员可用。
-- Caddy 终止 HTTPS 并保留正式 Host，API 始终只监听回环地址；应用层限流按账号/全局执行，不信任转发地址。真实客户端 IP 限流属于可信入口。SQLite 不是网页浏览器中的 localStorage。上游删除/合并迁移、下载任务调度尚未实现。
+- Caddy 终止 HTTPS 并保留正式 Host，API 始终只监听回环地址；应用层限流按来源和账号执行，来源只取 Caddy 写入的地址。SQLite 不是网页浏览器中的 localStorage。上游删除/合并迁移、下载任务调度尚未实现。
 
 ## 官方依据
 

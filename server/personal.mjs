@@ -853,7 +853,8 @@ export function listCollections(db, userId, p) {
 }
 
 export function annualStats(db, userId, p, { publicOnly = false } = {}) {
-  const value = p.get('year') ?? String(new Date().getUTCFullYear());
+  // 年份按北京时间划分，北京时间元旦 0 点是 UTC 前一天 16 点。
+  const value = p.get('year') ?? String(new Date(Date.now() + 8 * 3600_000).getUTCFullYear());
   if (!/^\d{4}$/.test(value) || Number(value) < 1900 || Number(value) > 2200)
     throw new InputError('无效统计年份');
   const year = Number(value);
@@ -861,18 +862,19 @@ export function annualStats(db, userId, p, { publicOnly = false } = {}) {
     ? `JOIN note_revisions d ON d.id=n.published_revision_id AND d.is_public=1
        JOIN subjects s ON s.id=n.subject_id AND s.nsfw=0`
     : 'JOIN note_drafts d ON d.note_id=n.id';
-  const timestamp = publicOnly ? 'd.created_at' : 'n.updated_at';
+  // 归年看笔记的创建时间，之后修改或重新发布都不会换年份；同年有多篇时取最近一篇的观感。
+  const latest = publicOnly ? 'd.created_at' : 'n.updated_at';
   const perEpisode = db
     .prepare(
       `WITH entries AS (
       SELECT n.episode_id AS episodeId,n.subject_id AS subjectId,d.feeling,
-             row_number() OVER (PARTITION BY n.episode_id ORDER BY ${timestamp} DESC,n.id DESC) AS position
+             row_number() OVER (PARTITION BY n.episode_id ORDER BY ${latest} DESC,n.id DESC) AS position
         FROM notes n ${source}
        WHERE n.user_id=? AND n.deleted_at IS NULL AND n.scope='episode'
-         AND d.feeling IS NOT NULL AND ${timestamp}>=? AND ${timestamp}<?
+         AND d.feeling IS NOT NULL AND n.created_at>=? AND n.created_at<?
     ) SELECT episodeId, subjectId, feeling FROM entries WHERE position=1`,
     )
-    .all(userId, `${year}-01-01`, `${year + 1}-01-01`);
+    .all(userId, `${year - 1}-12-31T16:00:00.000Z`, `${year}-12-31T16:00:00.000Z`);
   const distribution = Object.fromEntries(feelings.map((feeling) => [feeling, 0]));
   const masterpieces = new Map();
   for (const entry of perEpisode) {

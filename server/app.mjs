@@ -46,6 +46,7 @@ import { completeRuntimeConfig, hostIsAllowed, originIsAllowed } from './config.
 import {
   createAuthService,
   requestSessionToken,
+  requestSource,
   issueInvite,
   listInvites,
   revokeUnusedInvite,
@@ -379,13 +380,14 @@ export function createApp({
           const [, flow, action] = publicEmail;
           const body = await readJson(req, AUTH_BODY);
           if (action === 'request') {
-            if (flow === 'register') await accountEmail.requestRegistration(body);
-            else await accountEmail.requestReset(body);
+            if (flow === 'register') await accountEmail.requestRegistration(body, requestSource(req));
+            else await accountEmail.requestReset(body, requestSource(req));
             send(res, 202, { accepted: true });
           } else if (flow === 'register') {
             const result = await accountEmail.confirmRegistration(
               body,
               requestSessionToken(req, runtime),
+              requestSource(req),
             );
             res.setHeader('Set-Cookie', auth.cookieFor(result.token));
             send(res, 201, { mode: 'invite', user: result.user });
@@ -410,8 +412,8 @@ export function createApp({
           const oldToken = requestSessionToken(req, runtime);
           const result =
             url.pathname === '/api/auth/redeem'
-              ? await auth.redeem(body, oldToken)
-              : await auth.login(body, oldToken);
+              ? await auth.redeem(body, oldToken, requestSource(req))
+              : await auth.login(body, oldToken, requestSource(req));
           res.setHeader('Set-Cookie', auth.cookieFor(result.token));
           send(res, url.pathname === '/api/auth/redeem' ? 201 : 200, {
             mode: 'invite',

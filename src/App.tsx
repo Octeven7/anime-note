@@ -24,7 +24,7 @@ import { AnnouncementDialog, BellMenu, FeedbackDialog } from './components/Inbox
 import { markAnnouncements, type Announcement, type AnnouncementList } from './lib/messages';
 import Recorder from './Recorder';
 import Companion, { CompanionImport, CompanionReturn } from './Companion';
-import { api, useRemote } from './lib/api';
+import { api, download, getSession, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
 import { Bubbles, DangoLogo } from './components/Brand';
@@ -53,6 +53,38 @@ interface Editor {
   note?: Note;
   key: string;
 }
+/** 页面崩溃时的备份下载。账号状态可能已随页面丢失，所以点击时重新读取会话。 */
+function RescueBackup() {
+  const [busy, setBusy] = useState(false),
+    [message, setMessage] = useState('');
+  async function save() {
+    setBusy(true);
+    setMessage('');
+    try {
+      const session = await getSession();
+      if (session.mode === 'invite' && !session.user)
+        throw new Error('登录已失效，请重新加载页面并登录后再下载。');
+      const accountId = session.mode === 'invite' ? session.user?.id : null;
+      download(
+        `团子手记-个人备份-${new Date().toISOString().slice(0, 10)}.json`,
+        await api('/api/me/backup', { accountId }),
+      );
+      setMessage('备份已生成，请妥善保管下载文件。');
+    } catch (e) {
+      setMessage((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button className="button button-outline" disabled={busy} onClick={() => void save()}>
+        {busy ? '正在生成备份…' : '下载个人备份'}
+      </button>
+      {message && <p role="status">{message}</p>}
+    </>
+  );
+}
 export class ErrorBoundary extends Component<{ children: ReactNode }, { error: string }> {
   state = { error: '' };
   static getDerivedStateFromError(error: Error) {
@@ -67,7 +99,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: s
           <button className="button button-primary" onClick={() => location.reload()}>
             重新加载
           </button>
-          <a href="/api/me/backup">下载数据库中的个人备份</a>
+          <RescueBackup />
         </div>
       </div>
     ) : (

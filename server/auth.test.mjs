@@ -12,6 +12,7 @@ import {
   cleanupAuthRecords,
   createAdminAccount,
   createAuthLimiter,
+  requestSource,
   createAuthService,
   createKdfGate,
   hashPassword,
@@ -145,7 +146,7 @@ test('invite redemption is atomic, single use, and old sessions are revoked', as
   const service = createAuthService(db, {
     config,
     kdfOptions: FAST_KDF,
-    limiter: createAuthLimiter({ accountLimit: 20, globalLimit: 100 }),
+    limiter: createAuthLimiter({ accountLimit: 20 }),
     now: () => new Date(clock),
   });
   try {
@@ -268,7 +269,7 @@ test('unknown users do equivalent KDF work and failures share INVALID_CREDENTIAL
   const service = createAuthService(db, {
     config,
     kdfOptions: FAST_KDF,
-    limiter: createAuthLimiter({ accountLimit: 20, globalLimit: 100 }),
+    limiter: createAuthLimiter({ accountLimit: 20 }),
   });
   try {
     await createAdminAccount(db, {
@@ -293,7 +294,6 @@ test('unknown users do equivalent KDF work and failures share INVALID_CREDENTIAL
 test('rate limiter is bounded and returns Retry-After; KDF queue is bounded', async () => {
   const limiter = createAuthLimiter({
     accountLimit: 1,
-    globalLimit: 4,
     maxKeys: 2,
     windowMs: 60_000,
     now: () => 1000,
@@ -325,13 +325,58 @@ test('rate limiter is bounded and returns Retry-After; KDF queue is bounded', as
   assert.equal(await second, 'second');
 });
 
+test('limits count per source, so one source cannot lock out everyone or a single account', () => {
+  let clock = 1000;
+  const limiter = createAuthLimiter({
+    accountLimit: 2,
+    sourceLimit: 4,
+    sharedLimit: 5,
+    now: () => clock,
+  });
+  const limited = (key, source) =>
+    assert.throws(
+      () => limiter.take(key, source),
+      (error) => error.code === 'RATE_LIMITED',
+    );
+  for (let i = 0; i < 4; i++) limiter.take('login:junk' + i, '203.0.113.1');
+  limited('login:alice', '203.0.113.1');
+  limiter.take('login:alice', '198.51.100.1');
+  // 同一来源反复猜一个账号会被拦下，被拦的请求不占账号的共用额度。
+  limiter.take('login:alice', '203.0.113.2');
+  limiter.take('login:alice', '203.0.113.2');
+  limited('login:alice', '203.0.113.2');
+  limited('login:alice', '203.0.113.2');
+  limiter.take('login:alice', '198.51.100.1');
+  limiter.take('login:alice', '198.51.100.2');
+  // 所有来源合计仍有上限，防止分散来源猜密码。
+  limited('login:alice', '198.51.100.3');
+  clock += 60_000;
+  limiter.take('login:alice', '203.0.113.1');
+});
+
+test('request source trusts only the entry written by the loopback proxy', () => {
+  const source = (remoteAddress, forwarded) =>
+    requestSource({ socket: { remoteAddress }, headers: { 'x-forwarded-for': forwarded } });
+  assert.equal(source('127.0.0.1', '203.0.113.7'), '203.0.113.7');
+  assert.equal(source('::ffff:127.0.0.1', '1.1.1.1, 203.0.113.7'), '203.0.113.7');
+  assert.equal(source('203.0.113.9', '1.1.1.1'), '203.0.113.9');
+  assert.equal(source('127.0.0.1', 'not-an-ip'), '127.0.0.1');
+  assert.equal(source('127.0.0.1', undefined), '127.0.0.1');
+  assert.equal(source('127.0.0.1', '2001:db8:1:2:aaaa::1'), '2001:db8:1:2');
+  assert.equal(source('127.0.0.1', '2001:db8::1'), '2001:db8:0:0');
+  assert.equal(
+    source('127.0.0.1', '2001:0db8:0001:0002::9'),
+    source('127.0.0.1', '2001:db8:1:2:ffff::1'),
+  );
+});
+
 test('logout requires the bound user id and cookie attributes match the origin', async () => {
   const db = openDatabase(':memory:');
   const config = inviteConfig();
   const service = createAuthService(db, {
     config,
     kdfOptions: FAST_KDF,
-    limiter: createAuthLimiter({ accountLimit: 20, globalLimit: 100 }),
+    limiter: createAuthLimiter({ accountLimit: 20 }),
   });
   try {
     const invite = issueInvite(db);

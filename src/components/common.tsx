@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { fetchPoster, recordPosterMetric } from '../lib/posterClient';
-import { ImageOff, RefreshCw, LoaderCircle } from 'lucide-react';
+import { assignDefaultPoster, defaultPosterUri } from '../lib/defaultPosters';
+import { RefreshCw, LoaderCircle } from 'lucide-react';
 import { DangoLogo } from './Brand';
 import { Button } from './ui/button';
 import { feelings, type Feeling } from '../types';
@@ -142,6 +143,17 @@ export function Poster({
     };
   }, [src, visible, attempt, bangumiId]);
   const failed = ['none', 'forbidden', 'temporary', 'network_error'].includes(state);
+  // 加载快时只闪过骨架；超过半秒还没到，先换上默认海报，真海报到了再淡入盖住。
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!src || !visible) return;
+    const timer = setTimeout(() => setSlow(true), 500);
+    return () => clearTimeout(timer);
+  }, [src, visible]);
+  const standIn = !src || failed || slow;
+  // 每次渲染都询问，让款式按页面顺序分配，而不是按加载失败的先后
+  const scene = assignDefaultPoster(bangumiId || title || url || '');
   return (
     <div
       ref={ref}
@@ -149,22 +161,36 @@ export function Poster({
       data-poster-state={state}
       data-poster-id={bangumiId}
     >
+      {standIn && (
+        <img
+          className="poster-default"
+          src={defaultPosterUri(scene)}
+          alt={image ? '' : (title ? title + ' ' : '') + '默认海报'}
+          aria-hidden={image ? true : undefined}
+        />
+      )}
       {image ? (
-        <img src={image} alt={title ? title + ' 海报' : '番剧海报'} decoding="async" />
-      ) : !src || failed ? (
+        <img
+          className={slow ? 'poster-arrive' : undefined}
+          src={image}
+          alt={title ? title + ' 海报' : '番剧海报'}
+          decoding="async"
+        />
+      ) : failed && src ? (
         <div className="poster-empty">
-          <ImageOff size={28} />
-          <span>{state === 'none' || !src ? '暂无海报' : '海报暂不可用'}</span>
-          {src && state !== 'none' && state !== 'forbidden' && (
+          {state !== 'none' && state !== 'forbidden' && (
             <button
-              className="text-xs underline"
+              type="button"
+              className="poster-retry"
+              title="重新加载海报"
+              aria-label={`重新加载${title ? title + ' 的' : ''}海报`}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 setAttempt((n) => n + 1);
               }}
             >
-              重试
+              <RefreshCw size={14} strokeWidth={2.6} aria-hidden="true" />
             </button>
           )}
         </div>

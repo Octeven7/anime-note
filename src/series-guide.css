@@ -177,10 +177,6 @@
   border-radius: 8px;
   box-shadow: none;
 }
-/* 缩略图太小，放不下失败说明和重试 */
-.sg-poster .poster-empty > :not(svg) {
-  display: none;
-}
 .sg-step-text {
   flex: 1;
   min-width: 0;
@@ -657,7 +653,7 @@
   border-radius: 10px;
   box-shadow: none;
 }
-.sg-cover .poster-empty > :not(svg) {
+.sg-cover .poster-retry {
   display: none;
 }
 .sg-rest {

@@ -269,7 +269,6 @@ function RegisterForm({
           required
           autoComplete="username"
           pattern="[A-Za-z0-9_]{3,32}"
-          title="3–32 位字母、数字或下划线"
           aria-invalid={!!errors.username}
           aria-describedby={errors.username ? 'email-username-error' : undefined}
           value={username}

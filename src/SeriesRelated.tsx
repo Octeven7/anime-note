@@ -143,7 +143,6 @@ export function RelatedWorks({
       key={x.id}
       className="sg-work"
       href={'#/subject/' + x.id}
-      title={x.title}
       aria-label={x.title + '，' + year(x)}
       onClick={onLeave}
     >

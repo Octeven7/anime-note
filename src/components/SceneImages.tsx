@@ -75,7 +75,7 @@ export function SceneThumbs({
           onClick={() => onOpen(offset + i)}
         >
           <img src={shot.image} alt="" loading="lazy" decoding="async" />
-          <span className="scene-shot-badge" title="团子陪看截图，仅自己可见">
+          <span className="scene-shot-badge">
             <Lock size={11} aria-hidden="true" />
             仅自己
           </span>

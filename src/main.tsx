@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App, { ErrorBoundary } from './App';
+import { silenceNativeTips } from './lib/nativeTips';
 import { AccountProvider, useAccount } from './components/Account';
 import '@fontsource/zcool-kuaile/400.css';
 import './styles.css';
@@ -17,6 +18,7 @@ function AccountApp() {
   return <App key={generation} />;
 }
 
+silenceNativeTips();
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>

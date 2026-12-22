@@ -155,7 +155,7 @@ function FeedbackItem({
           {item.status === 'done' ? '已处理' : '待处理'}
         </span>
         <b>{feedbackKindLabel(item.kind)}</b>
-        <span title={item.user.id}>
+        <span>
           {item.user.displayName}
           {item.user.username && ` @${item.user.username}`}
         </span>

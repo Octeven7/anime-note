@@ -110,7 +110,7 @@ function events(rows: Entry[]) {
   return rows.length ? (
     rows.slice(0, 20).map((row) => (
       <div key={row.id} className="ops-row">
-        <span title={row.actor}>
+        <span>
           {row.name || '未识别账号'}
           <small>{row.actor?.slice(-8)}</small>
         </span>

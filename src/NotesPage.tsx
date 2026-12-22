@@ -402,7 +402,7 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
               )}
             </div>
             <div className="catalog-card-body">
-              <h2 className="line-clamp-2" title={title}>
+              <h2 className="line-clamp-2">
                 <a className="shelf-card-link" href={`#/subject/${s.id}`}>
                   {title}
                 </a>
@@ -425,7 +425,6 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
                       className="shelf-next"
                       onClick={() => onQuick(s)}
                       aria-label={`快速记下一话：${title} 第 ${s.nextEpisode!.sort} 话`}
-                      title={`记第 ${s.nextEpisode!.sort} 话的观感`}
                     >
                       下一话
                     </button>

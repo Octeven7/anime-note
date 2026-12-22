@@ -204,12 +204,14 @@ export default function LoginPage({
           </label>
         )}
         <label className="login-field">
-          用户名
+          <span>
+            用户名
+            {mode === 'redeem' && <span className="side-sub">　3–32 位字母、数字或下划线</span>}
+          </span>
           <input
             required
             autoComplete="username"
             pattern="[A-Za-z0-9_]{3,32}"
-            title="3–32 位字母、数字或下划线"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
           />

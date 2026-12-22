@@ -270,7 +270,7 @@ export default function Detail({
               <span className="sticker sticker-square chip-plain">{s.platform || '动画'}</span>
               {studio && <span className="sticker sticker-square chip-plain">{studio}</span>}
             </div>
-            <h1 className="detail-title" title={s.name_cn || s.name}>
+            <h1 className="detail-title">
               {s.name_cn || s.name}
             </h1>
             {s.name_cn && <p className="detail-original">{s.name}</p>}

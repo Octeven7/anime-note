@@ -278,7 +278,6 @@ export default function App() {
               className="companion-download"
               aria-current={path.startsWith('/companion') ? 'page' : undefined}
               aria-label="团子陪看"
-              title="团子陪看：边看边记的浏览器插件和 PotPlayer 客户端"
               onClick={() => navigate('/companion')}
             >
               <MonitorPlay size={17} aria-hidden="true" />
@@ -300,7 +299,6 @@ export default function App() {
               type="button"
               className="icon-button header-help"
               aria-label="使用引导"
-              title="使用引导"
               onClick={() => setWelcome(true)}
             >
               <CircleHelp size={20} />
@@ -326,14 +324,14 @@ export default function App() {
               />
             )}
             {!sessionReady ? null : account.mode === 'local' ? (
-              <span className="avatar" title="本机个人模式">
+              <span className="avatar">
                 <Avatar id="local-user" name="我" />
               </span>
             ) : account.user ? (
               <a
                 className="avatar"
                 href="#/settings/account"
-                title={`${account.user.displayName} · 账号与隐私`}
+                aria-label={`${account.user.displayName} · 账号与隐私`}
               >
                 <Avatar id={account.user.id} name={account.user.displayName} />
               </a>

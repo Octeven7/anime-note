@@ -193,7 +193,6 @@ export function Poster({
             <button
               type="button"
               className="poster-retry"
-              title="重新加载海报"
               aria-label={`重新加载${title ? title + ' 的' : ''}海报`}
               onClick={(e) => {
                 e.preventDefault();

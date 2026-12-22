@@ -64,7 +64,7 @@ export function SubjectGrid({ items }: { items: GridSubject[] }) {
             )}
           </div>
           <div className="catalog-card-body">
-            <h2 className="line-clamp-2" title={s.name_cn || s.name}>
+            <h2 className="line-clamp-2">
               {s.name_cn || s.name}
             </h2>
             <p className="catalog-card-meta">

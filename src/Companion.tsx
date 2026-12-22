@@ -70,7 +70,6 @@ export function CompanionPrepare({
         variant="outline"
         className="companion-entry-button"
         type="button"
-        title="在播放页用团子陪看边看边记这一集"
         onClick={() => {
           setStatus('正在连接团子陪看…');
           window.postMessage(

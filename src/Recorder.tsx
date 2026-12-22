@@ -385,7 +385,6 @@ export default function Recorder({
                     ].map((t) => (
                       <button
                         key={t.label}
-                        title={t.label}
                         aria-label={t.label}
                         onClick={() => {
                           setPreview(false);
@@ -524,7 +523,7 @@ export default function Recorder({
                           // 截图与时间、描述同一网格，对齐描述列；私密标记贴在图角，不另占一行。
                           <figure key={j} className="scene-shot">
                             <img src={p.image} alt={'名场面 ' + s.time + ' 的私密截图'} />
-                            <span className="scene-shot-badge" title="团子陪看截图，仅自己可见">
+                            <span className="scene-shot-badge">
                               <Lock size={11} aria-hidden="true" />
                               仅自己
                             </span>

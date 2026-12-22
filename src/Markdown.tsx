@@ -103,7 +103,12 @@ export function NoteBody({ body }: { body: string }) {
             {
               ...defaultSchema,
               tagNames: [...defaultSchema.tagNames!, 'u'],
-              attributes: { ...defaultSchema.attributes, span: ['dataSpoiler'] },
+              attributes: {
+                ...defaultSchema.attributes,
+                // 笔记里的链接和图片也不带悬停小方框
+                '*': defaultSchema.attributes!['*'].filter((name) => name !== 'title'),
+                span: ['dataSpoiler'],
+              },
             },
           ],
         ]}

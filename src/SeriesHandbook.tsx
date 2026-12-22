@@ -165,7 +165,6 @@ function Step({
           <a
             href={'#/subject/' + s.subjectId}
             aria-current={current ? 'page' : undefined}
-            title={s.subjectTitle}
             onClick={onLeave}
           >
             <Poster bangumiId={s.bgm} className="sg-poster" />

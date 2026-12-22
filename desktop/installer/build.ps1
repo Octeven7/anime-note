@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $cache = "$root\.local\pot\installer"
+$version = (Get-Content "$root\desktop\version.txt" -Raw).Trim()
+if ($Production -and !(Test-Path "$root\desktop\update-key.xml")) { throw 'Run "node desktop/installer/release.mjs new-key" first: a release without update-key.xml can never update itself' }
 New-Item -ItemType Directory -Force $cache | Out-Null
 if (!$Compiler) { $Compiler = "$cache\inno6\ISCC.exe" }
 if (!$Production -and !$FFRoot) {
@@ -27,18 +29,18 @@ if (!(Test-Path $lang)) {
   Invoke-WebRequest 'https://raw.githubusercontent.com/jrsoftware/issrc/refs/heads/main/Files/Languages/ChineseSimplified.isl' -OutFile $lang
 }
 Assert-FileHash $lang 'E0B0B350E2245F3C5E65586DFE43D574F6E7F06F2261149ABA284954B3FC9A8D'
-& pwsh -NoProfile -File "$root\desktop\build.ps1" -Acceptance:(!$Production)
+& "$root\desktop\build.ps1" -Acceptance:(!$Production)
 if ($LASTEXITCODE) { throw 'Client build failed' }
 # ICO directory with the existing 128px PNG payload.
 $png = [IO.File]::ReadAllBytes("$root\companion\icons\dango-128.png")
 $ico = [byte[]](0,0,1,0,1,0,128,128,0,0,1,0,32,0) + [BitConverter]::GetBytes($png.Length) + [BitConverter]::GetBytes([int]22) + $png
 [IO.File]::WriteAllBytes("$cache\Dango.ico", $ico)
 if ($Production) {
-  & $Compiler /Qp "/DWebHash=$web" "/DNetHash=$net" "$PSScriptRoot\production.iss"
+  & $Compiler /Qp "/DVersion=$version" "/DWebHash=$web" "/DNetHash=$net" "$PSScriptRoot\production.iss"
   if ($LASTEXITCODE) { throw 'Setup build failed' }
-  Get-FileHash "$root\artifacts\Dango-Setup-0.3.8-x64.exe"
+  Get-FileHash "$root\artifacts\Dango-Setup-$version-x64.exe"
   exit
 }
-& $Compiler /Qp "/DFFRoot=$FFRoot" "/DWebHash=$web" "/DNetHash=$net" "$PSScriptRoot\acceptance.iss"
+& $Compiler /Qp "/DFFRoot=$FFRoot" "/DVersion=$version" "/DWebHash=$web" "/DNetHash=$net" "$PSScriptRoot\acceptance.iss"
 if ($LASTEXITCODE) { throw 'Setup build failed' }
-Get-FileHash "$root\artifacts\Dango-Setup-0.3.7-local-x64.exe"
+Get-FileHash "$root\artifacts\Dango-Setup-$version-local-x64.exe"

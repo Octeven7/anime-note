@@ -1,6 +1,7 @@
 import { transaction } from './database.mjs';
 import { createServer } from 'node:http';
 import { importCompanion, companionImages, companionBatchBytes } from './companion.mjs';
+import { desktopService } from './desktop.mjs';
 import {
   searchCatalog,
   searchCompanionCatalog,
@@ -92,18 +93,42 @@ const AUTH_ERROR_CODES = new Set([
   'EPISODE_ALREADY_WATCHED',
 ]);
 
-async function readJson(req, limit = 512 * 1024) {
+// Ordinary JSON must arrive within 15 seconds. A capture batch or backup can be
+// 13-17 MB, which takes over a minute on a slow uplink.
+const BODY_TIMEOUT = 15_000;
+export const LARGE_BODY_TIMEOUT = 5 * 60_000;
+export async function readJson(
+  req,
+  limit = 512 * 1024,
+  timeout = limit > 1024 * 1024 ? LARGE_BODY_TIMEOUT : BODY_TIMEOUT,
+) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json')
     throw new InputError('需要 application/json');
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    bytes += chunk.length;
-    if (bytes > limit) {
-      req.resume();
-      throw new ServiceError(413, '请求体过大', 'PAYLOAD_TOO_LARGE');
+  const iterator = req.iterator({ destroyOnReturn: false });
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new ServiceError(408, '上传超时，请检查网络后重试', 'REQUEST_TIMEOUT')),
+      timeout,
+    );
+  });
+  try {
+    while (true) {
+      const next = iterator.next();
+      next.catch(() => {});
+      const { done, value: chunk } = await Promise.race([next, late]);
+      if (done) break;
+      bytes += chunk.length;
+      if (bytes > limit) {
+        req.resume();
+        throw new ServiceError(413, '请求体过大', 'PAYLOAD_TOO_LARGE');
+      }
+      chunks.push(chunk);
     }
-    chunks.push(chunk);
+  } finally {
+    clearTimeout(timer);
   }
   try {
     return JSON.parse(
@@ -134,6 +159,7 @@ export function createApp({
   releaseNotes,
 }) {
   const runtime = completeRuntimeConfig(config);
+  const desktop = desktopService(db, runtime.mode);
   const ops = runtime.mode === 'invite' ? monitor(db) : null;
   const auth = createAuthService(db, { ...authOptions, config: runtime });
   const accountEmail = accountEmailService(db, auth, emailOptions);
@@ -288,7 +314,9 @@ export function createApp({
   }
 
   const server = createServer(
-    { requestTimeout: 15000, headersTimeout: 10000 },
+    // Node only has one whole-request limit, checked every 30 seconds. It used to cut
+    // slow capture uploads at random; readJson now enforces the limit per route.
+    { requestTimeout: LARGE_BODY_TIMEOUT + 30_000, headersTimeout: 10000 },
     async (req, res) => {
       try {
         const host = req.headers.host;
@@ -320,6 +348,20 @@ export function createApp({
         }
         const url = new URL(req.url, `http://${host}`);
         const identify = ops?.observe(req, res, url.pathname);
+        const device = url.pathname.match(
+          /^\/api\/desktop\/(start|state|upload|status|disconnect)$/,
+        );
+        if (device && req.method === 'POST') {
+          res.setHeader('Cache-Control', 'no-store');
+          if (
+            device[1] === 'upload' &&
+            !desktop.request('state', req.headers.authorization, {}).connected
+          )
+            throw new ServiceError(401, '请先连接客户端');
+          const body = await readJson(req, device[1] === 'upload' ? companionBatchBytes : 4096);
+          send(res, 200, desktop.request(device[1], req.headers.authorization, body));
+          return;
+        }
         const avatar = url.pathname.match(/^\/api\/avatars\/([a-zA-Z0-9_-]+)$/);
         if (avatar && req.method === 'GET') {
           const data = db
@@ -380,7 +422,8 @@ export function createApp({
           const [, flow, action] = publicEmail;
           const body = await readJson(req, AUTH_BODY);
           if (action === 'request') {
-            if (flow === 'register') await accountEmail.requestRegistration(body, requestSource(req));
+            if (flow === 'register')
+              await accountEmail.requestRegistration(body, requestSource(req));
             else await accountEmail.requestReset(body, requestSource(req));
             send(res, 202, { accepted: true });
           } else if (flow === 'register') {
@@ -523,6 +566,15 @@ export function createApp({
           if (!me) return;
         }
         if (me) identify?.(me.userId);
+        if (req.method === 'POST' && url.pathname === '/api/me/desktop/approve') {
+          const body = await readPersonalJson(req, me, 1024);
+          send(
+            res,
+            200,
+            desktop.approve(me.userId, auth.sessionFromRequest(req)?.sessionId ?? null, body),
+          );
+          return;
+        }
         if (url.pathname === '/api/me/avatar' && req.method === 'POST') {
           const body = await readPersonalJson(req, me, 70000);
           object(body, ['rgb']);
@@ -550,7 +602,13 @@ export function createApp({
           const key = book[1];
           if (req.method === 'GET') {
             const at = url.searchParams.get('version');
-            send(res, 200, key ? handbooks.readBook(db, key, at === null ? undefined : Number(at)) : handbooks.books(db));
+            send(
+              res,
+              200,
+              key
+                ? handbooks.readBook(db, key, at === null ? undefined : Number(at))
+                : handbooks.books(db),
+            );
           } else if (key && req.method === 'PUT') {
             const body = await readPersonalJson(req, me, 256 * 1024);
             revalidateAdmin(req);
@@ -558,7 +616,9 @@ export function createApp({
           } else send(res, 405, { error: '请求方法不允许' });
           return;
         }
-        const seriesTool = url.pathname.match(/^\/api\/me\/admin\/series\/(search|guides|feedback)$/);
+        const seriesTool = url.pathname.match(
+          /^\/api\/me\/admin\/series\/(search|guides|feedback)$/,
+        );
         if (seriesTool) {
           if (!requireAdmin(req, res)) return;
           const action = seriesTool[1];
@@ -571,7 +631,13 @@ export function createApp({
           else if (req.method === 'PUT' && action !== 'search') {
             const body = await readPersonalJson(req, me, 256 * 1024);
             revalidateAdmin(req);
-            send(res, 200, action === 'guides' ? seriesAdmin.saveGuide(db, body) : seriesAdmin.resolveFeedback(db, body));
+            send(
+              res,
+              200,
+              action === 'guides'
+                ? seriesAdmin.saveGuide(db, body)
+                : seriesAdmin.resolveFeedback(db, body),
+            );
           } else send(res, 405, { error: '请求方法不允许' });
           return;
         }
@@ -585,8 +651,7 @@ export function createApp({
             const data = series(db, id, { admin: true });
             data.guides = data.guides.map((g) => seriesAdmin.editable(db, g));
             send(res, 200, data);
-          }
-          else if (req.method === 'PUT' && target) {
+          } else if (req.method === 'PUT' && target) {
             const body = await readPersonalJson(req, me, MAX_BODY);
             revalidateAdmin(req);
             send(res, 200, overrideSeries(db, id, target, body));
@@ -1371,6 +1436,8 @@ export function createApp({
         const code = errorCode(error);
         if (status === 500) console.error('API error:', error.message);
         if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
+        // Don't keep draining an upload that has already timed out.
+        if (status === 408) res.setHeader('Connection', 'close');
         send(res, status, {
           error: status === 500 ? '服务器内部错误' : error.message,
           ...(code ? { code } : {}),

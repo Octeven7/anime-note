@@ -23,10 +23,27 @@ async function transaction(mode, work) {
     tx.onabort = () => reject(tx.error);
   });
 }
+// Single WebView writer. Keep committed batches in memory so a UI refresh
+// doesn't deserialize up to 125 JPEGs from IndexedDB after every capture/save.
+// Copy mutable metadata on read; JPEG strings can safely share their storage.
+let snapshot;
+function copyRecord(value) {
+  if (!Array.isArray(value?.rows)) return structuredClone(value);
+  const { rows, ...meta } = value;
+  return { ...structuredClone(meta), rows: rows.map((r) => ({ ...r })) };
+}
 const local = {
   async setAccessLevel() {},
-  get(key) {
-    return transaction('readonly', (store) => {
+  async get(key) {
+    if (snapshot) {
+      if (key != null) return { [key]: copyRecord(snapshot[key]) };
+      return Object.fromEntries(
+        Object.entries(snapshot)
+          .sort(([, a], [, b]) => (a?.created || 0) - (b?.created || 0))
+          .map(([k, v]) => [k, copyRecord(v)]),
+      );
+    }
+    const result = await transaction('readonly', (store) => {
       if (key != null) {
         const r = store.get(key);
         return () => ({ [key]: r.result });
@@ -40,8 +57,12 @@ const local = {
             .sort((a, b) => (a[1]?.created || 0) - (b[1]?.created || 0)),
         );
     });
+    if (key == null)
+      snapshot = Object.fromEntries(Object.entries(result).map(([k, v]) => [k, copyRecord(v)]));
+    return result;
   },
   getKeys() {
+    if (snapshot) return Promise.resolve(Object.keys(snapshot));
     return transaction('readonly', (store) => {
       const r = store.getAllKeys();
       return () => r.result;
@@ -50,11 +71,15 @@ const local = {
   async set(items) {
     await transaction('readwrite', (store) => {
       for (const [key, value] of Object.entries(items)) {
-        if (key.startsWith('batch:')) value.created ??= Date.now();
+        if (key.startsWith('batch:')) {
+          value.created ??= Date.now();
+          if (snapshot && !snapshot[key] && connected) value.owner = connected.account;
+        }
         store.put(value, key);
       }
       return () => {};
     });
+    if (snapshot) for (const [k, v] of Object.entries(items)) snapshot[k] = copyRecord(v);
     changed();
   },
   async remove(keys) {
@@ -62,6 +87,7 @@ const local = {
       for (const key of [keys].flat()) store.delete(key);
       return () => {};
     });
+    if (snapshot) for (const k of [keys].flat()) delete snapshot[k];
     changed();
   },
 };
@@ -71,7 +97,22 @@ const session = {
     return structuredClone({ [key]: sessionData[key] });
   },
   async set(values) {
-    Object.assign(sessionData, structuredClone(values));
+    const next = structuredClone(values);
+    const attach = next['attach:' + playerTab.id];
+    if (attach?.playback && !activeBatch) {
+      const b = currentBatch();
+      if (
+        b?.selectionId &&
+        b.playback === attach.playback &&
+        b.binding &&
+        b.binding.account === attach.binding.account &&
+        b.binding.site === attach.binding.site &&
+        b.binding.subjectId === attach.binding.subjectId &&
+        b.binding.episodeId === attach.binding.episodeId
+      )
+        attach.id = b.selectionId;
+    }
+    Object.assign(sessionData, next);
   },
   async remove(key) {
     delete sessionData[key];
@@ -89,6 +130,7 @@ function dispatch(message, sender = { url: 'popup.html', tab: playerTab }) {
   return ['catalog', 'cancelCatalog'].includes(message.type) ? run() : ordered(run);
 }
 const pending = new Map();
+const openings = new Map();
 function catalogFetch(url, { signal }) {
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
@@ -151,7 +193,21 @@ const desktopChrome = {
       return [playerTab];
     },
     async create({ url }) {
-      if (url !== 'chrome://extensions/shortcuts') sendNative({ type: 'open', url });
+      if (url === 'chrome://extensions/shortcuts') return;
+      const id = crypto.randomUUID();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          openings.delete(id);
+          reject(Error('主站窗口未响应，记录仍在待同步中，请重新打开'));
+        }, 12000);
+        openings.set(id, (error) => {
+          clearTimeout(timer);
+          openings.delete(id);
+          if (error) reject(Error(error));
+          else resolve();
+        });
+        sendNative({ type: 'open', url, id });
+      });
     },
     async sendMessage(_, msg) {
       if (msg.type === 'inspect') return detection;
@@ -160,40 +216,26 @@ const desktopChrome = {
     },
   },
 };
-async function relay(event) {
-  const { message, token } = JSON.parse(event.request);
-  if (!['prepare', 'read', 'ack', 'noteSaved', 'noteMissing'].includes(message?.type)) return;
-  const sender = { url: event.url, frameId: 0, tab: { id: 2 } };
-  if (['read', 'ack'].includes(message.type)) {
-    const key = 'batch:' + message.id;
-    const b = (await local.get(key))[key];
-    if (
-      !b?.sealed ||
-      !b.binding ||
-      (b.binding.account && message.type === 'ack' && b.binding.account !== message.account) ||
-      (b.receipt &&
-        message.type === 'ack' &&
-        (b.receipt.noteId !== message.noteId || b.receipt.account !== message.account))
-    )
-      return;
-  }
-  const result = await dispatch(message, sender);
-  if (result.batch) {
-    const { id, rows, binding } = result.batch;
-    result.batch = { id, rows, binding };
-  }
-  sendNative({ type: 'reply', url: event.url, reply: { token, result } });
-}
 let deferredEnd;
-async function finishPlayback(id) {
-  const result = await dispatch({ type: 'finish', id }, { tab: playerTab });
-  if (result.error) DangoUI.error(result.error);
-}
+const finishPlayback = (id) => syncBatch(id, true);
 async function capture(event) {
+  const received = performance.now();
   const { name, seconds, image, playback } = event;
   const row = { id: crypto.randomUUID(), seconds, image, text: '' };
   if (playback !== detection.playback) throw Error('视频已切换，请重新截图');
+  // Decode while IndexedDB commits. Never wait for decoding to persist a capture.
+  if (image && !ui.mini)
+    void frame(row, true)
+      .decode()
+      .catch(() => {});
   if (activeBatch?.playback !== playback) activeBatch = null;
+  // A restart loses the in-memory pointer, but not the unfinished batch. Resume
+  // only this exact video; the worker still enforces binding and selection IDs.
+  if (!activeBatch) {
+    const current = currentBatch();
+    if (current && current.playback === playback && current.rows.length < 25)
+      activeBatch = { id: current.id, playback };
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     activeBatch ??= { id: crypto.randomUUID(), playback };
     const { id } = activeBatch;
@@ -207,22 +249,50 @@ async function capture(event) {
       continue;
     }
     if (result.limit) DangoUI.limit(result.limit);
-    if (result.limit === 'blocked') return;
+    if (result.limit === 'blocked') {
+      activeBatch = null;
+      return;
+    }
     if (result.imageDropped) row.image = '';
     if (!result.focus) sendNative({ type: 'show' });
     await DangoUI.captured(id, row, { focus: !!result.focus });
+    if (row.image) {
+      const shown = app.querySelector('img.big');
+      if (shown)
+        shown
+          .decode()
+          .then(() => {
+            if (shown.isConnected || ui.sel === row.id)
+              window.lastCapture =
+                '取帧 ' +
+                event.frameMs +
+                ' ms · 本机写入和解码 ' +
+                Math.round(performance.now() - received) +
+                ' ms';
+          })
+          .catch(() => {});
+    }
     return;
   }
 }
 native.addEventListener('message', async ({ data: m }) => {
   try {
     switch (m.type) {
+      case 'opened':
+        openings.get(m.id)?.(m.error);
+        break;
+      case 'capturing':
+        DangoUI.capturing(true);
+        break;
       case 'catalog':
         pending.get(m.id)?.(new Response(m.body, { status: m.status }));
         pending.delete(m.id);
         break;
-      case 'site':
-        await relay(m);
+      case 'update':
+        DangoUI.update(m);
+        break;
+      case 'deviceReply':
+        requests.get(m.id)?.(m);
         break;
       case 'player':
         detection = {
@@ -245,7 +315,11 @@ native.addEventListener('message', async ({ data: m }) => {
         break;
       }
       case 'capture':
-        await capture(m);
+        try {
+          await capture(m);
+        } finally {
+          DangoUI.capturing(false);
+        }
         break;
       case 'bound':
         shortcut = m.shortcut;
@@ -257,6 +331,7 @@ native.addEventListener('message', async ({ data: m }) => {
         DangoUI.pin(m.value);
         break;
       case 'error':
+        if (m.captureFailed) DangoUI.capturing(false);
         DangoUI.error(m.error || '', m.kind);
         break;
     }

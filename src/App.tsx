@@ -23,8 +23,9 @@ import { AdminHandbooks } from './AdminHandbooks';
 import { AnnouncementDialog, BellMenu, FeedbackDialog } from './components/Inbox';
 import { markAnnouncements, type Announcement, type AnnouncementList } from './lib/messages';
 import Recorder from './Recorder';
-import Companion, { CompanionImport, CompanionReturn } from './Companion';
 import { api, download, getSession, useRemote } from './lib/api';
+import DesktopConnect from './DesktopConnect';
+import Companion, { CompanionImport, CompanionReturn, companionReturnPath } from './Companion';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
 import { Bubbles, LiveLogo } from './components/Brand';
@@ -256,9 +257,13 @@ export default function App() {
   const [welcome, setWelcome] = useState(false);
   const welcomeAccount = account.canPersonal ? account.accountId : undefined;
   useEffect(() => {
+    if (path === '/desktop' || (subjectId && (linkedNote || watchBatch))) {
+      setWelcome(false);
+      return;
+    }
     if (welcomeAccount === undefined || path === '/login' || path === '/auth/email') return;
     if (!welcomeSeen(welcomeAccount)) setWelcome(true);
-  }, [welcomeAccount, path]);
+  }, [welcomeAccount, path, subjectId, linkedNote, watchBatch]);
   // 站内公告：版本更新后首次登录弹出一次；「我已知晓」才算已读，否则留在铃铛里。
   const [announcementNonce, setAnnouncementNonce] = useState(0);
   const announcements = useRemote<AnnouncementList>(
@@ -273,7 +278,14 @@ export default function App() {
     (a) => a.popup && !a.read && !a.shownAt && !popupHandled.has(a.id),
   );
   const popupBlocked =
-    welcome || !!editor || feedback || !!reading || path === '/login' || path === '/auth/email';
+    path === '/desktop' ||
+    !!(subjectId && (linkedNote || watchBatch)) ||
+    welcome ||
+    !!editor ||
+    feedback ||
+    !!reading ||
+    path === '/login' ||
+    path === '/auth/email';
   useEffect(() => {
     if (popupBlocked || !pendingPopup.length) return;
     const ids = pendingPopup.map((a) => a.id);
@@ -475,6 +487,8 @@ export default function App() {
             id={path.slice(11)}
             onEdit={(n) => void editNote(n)}
           />
+        ) : path === '/desktop' ? (
+          <DesktopConnect key={query + account.generation} query={query} />
         ) : path === '/companion' ? (
           <Companion
             key={query + account.generation}
@@ -504,7 +518,7 @@ export default function App() {
                 // 绑定邮箱的链接要求先登录，登录后回到确认页继续。
                 new URLSearchParams(query).get('next') === 'email' && readPendingLink('bind')
                   ? '/auth/email?intent=bind'
-                  : '/library',
+                  : (companionReturnPath(query) ?? '/library'),
               )
             }
           />

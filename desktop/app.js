@@ -31,6 +31,7 @@ const ui = {
   draft: null, // { batch, row, time, text }
   confirm: '', // 二次确认删除的对象 id
   busy: '',
+  capturing: false,
   alert: null, // { kind, text, action?: { label, run } }
   toast: null,
   listening: false,
@@ -169,6 +170,32 @@ async function act(name, fn) {
 }
 const send = (m) => sendNative(m);
 
+// ---------- 自动更新 ----------
+const updating = { state: '', version: '', current: '' };
+/** 重启更新前先存好名场面描述；取帧和上传途中不关窗口。 */
+async function updateNow() {
+  if (ui.capturing || syncing.size || ui.busy) return toast('等这一步做完再更新', true);
+  try {
+    if (!(await saveDraft({ quiet: true }))) return;
+  } catch (e) {
+    return toast(e.message, true);
+  }
+  send({ type: 'updateNow' });
+}
+function updateText() {
+  const v = updating.version;
+  return (
+    {
+      checking: '正在检查…',
+      downloading: `正在下载 ${v}…`,
+      ready: `${v} 已就绪，关闭时自动安装`,
+      latest: '已经是最新版',
+      failed: '没连上主站，稍后再试',
+      manual: `${v} 没能自动装上，请到主站下载`,
+    }[updating.state] || ''
+  );
+}
+
 // ---------- 派生状态 ----------
 function currentBatch() {
   if (!data || !S.playback) return null;
@@ -210,14 +237,20 @@ function closeRecord() {
   render();
 }
 function draftFor(batch, row) {
-  if (ui.draft?.row !== row.id)
+  if (ui.draft?.row !== row.id) {
     ui.draft = { batch: batch.id, row: row.id, time: clock(row.seconds), text: row.text || '' };
+    // Keep the editor on this frame while the next storage notification is in flight.
+    ui.sel = row.id;
+  }
   return ui.draft;
 }
 function draftDirty() {
   const d = ui.draft;
   if (!d) return false;
-  const row = data.batches.find((b) => b.id === d.batch)?.rows.find((r) => r.id === d.row);
+  const batch = data.batches.find((b) => b.id === d.batch);
+  // 已进入同步的批次改不了，残留的编辑内容不算未保存，否则会挡住之后的同步和「去保存」。
+  if (!batch || batch.sealed) return false;
+  const row = batch.rows.find((r) => r.id === d.row);
   return !!row && (d.text.trim() !== (row.text || '') || parseClock(d.time) !== row.seconds);
 }
 async function saveDraft({ quiet } = {}) {
@@ -233,8 +266,15 @@ async function saveDraft({ quiet } = {}) {
     toast('时间写成 12:34 这样', true);
     return false;
   }
-  await S.editRow(d.batch, d.row, sec, d.text.trim());
-  ui.draft = null;
+  const text = d.text.trim();
+  const time = d.time;
+  await S.editRow(d.batch, d.row, sec, text);
+  // IndexedDB commits before the async state reload. Never rebuild the editor
+  // from the old row in that gap: the next capture would save it over this edit.
+  const row = data.batches.find((b) => b.id === d.batch)?.rows.find((r) => r.id === d.row);
+  if (row) Object.assign(row, { seconds: sec, text });
+  if (ui.draft === d && (d.text.trim() !== text || d.time !== time)) return saveDraft({ quiet });
+  if (ui.draft === d) ui.draft = null;
   S.toDock('record-done');
   if (!quiet) toast('存好了');
   return true;
@@ -246,8 +286,27 @@ function giveBackFocus() {
 }
 
 // ---------- 渲染 ----------
+// Keep decoded frames across player ticks, focus changes and save notifications.
+// Keep only the current view, never retain images after a batch disappears.
+const frames = new Map();
+function frame(row, large = false) {
+  const key = (large ? 'full' : 'thumb') + row.id;
+  let img = frames.get(key);
+  if (!img) {
+    img = h('img', { src: row.image, alt: '' });
+    if (large) img.className = 'big';
+    frames.set(key, img);
+  }
+  if (large) img.alt = clock(row.seconds) + ' 的画面';
+  return img;
+}
 function render() {
   if (!data) return;
+  // 改键时宿主先不把当前快捷键当作截图。
+  if (render.listening !== ui.listening) {
+    render.listening = ui.listening;
+    send({ type: 'listen', value: ui.listening });
+  }
   const active = document.activeElement;
   const key = active?.dataset?.key;
   const range =
@@ -255,6 +314,7 @@ function render() {
   const scroll = app.querySelector('.shots')?.scrollTop;
   document.documentElement.classList.toggle('mini-mode', ui.mini);
   app.replaceChildren(ui.mini ? miniView() : mainView());
+  for (const [key, img] of frames) if (!img.isConnected) frames.delete(key);
   ui.fresh.clear();
   if (scroll) {
     const list = app.querySelector('.shots');
@@ -307,7 +367,6 @@ function topBar(detected) {
         {
           type: 'button',
           class: 'capsule' + (info.sure ? '' : ' unsure'),
-          title: info.sure ? '换一集' : '确认这是哪一集',
           'aria-label': `当前记到：${info.title} ${info.ep}，点击换一集`,
           onclick: () => openMatch(),
         },
@@ -329,12 +388,11 @@ function topBar(detected) {
     h('span', {
       class: 'dot' + (detected ? ' on' : ''),
       role: 'status',
-      title: detected
+      'aria-label': detected
         ? 'PotPlayer 正在播放'
         : S.running
           ? 'PotPlayer 没在放本地视频'
           : 'PotPlayer 未运行',
-      'aria-label': detected ? 'PotPlayer 正在播放' : 'PotPlayer 未播放',
     }),
     h('span', { class: 'spacer' }),
     iconButton('mini', '收成迷你条', () => setMini(true)),
@@ -349,7 +407,6 @@ function iconButton(name, label, onclick, pressed) {
     {
       type: 'button',
       class: 'icon-btn',
-      title: label,
       'aria-label': label,
       'aria-pressed': pressed == null ? null : String(!!pressed),
       onclick,
@@ -362,8 +419,11 @@ function alertBar() {
   const a = ui.alert;
   return h(
     'div',
-    { class: enter('alert', 'alert'), role: 'alert' },
-    mascot('soda', 54, 46),
+    {
+      class: enter('alert', 'alert' + (a.kind === 'update' ? ' good' : '')),
+      role: a.kind === 'update' ? 'status' : 'alert',
+    },
+    mascot(a.mascot || 'soda', 54, 46),
     h('strong', null, a.text),
     a.action
       ? h(
@@ -377,7 +437,6 @@ function alertBar() {
       {
         type: 'button',
         class: 'icon-btn plain',
-        title: '先不管',
         'aria-label': '先不管',
         onclick: () => setAlert(null),
       },
@@ -395,6 +454,16 @@ const ALERTS = {
     kind: 'hotkey',
     text: `快捷键 ${data?.shortcut || 'Alt+Shift+D'} 被别的程序占了`,
     action: { label: '改键', run: () => startListening() },
+  }),
+  update: (version, notes) => ({
+    kind: 'update',
+    mascot: 'matcha',
+    text: `新版 ${version} 下好了，关掉客户端时会自动装上` + (notes ? '。' + notes : ''),
+    action: { label: '现在更新', run: updateNow },
+  }),
+  otherClient: () => ({
+    kind: 'hotkey',
+    text: '另一个团子陪看正开着，占用了快捷键。退出它就能用，不用改键',
   }),
   capture: () => ({ kind: 'capture', text: '没截到图，只记了时间点。看看 FFmpeg 装好没有' }),
   offline: (retry) => ({
@@ -455,9 +524,7 @@ function workBody() {
             h(
               'span',
               { class: 'thumb' },
-              row.image
-                ? h('img', { src: row.image, alt: '' })
-                : h('span', { class: 'none' }, '没截到图'),
+              row.image ? frame(row) : h('span', { class: 'none' }, '没截到图'),
               h('span', { class: 'time' }, clock(row.seconds)),
             ),
             h('span', { class: 'text' }, row.text || ''),
@@ -490,9 +557,7 @@ function editor(batch, row) {
   return h(
     'aside',
     { class: 'editor', 'aria-label': '编辑名场面' },
-    row.image
-      ? h('img', { class: 'big', src: row.image, alt: `${clock(row.seconds)} 的画面` })
-      : h('div', { class: 'big none' }, '这一帧没截到图'),
+    row.image ? frame(row, true) : h('div', { class: 'big none' }, '这一帧没截到图'),
     h(
       'div',
       { class: 'row' },
@@ -530,7 +595,6 @@ function editor(batch, row) {
             {
               type: 'button',
               class: 'icon-btn danger',
-              title: '删除这个名场面',
               'aria-label': '删除这个名场面',
               key: 'del',
               onclick: () => {
@@ -543,12 +607,13 @@ function editor(batch, row) {
     ),
     h(
       'label',
-      { style: 'flex:1;min-height:0;display:flex' },
-      h('span', { class: 'sr' }, '随想'),
+      { class: 'scene-text' },
+      // 对应主站手记里的「名场面」描述，不是笔记正文。
+      h('span', null, '名场面描述', h('small', null, '笔记正文同步后在网页里写')),
       h('textarea', {
         key: 'text',
         maxlength: 1000,
-        placeholder: '写点什么…',
+        placeholder: '想记住的那个瞬间……',
         value: d.text,
         oninput: (e) => {
           d.text = e.target.value;
@@ -630,7 +695,9 @@ function idleBody() {
 function bottomBar(detected) {
   const cur = currentBatch();
   const n = cur?.rows.length || 0;
+  // 正在记的这一集由右边的按钮同步，不算进待同步的数字。
   const pending = data.batches.length;
+  const waiting = data.batches.filter((b) => b !== cur).length;
   return h(
     'footer',
     { class: 'bottom' },
@@ -639,7 +706,6 @@ function bottomBar(detected) {
       {
         class: 'count',
         role: 'img',
-        title: `已记 ${n} / 25`,
         'aria-label': `已记 ${n} 个，最多 25 个`,
       },
       beads(n),
@@ -651,11 +717,11 @@ function bottomBar(detected) {
       {
         type: 'button',
         class: 'btn yellow mark',
-        disabled: !detected || ui.busy === 'mark',
+        disabled: !detected || ui.capturing || !!ui.busy,
         onclick: () => act('mark', () => S.mark()),
       },
       icon('camera', 20),
-      '记下这一帧',
+      ui.capturing ? '正在取帧…' : '记下这一帧',
       data.shortcut ? h('kbd', null, data.shortcut) : null,
     ),
     h('span', { class: 'spacer' }),
@@ -664,7 +730,7 @@ function bottomBar(detected) {
           'button',
           { type: 'button', class: 'btn', onclick: () => openPop('queue') },
           '待同步',
-          h('span', { class: 'badge' }, pending),
+          waiting ? h('span', { class: 'badge' }, waiting) : null,
         )
       : null,
     h(
@@ -672,21 +738,22 @@ function bottomBar(detected) {
       {
         type: 'button',
         class: 'btn primary',
-        disabled: !n || !!ui.busy,
+        disabled: !n || !!ui.busy || ui.capturing || syncing.has(cur?.id),
         onclick: () => finishBatch(cur),
       },
-      ui.busy === 'finish:' + cur?.id ? '正在打开…' : '看完了，同步',
+      syncing.has(cur?.id) || ui.busy === 'finish:' + cur?.id ? '正在同步…' : '看完了，同步',
     ),
   );
 }
 
 function finishBatch(b) {
   if (!b) return;
+  if (ui.capturing) return toast('正在取帧，完成后再同步');
   if (!b.binding?.subjectId || !b.binding?.episodeId) return openMatch(b.id, true);
   act('finish:' + b.id, async () => {
-    if (ui.draft?.batch === b.id && !(await saveDraft({ quiet: true }))) return;
+    // 已进入同步的批次不能再改。残留的编辑内容曾让「去保存」只弹出「记录已进入同步」，不打开主站。
+    if (ui.draft?.batch === b.id && !b.sealed && !(await saveDraft({ quiet: true }))) return;
     await S.finish(b.id);
-    toast('在团子手记里打开了这一集');
   });
 }
 
@@ -808,7 +875,6 @@ function confirmPick() {
       closePop();
       if (p.thenFinish) {
         await S.finish(p.for);
-        toast('在团子手记里打开了这一集');
       }
       return;
     }
@@ -904,9 +970,6 @@ function matchPop() {
                   class: 'cand',
                   role: 'radio',
                   'aria-checked': String(p.subject?.id === s.id),
-                  title: [titleOf(s), s.name]
-                    .filter((v, i, a) => v && a.indexOf(v) === i)
-                    .join(' / '),
                   onclick: () => chooseSubject(s),
                 },
                 poster(s),
@@ -938,7 +1001,7 @@ function matchPop() {
                     role: 'radio',
                     class: 'ep' + (e.watched ? ' seen' : '') + (e.type === 0 ? '' : ' wide'),
                     'aria-checked': String(e.id === p.episodeId),
-                    title: e.name_cn || e.name || epLabel(e),
+                    'aria-label': [epLabel(e), e.name_cn || e.name].filter(Boolean).join(' '),
                     onclick: () => {
                       p.episodeId = e.id;
                       render();
@@ -986,7 +1049,15 @@ function queuePop() {
             const name = bound ? b.binding.label : b.meta?.title || '';
             const meta = [
               `${b.rows.length} 个`,
-              b.receipt ? '等网页保存' : b === cur ? '正在记' : '',
+              syncing.has(b.id)
+                ? '正在同步'
+                : b.receipt
+                  ? '草稿已收到，等网页保存'
+                  : b.sealed
+                    ? '未收到回执，保留在本机'
+                    : b === cur
+                      ? '正在记'
+                      : '',
             ]
               .filter(Boolean)
               .join(' · ');
@@ -997,12 +1068,7 @@ function queuePop() {
               name
                 ? h('span', { class: 'tile', style: 'background:var(--surface)' }, name.slice(0, 1))
                 : mascot('taro', 34, 29, 'mascot'),
-              h(
-                'div',
-                null,
-                h('strong', { title: b.meta?.raw || name }, name || '没认出来的视频'),
-                h('small', null, meta),
-              ),
+              h('div', null, h('strong', null, name || '没认出来的视频'), h('small', null, meta)),
               confirming
                 ? [
                     h(
@@ -1027,44 +1093,45 @@ function queuePop() {
                     ),
                   ]
                 : [
-                    b.receipt
-                      ? h(
-                          'button',
-                          {
-                            type: 'button',
-                            class: 'btn sm primary',
-                            disabled: !!ui.busy,
-                            onclick: () => finishBatch(b),
-                          },
-                          '去保存 ↗',
-                        )
-                      : bound
+                    syncing.has(b.id)
+                      ? '正在同步'
+                      : b.receipt
                         ? h(
                             'button',
                             {
                               type: 'button',
-                              class: 'btn sm yellow',
+                              class: 'btn sm primary',
                               disabled: !!ui.busy,
                               onclick: () => finishBatch(b),
                             },
-                            '同步',
+                            '去保存 ↗',
                           )
-                        : h(
-                            'button',
-                            {
-                              type: 'button',
-                              class: 'btn sm',
-                              disabled: !!ui.busy,
-                              onclick: () => openMatch(b.id),
-                            },
-                            '选集',
-                          ),
+                        : bound
+                          ? h(
+                              'button',
+                              {
+                                type: 'button',
+                                class: 'btn sm yellow',
+                                disabled: !!ui.busy,
+                                onclick: () => finishBatch(b),
+                              },
+                              b.sealed ? '重试上传' : '同步',
+                            )
+                          : h(
+                              'button',
+                              {
+                                type: 'button',
+                                class: 'btn sm',
+                                disabled: !!ui.busy,
+                                onclick: () => openMatch(b.id),
+                              },
+                              '选集',
+                            ),
                     h(
                       'button',
                       {
                         type: 'button',
                         class: 'icon-btn plain',
-                        title: '删除本机这份',
                         'aria-label': '删除本机这份：' + (name || '没认出来的视频'),
                         key: 'del-' + b.id,
                         onclick: () => {
@@ -1082,6 +1149,7 @@ function queuePop() {
   );
 }
 function deleteBatch(b) {
+  if (syncing.has(b.id)) return toast('正在同步，请稍后再试');
   act('delete:' + b.id, async () => {
     await S.deleteBatch(b.id);
     if (ui.draft?.batch === b.id) ui.draft = null;
@@ -1091,7 +1159,30 @@ function deleteBatch(b) {
 }
 
 // 设置
+/**
+ * 把按键读成快捷键，返回 { mods, code }，或给用户看的 { hint } / { error }。
+ * 中文输入法开着时 e.keyCode 一律是 229，要看 e.code；远程控制和按键工具发来的键
+ * 又可能没有 e.code，只能看 e.keyCode。两种都要认。
+ */
+function readShortcut(e) {
+  const mods = Number(e.altKey) + 2 * Number(e.ctrlKey) + 4 * Number(e.shiftKey);
+  if (/^(Control|Alt|Shift|Meta)/.test(e.code || e.key)) {
+    const held = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean);
+    return { hint: held.length ? held.join('+') + '+…' : '' };
+  }
+  const m = (e.code || '').match(/^(?:Key([A-Z])|Digit(\d)|F([1-9]|1[012]))$/);
+  let code = m ? (m[3] ? 111 + Number(m[3]) : (m[1] || m[2]).charCodeAt(0)) : 0;
+  if (!e.code) {
+    const k = e.keyCode;
+    if ((k >= 65 && k <= 90) || (k >= 48 && k <= 57) || (k >= 112 && k <= 123)) code = k;
+    else if (/^[a-z0-9]$/i.test(e.key || '')) code = e.key.toUpperCase().charCodeAt(0);
+  }
+  if (!code) return { error: '这个键不能用，换字母、数字或 F1–F12' };
+  if (!(mods & 3)) return { error: '要和 Ctrl 或 Alt 一起按' };
+  return { mods, code };
+}
 function startListening() {
+  ui.keyHint = '';
   ui.pop = 'settings';
   ui.listening = true;
   ui.bindError = '';
@@ -1102,6 +1193,7 @@ function settingsPop() {
   const quality = pref.get('captureQuality', 720) === 1080 ? 1080 : 720;
   const autoFinish = pref.get('autoFinish', true);
   const pinDefault = pref.get('pinDefault', true);
+  const autoUpdate = pref.get('autoUpdate', true);
   const toggle = (label, on, flip) =>
     h(
       'div',
@@ -1134,7 +1226,6 @@ function settingsPop() {
         {
           type: 'button',
           class: 'icon-btn plain',
-          title: '关闭',
           'aria-label': '关闭',
           onclick: closePop,
         },
@@ -1155,7 +1246,7 @@ function settingsPop() {
                 class: ui.bindError ? '' : 'listening',
                 style: ui.bindError ? 'color:var(--danger);font-weight:700' : 'font-weight:700',
               },
-              ui.bindError || '按下新的组合键…',
+              ui.bindError || ui.keyHint || '按下新的组合键…',
             )
           : h('kbd', null, data.shortcut || '没设'),
         ui.listening
@@ -1177,8 +1268,13 @@ function settingsPop() {
       ),
       h(
         'div',
-        { class: 'set', title: '仅影响新截图，最高以视频源为准' },
-        h('span', null, '截图画质'),
+        { class: 'set' },
+        h(
+          'span',
+          null,
+          '截图画质',
+          h('small', { class: 'set-hint' }, '从下一张生效，最高以视频源为准'),
+        ),
         h(
           'span',
           { class: 'seg', role: 'group', 'aria-label': '截图画质' },
@@ -1212,6 +1308,54 @@ function settingsPop() {
       h(
         'div',
         { class: 'set' },
+        h(
+          'span',
+          { role: 'status' },
+          '自动更新',
+          h(
+            'small',
+            { class: 'set-hint' },
+            ['当前 ' + updating.current, updateText()].filter(Boolean).join(' · '),
+          ),
+        ),
+        updating.state === 'ready'
+          ? h('button', { type: 'button', class: 'btn sm primary', onclick: updateNow }, '现在更新')
+          : updating.state === 'manual'
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm',
+                  onclick: () => send({ type: 'open', url: SITE + '#/companion?client=desktop' }),
+                },
+                '去下载',
+              )
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm',
+                  disabled: ['checking', 'downloading'].includes(updating.state),
+                  onclick: () => send({ type: 'updateCheck' }),
+                },
+                '检查更新',
+              ),
+        h('button', {
+          type: 'button',
+          class: 'switch',
+          role: 'switch',
+          'aria-checked': String(!!autoUpdate),
+          'aria-label': '自动更新',
+          onclick: () => {
+            pref.set('autoUpdate', !autoUpdate);
+            send({ type: 'updateAuto', value: !autoUpdate });
+            render();
+          },
+        }),
+      ),
+      h(
+        'div',
+        { class: 'set' },
         h('span', null, '外观'),
         h(
           'span',
@@ -1241,7 +1385,12 @@ function settingsPop() {
       h(
         'div',
         { class: 'set' },
-        h('span', null, '账号'),
+        h('span', null, connected ? '已连接 · ' + connected.name : '账号'),
+        h(
+          'button',
+          { type: 'button', class: 'btn sm', onclick: toggleDevice },
+          connected ? '断开连接' : '连接主站',
+        ),
         h(
           'button',
           {
@@ -1255,7 +1404,7 @@ function settingsPop() {
       h(
         'div',
         { class: 'set' },
-        h('span', null, '本机记录'),
+        h('span', null, window.lastCapture || '本机记录'),
         h(
           'button',
           { type: 'button', class: 'btn sm', onclick: () => send({ type: 'folder' }) },
@@ -1288,12 +1437,22 @@ window.addEventListener('keydown', (e) => {
   if (ui.listening) {
     if (e.key === 'Escape') return;
     e.preventDefault();
-    const mods = Number(e.altKey) + 2 * Number(e.ctrlKey) + 4 * Number(e.shiftKey);
-    if (mods && /^(Key[A-Z]|Digit\d|F([1-9]|1[012]))$/.test(e.code))
-      send({ type: 'bind', mods, code: e.keyCode });
+    if (e.repeat) return;
+    const key = readShortcut(e);
+    ui.bindError = key.error || '';
+    ui.keyHint = key.hint || '';
+    render();
+    if (key.code) send({ type: 'bind', mods: key.mods, code: key.code });
     return;
   }
   if (e.key === 'Escape' && ui.pop) closePop();
+});
+// 按住了 Ctrl / Alt 却一直没等到后面的键：多半被别的软件（如显卡录屏）先截走了。
+window.addEventListener('keyup', (e) => {
+  if (!ui.listening || !ui.keyHint || e.ctrlKey || e.altKey || e.shiftKey) return;
+  ui.keyHint = '';
+  ui.bindError = '没收到按键，可能被别的软件占了，换一组';
+  render();
 });
 
 // ---------- 迷你条 ----------
@@ -1301,6 +1460,7 @@ function setMini(on) {
   ui.mini = on;
   ui.pop = null;
   ui.strip = null;
+  if (on && ui.alert?.kind === 'update') ui.alert = null;
   if (!on) {
     syncMiniSize.last = null;
     send({ type: 'mode', mode: 'full' });
@@ -1340,22 +1500,21 @@ function miniView() {
       h('span', { class: 'logo' }, logo(30)),
       h(
         'strong',
-        { title: detected ? [info.title, info.ep].filter(Boolean).join(' ') : null },
+        null,
         detected ? info.title : '还没开播',
         ' ',
         detected && info.ep
           ? h('span', { class: 'chip' }, info.ep.replace(/^第 | 话$/g, ''))
           : null,
       ),
-      h('span', { class: 'n', title: `已记 ${n} / 25` }, n),
+      h('span', { class: 'n', role: 'img', 'aria-label': `已记 ${n} 个，最多 25 个` }, n),
       h(
         'button',
         {
           type: 'button',
           class: 'btn yellow',
           style: 'height:38px',
-          title: data.shortcut ? '记下这一帧 ' + data.shortcut : '记下这一帧',
-          disabled: !detected,
+          disabled: !detected || ui.capturing,
           onclick: () => act('mark', () => S.mark()),
         },
         icon('camera', 16),
@@ -1395,7 +1554,6 @@ function miniAlert() {
         class: 'icon-btn plain',
         style: 'width:32px;height:32px',
         'aria-label': '先不管',
-        title: '先不管',
         onclick: () => setAlert(null),
       },
       icon('close', 14),
@@ -1415,6 +1573,7 @@ function miniStrip() {
     } catch (e) {
       return toast(e.message, true);
     }
+    if (ui.strip?.row !== row.id) return;
     ui.strip = null;
     render();
     giveBackFocus();
@@ -1425,20 +1584,18 @@ function miniStrip() {
     h(
       'span',
       { class: 'thumb' },
-      row.image
-        ? h('img', { src: row.image, alt: '' })
-        : h('span', { class: 'none', style: 'font-size:11px' }, '没截到图'),
+      row.image ? frame(row) : h('span', { class: 'none', style: 'font-size:11px' }, '没截到图'),
       h('span', { class: 'time' }, clock(row.seconds)),
     ),
     h(
       'label',
       { style: 'flex:1;min-width:0;display:flex' },
-      h('span', { class: 'sr' }, '随想'),
+      h('span', { class: 'sr' }, '名场面描述'),
       h('input', {
         key: 'strip',
         value: d.text,
         maxlength: 1000,
-        placeholder: '写点什么…',
+        placeholder: '名场面描述……',
         oninput: (e) => {
           d.text = e.target.value;
           clearTimeout(miniStrip.t);
@@ -1478,6 +1635,21 @@ function miniStrip() {
 
 // ---------- 宿主事件（desktop.js 调用） ----------
 window.DangoUI = {
+  update({ state, version, notes, current }) {
+    if (state !== 'version') Object.assign(updating, { state, version: version || '' });
+    updating.current = current;
+    // 迷你条只留给刚记下的画面，更新提示等展开后再看。
+    if (state === 'ready' && !ui.mini && !ui.alert && updating.told !== version) {
+      updating.told = version;
+      return setAlert(ALERTS.update(version, notes));
+    }
+    render();
+  },
+  notice: toast,
+  capturing(value) {
+    ui.capturing = value;
+    render();
+  },
   /** 新截图已加入批次。 */
   async captured(batchId, row, { focus } = {}) {
     if (ui.alert?.kind === 'capture' || ui.alert?.kind === 'limit') ui.alert = null;
@@ -1536,7 +1708,8 @@ window.DangoUI = {
     if (kind && ALERTS[kind]) return setAlert(ALERTS[kind]());
     if (/快捷键/.test(message)) {
       if (ui.listening) {
-        ui.bindError = '这组被占了，换一组';
+        ui.bindError = /不支持/.test(message) ? '这组不能用，换一组' : '这组被占了，换一组';
+        ui.keyHint = '';
         return render();
       }
       return setAlert(ALERTS.hotkey());
@@ -1565,9 +1738,13 @@ function restoreChoice() {
   if (!known?.binding?.episodeId) return;
   void S.setChosen(known.binding).catch((e) => toast(e.message, true));
 }
+let refreshVersion = 0;
 async function refresh() {
+  const ticket = ++refreshVersion;
   try {
-    data = await S.state();
+    const next = await S.state();
+    if (ticket !== refreshVersion) return;
+    data = next;
     restoreChoice();
   } catch (e) {
     data ??= { page: {}, batches: [], shortcut: '' };
@@ -1577,5 +1754,19 @@ async function refresh() {
 }
 S.onChange(() => void refresh());
 send({ type: 'quality', value: pref.get('captureQuality', 720) === 1080 ? 1080 : 720 });
+// 宿主按界面的实际缩放来定窗口大小；换到缩放不同的显示器时重报。
+let pageScale = 0;
+function reportScale() {
+  if (devicePixelRatio === pageScale) return;
+  pageScale = devicePixelRatio;
+  send({ type: 'scale', value: pageScale });
+  if (ui.mini) {
+    syncMiniSize.last = null;
+    syncMiniSize();
+  }
+}
+reportScale();
+window.addEventListener('resize', reportScale);
 refresh();
 if (pref.get('pinDefault', true)) send({ type: 'pin', value: true });
+send({ type: 'updateAuto', value: pref.get('autoUpdate', true) });

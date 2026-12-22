@@ -50,7 +50,10 @@
   color-scheme: dark;
 }
 
-* {
+/* 伪元素不在 * 里。漏掉时描边会加在尺寸外面，开关的圆点就会偏下。 */
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 html,
@@ -300,6 +303,9 @@ kbd {
   border-radius: 14px;
   box-shadow: 3px 3px 0 var(--shadow);
 }
+.alert.good {
+  background: var(--t-green);
+}
 .alert img {
   position: absolute;
   left: 6px;
@@ -441,8 +447,11 @@ kbd {
   display: block;
   border: 2px solid var(--line);
   border-radius: 14px;
-  object-fit: cover;
+  object-fit: contain;
   background: var(--canvas);
+  /* 窗口矮时先缩画面，把位置留给描述和保存 */
+  flex: 0 1 auto;
+  min-height: 56px;
 }
 .editor .big.none {
   display: flex;
@@ -818,6 +827,12 @@ kbd {
   flex: 1;
   font-weight: 700;
 }
+.set-hint {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
 .switch {
   width: 50px;
   height: 28px;
@@ -831,10 +846,12 @@ kbd {
 .switch::after {
   content: '';
   position: absolute;
-  top: 2px;
+  /* 按轨道高度居中，改尺寸时不用再调上下位置 */
+  inset-block: 0;
   left: 2px;
   width: 20px;
   height: 20px;
+  margin-block: auto;
   border: 2px solid var(--line);
   border-radius: 50%;
   background: var(--surface);
@@ -907,10 +924,96 @@ kbd {
   font-weight: 700;
   white-space: nowrap;
 }
+/* 待同步列表贴着底部，提示条改到顶部，别盖住它 */
+.win:has(.pop.queue) .toast {
+  top: 70px;
+  bottom: auto;
+}
 .toast.err {
   background: var(--t-pink);
 }
 
+.editor > :not(.big, .scene-text) {
+  flex: none;
+}
+/* 首次连接主站时的连接码 */
+.pair-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: var(--dim);
+}
+.pair-card {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 20px;
+  background: var(--surface);
+  border: 2px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 5px 5px 0 var(--shadow);
+  text-align: center;
+}
+.pair-card h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.pair-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.pair-code {
+  display: flex;
+  gap: 8px;
+}
+.pair-code b {
+  width: 46px;
+  height: 58px;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  background: var(--yellow);
+  color: var(--on-accent);
+  font-size: 32px;
+  font-variant-numeric: tabular-nums;
+  line-height: 54px;
+}
+.pair-card .foot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pair-left {
+  margin-right: auto;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.scene-text {
+  /* 标题加上两行文字，不能再小，否则会压到保存按钮 */
+  flex: 1 0 92px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scene-text > span {
+  font-size: 13px;
+  font-weight: 700;
+}
+.scene-text small {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
 /* ---------- 迷你条 ---------- */
 .mini {
   height: 100%;
@@ -1015,6 +1118,23 @@ html.mini-mode body {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* 选集窗口放不下时只滚集数，搜索框和按钮保持完整 */
+.match > :not(.eps) {
+  flex: none;
+}
+/* 最小窗口（内容区约 704×440） */
+@media (max-height: 520px) {
+  .match {
+    max-height: calc(100% - 78px);
+  }
+  .match .poster {
+    aspect-ratio: 1;
+  }
+  .alerts ~ .body .editor .big {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

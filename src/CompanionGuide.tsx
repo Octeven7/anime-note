@@ -128,24 +128,25 @@ const DESKTOP_SECTIONS: Section[] = [
     title: '下载并安装',
     body: (
       <ol className="guide-list">
-        <li>请先安装 PotPlayer。退出旧版团子陪看，下载并运行 Windows x64 安装程序。</li>
-        <li>安装时保持联网，程序会检查运行库并从上游获取 FFmpeg 截图组件。网络受限时可先使用文字和时间点记录。</li>
-        <li>从桌面或开始菜单打开团子陪看。卸载时保留本机草稿。</li>
+        <li>请先安装 PotPlayer。退出正在运行的团子陪看，下载并运行安装程序，旧版不用卸载。</li>
+        <li>
+          安装时保持联网，程序会检查运行库并从上游获取 FFmpeg
+          截图组件。网络受限时可先使用文字和时间点记录。
+        </li>
+        <li>从桌面或开始菜单打开团子陪看。0.4.0 起有新版会自动更新，不用再来下载。</li>
       </ol>
     ),
   },
   {
     id: 'd-login',
-    title: '在客户端里登录',
+    title: '在默认浏览器连接主站',
     body: (
       <>
         <p>
-          点顶栏的「打开团子手记」，在客户端自己的窗口里登录 <code>dangonote.com</code>
-          ，核对右上角是不是你的账号。
+          新版客户端从设置点「连接主站」，或首次同步时连接。在默认浏览器登录，核对账号，输入客户端上显示的六位连接码。
         </p>
         <p className="guide-tip">
-          <strong>和浏览器分开</strong>
-          客户端和浏览器各自保存登录状态和待同步记录，浏览器里登录过，客户端里也要登录一次。
+          旧版如仍打开内置窗口，请在该窗口登录并保存。升级后保留待同步记录，旧记录第一次上传前请确认账号。
         </p>
       </>
     ),
@@ -157,7 +158,7 @@ const DESKTOP_SECTIONS: Section[] = [
       <>
         <p>用 PotPlayer 播放本地视频，客户端顶栏的圆点变绿就是认出了播放器。</p>
         <p>
-          点顶栏的作品胶囊，核对作品和集数。虚线框表示还没确认。网页里选好的集会出现在浮层顶部，点「用这一集」即可。同一个视频文件下次打开时沿用这次的选择。
+          点顶栏的作品胶囊，核对作品和集数。虚线框表示还没确认。同一个视频文件下次打开时沿用这次的选择。
         </p>
       </>
     ),
@@ -169,10 +170,10 @@ const DESKTOP_SECTIONS: Section[] = [
       <>
         <p>
           按 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd>{' '}
-          或点底栏「记下这一帧」。名场面按时间排成卡片，点卡片在右侧改时间、写随想或删除。
+          或点底栏「记下这一帧」。名场面按时间排成卡片，点卡片在右侧改时间、写名场面描述或删除。
         </p>
         <p>设置里可选截图画质：默认 720p，也可以切到限时免费的 1080p，从下一张截图生效。</p>
-        <p>顶栏左数第一个按钮会把窗口收成置顶的迷你条，截图后在下面写一句随想，回车保存。</p>
+        <p>顶栏左数第一个按钮会把窗口收成置顶的迷你条，截图后在下面写一句名场面描述，回车保存。</p>
       </>
     ),
   },
@@ -183,13 +184,13 @@ const DESKTOP_SECTIONS: Section[] = [
       <>
         <ol className="guide-list">
           <li>点底栏「看完了，同步」。还没确认集数的会先让你选集。</li>
-          <li>客户端会打开主站窗口，导入为这一集的私密手记草稿，编辑后点保存。</li>
+          <li>客户端会上传私密草稿并打开主站，编辑后点保存。</li>
           <li>主站保存成功后，客户端收到确认，再清理这批本机记录。</li>
         </ol>
         <p className="guide-tip">
-          <strong>在客户端的窗口里保存</strong>
-          在其他浏览器里保存，客户端收不到确认，「待同步」会一直显示「去保存 ↗」。每批最多 25
-          个名场面，最多 5 批待同步。
+          <strong>确认手记保存成功</strong>
+          新版支持在同一账号的其他浏览器保存，客户端联网时会自动核对。每批最多 25 个名场面，最多 5
+          批待同步。
         </p>
       </>
     ),
@@ -212,7 +213,7 @@ const DESKTOP_FAQ: [string, ReactNode][] = [
   ],
   [
     '已经同步了，还提示「去保存」',
-    '多半是在别的浏览器里保存的。从「待同步」点「去保存 ↗」，在客户端打开的主站窗口里再保存一次。',
+    '请检查主站账号和网络，等 15 秒或从待同步点「去保存」核对。旧版需在客户端内置窗口完成保存。',
   ],
   [
     '本机记录存在哪里',
@@ -241,7 +242,7 @@ const TRACKS = {
 } as const;
 type Track = keyof typeof TRACKS;
 
-const DESKTOP_DOWNLOAD = `${import.meta.env.BASE_URL}Dango-Setup-0.3.8-x64.exe`;
+const DESKTOP_DOWNLOAD = `${import.meta.env.BASE_URL}Dango-Setup-0.4.0-x64.exe`;
 
 function readTrack(): Track {
   const query = window.location.hash.split('?')[1] ?? '';
@@ -275,7 +276,7 @@ export default function CompanionGuide({
         <DangoLogo size={64} />
         <div className="guide-hero-text">
           <h1 className="font-display">团子陪看</h1>
-          <p>看番时按快捷键留下时间点、画面和随想，看完整理成本集的私密手记。</p>
+          <p>看番时按快捷键留下时间点、画面和名场面描述，看完整理成本集的私密手记。</p>
         </div>
       </header>
 
@@ -312,7 +313,7 @@ export default function CompanionGuide({
         <div className="guide-get card">
           <div className="guide-get-text">
             <strong>
-              {track === 'browser' ? `浏览器插件 ${version}` : 'PotPlayer 客户端 0.3.8'}
+              {track === 'browser' ? `浏览器插件 ${version}` : 'PotPlayer 客户端 0.4.0'}
             </strong>
             <span>
               {track === 'browser'

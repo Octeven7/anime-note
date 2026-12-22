@@ -168,7 +168,19 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 33) {
+  if (version === 33) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 33)
+          db.exec(readFileSync(new URL('./migrations/034_desktop.sql', import.meta.url), 'utf8'));
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version !== 34) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

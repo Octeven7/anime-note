@@ -34,6 +34,7 @@ import {
   getAccountEmail,
   requestEmailBinding,
   EMAIL_SENT_HINT,
+  UPLOAD_TIMEOUT_MS,
 } from './lib/api';
 import { legacyBackup, readLegacyBrowser, validateLegacyFile } from './lib/legacy';
 import type { Page, Subject } from './types';
@@ -225,6 +226,7 @@ export default function DataSettings({
     const result = await api<Plan>('/api/me/backup/restore', {
       method: 'POST',
       body: { backup, dryRun, ...(!dryRun ? { choices, token: plan?.token } : {}) },
+      timeoutMs: UPLOAD_TIMEOUT_MS,
       ...personal,
     }).catch((e) => {
       setPlan(null);

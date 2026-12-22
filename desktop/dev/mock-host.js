@@ -84,6 +84,23 @@
   const host = {
     postMessage(m) {
       switch (m.type) {
+        case 'open':
+          reply({ type: 'opened', id: m.id });
+          break;
+        case 'device': {
+          const account = 'local';
+          const result =
+            m.action === 'upload'
+              ? { account, noteId: 'note_abc', subjectId: JSON.parse(m.body).batch.subjectId }
+              : m.action === 'status'
+                ? {
+                    account,
+                    items: JSON.parse(m.body).items.map((item) => ({ ...item, saved: false })),
+                  }
+                : { connected: true, name: '预览', account };
+          reply({ type: 'deviceReply', id: m.id, status: 200, body: JSON.stringify(result) });
+          break;
+        }
         case 'ready':
           reply({ type: 'bound', mods: m.mods, code: m.code, shortcut: state.shortcut });
           player();

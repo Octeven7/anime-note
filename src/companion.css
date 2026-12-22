@@ -390,3 +390,24 @@
     font-size: 17px;
   }
 }
+
+/* 上传较慢时先显示本机截图，不必等服务端返回 */
+.companion-upload ul {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 4px;
+  overflow-x: auto;
+  list-style: none;
+}
+.companion-upload li {
+  flex: 0 0 auto;
+}
+.companion-upload img {
+  display: block;
+  width: 160px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 12px;
+}

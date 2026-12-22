@@ -63,6 +63,43 @@ class Player {
         } catch (ArgumentException) { Name=null; }
         finally { target=IntPtr.Zero; }
     }
+    // Retry JPEG compression in memory. Seeking the original 4K file for each
+    // quality level can take seconds, especially on a cold or external drive.
+    static string Pack(MemoryStream buffer) {
+        const int maxBytes=383982;
+        const string prefix="data:image/jpeg;base64,";
+        if(buffer.Length<=maxBytes) return prefix+Convert.ToBase64String(buffer.ToArray());
+        buffer.Position=0;
+        var codec=Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),
+            c=>c.FormatID==System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+        if(codec==null) return "";
+        using(var frame=System.Drawing.Image.FromStream(buffer)){
+            foreach(long quality in new long[]{88,75,55,35,18,8}){
+                using(var output=new MemoryStream())
+                using(var options=new System.Drawing.Imaging.EncoderParameters(1)){
+                    options.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,quality);
+                    frame.Save(output,codec,options);
+                    if(output.Length<=maxBytes) return prefix+Convert.ToBase64String(output.ToArray());
+                }
+            }
+        }
+        return "";
+    }
+    static string Tool() {
+        var exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ffmpeg.exe");
+        return File.Exists(exe)?exe:"ffmpeg.exe";
+    }
+    // The first launch of a 200 MB ffmpeg.exe waits for disk and antivirus.
+    // Pay for that at startup instead of on the first capture.
+    public static void Warm() {
+        Task.Run(delegate {
+            try {
+                using(var proc=Process.Start(new ProcessStartInfo(Tool(),"-v quiet -version"){
+                    UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true
+                })) { proc.StandardOutput.ReadToEnd(); proc.WaitForExit(10000); }
+            } catch(Exception) {}
+        });
+    }
     public async Task<string> Frame(bool fullHD) {
         string file=path;
         string seconds=(Time/1000.0).ToString("F3",CultureInfo.InvariantCulture);
@@ -71,10 +108,8 @@ class Player {
             "scale='min(iw,if(gte(iw,ih),{0},{1}))':'min(ih,if(gte(iw,ih),{1},{0}))':force_original_aspect_ratio=decrease",
             fullHD?1920:1280, fullHD?1080:720);
         return await Task.Run(async delegate {
-            var exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ffmpeg.exe");
-            var timer=Stopwatch.StartNew();
-            foreach(int q in new[]{fullHD?3:4,7,13,24,31}) {
-                var start=new ProcessStartInfo(File.Exists(exe)?exe:"ffmpeg.exe",
+            int q=fullHD?3:4;
+                var start=new ProcessStartInfo(Tool(),
                     "-nostdin -v error -protocol_whitelist file -ss "+seconds+" -i \""+file+
                     "\" -map 0:V:0 -frames:v 1 -vf "+filter+" -q:v "+q+" -f image2pipe -c:v mjpeg pipe:1"){
                     UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true
@@ -82,18 +117,15 @@ class Player {
                 using(var proc=Process.Start(start))
                 using(var buffer=new MemoryStream()){
                     var read=proc.StandardOutput.BaseStream.CopyToAsync(buffer);
-                    if(!proc.WaitForExit(Math.Max(0,10000-(int)timer.ElapsedMilliseconds))) {
+                    if(!proc.WaitForExit(10000)) {
                         proc.Kill();
                         await read;
                         return "";
                     }
                     await read;
                     if(proc.ExitCode!=0 || buffer.Length==0) return "";
-                    if(buffer.Length<=383982)
-                        return "data:image/jpeg;base64,"+Convert.ToBase64String(buffer.ToArray());
+                    return Pack(buffer);
                 }
-            }
-            return "";
         });
     }
 }

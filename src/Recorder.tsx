@@ -143,7 +143,7 @@ export default function Recorder({
   onEditHistory: (n: Note) => void;
 }) {
   const [tick, setTick] = useState(0);
-  const captures = useCompanionImages(note?.companion ? note.id : undefined);
+  const captures = useCompanionImages(note);
   const scope = episode ? 'episode' : 'overall';
   const account = useAccount();
   const bangumi = useBangumiConnection();
@@ -534,7 +534,15 @@ export default function Recorder({
                       添加
                     </Button>
                   </div>
-                  {captures.error && <p role="status">{captures.error}</p>}
+                  {captures.loading && <p role="status">正在读取私密截图…</p>}
+                  {captures.error && (
+                    <p role="alert">
+                      {captures.error}{' '}
+                      <button type="button" onClick={captures.reload}>
+                        重试读取截图
+                      </button>
+                    </p>
+                  )}
                   {draft.content.scenes.map((s, i) => (
                     <div key={s.sceneId || i}>
                       <div className="scene-editor">

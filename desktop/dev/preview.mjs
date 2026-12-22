@@ -9,7 +9,7 @@ const root = join(desktop, '..');
 const out = join(root, '.local', 'desktop-preview');
 const read = (...p) => readFileSync(join(root, ...p), 'utf8');
 mkdirSync(join(out, 'dango'), { recursive: true });
-for (const f of ['app.css', 'app.js', 'desktop.js', 'filename.js'])
+for (const f of ['app.css', 'app.js', 'desktop.js', 'device.js', 'filename.js'])
   cpSync(join(desktop, f), join(out, f));
 cpSync(join(desktop, 'dev', 'mock-host.js'), join(out, 'mock-host.js'));
 cpSync(join(root, 'docs', 'brand', 'dango-family', 'svg'), join(out, 'dango'), { recursive: true });

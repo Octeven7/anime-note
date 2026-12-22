@@ -1,9 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  verify,
+} from 'node:crypto';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { publicXml, release } from './installer/release.mjs';
 
 test('更新清单可用公钥验证，安装包和说明任一改动都会失效', () => {
@@ -32,6 +40,48 @@ test('更新清单可用公钥验证，安装包和说明任一改动都会失�
     assert.throws(() => release({ setup, key: privateKey, notes: 'a\nb', out }));
     assert.match(publicXml(privateKey), /^<RSAKeyValue><Modulus>[\w+/=]+<\/Modulus><Exponent>AQAB/);
     assert.doesNotMatch(publicXml(privateKey), /<(D|P|Q)>/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('生成密钥时两遍密码都能输入，私钥可用同一密码打开', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dango-key-'));
+  try {
+    mkdirSync(join(dir, 'desktop', 'installer'), { recursive: true });
+    const script = join(dir, 'desktop', 'installer', 'release.mjs');
+    copyFileSync(new URL('installer/release.mjs', import.meta.url), script);
+    // 用与终端相同暂停规则的流代替键盘。曾经第一遍之后没有恢复输入，程序直接退出。
+    const keys = join(dir, 'keys.mjs');
+    writeFileSync(
+      keys,
+      `import { PassThrough } from 'node:stream';
+const input = new PassThrough();
+input.isTTY = true;
+input.setRawMode = () => input;
+Object.defineProperty(process, 'stdin', { value: input });
+const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = (text, ...rest) => {
+  if (/：$/.test(text)) setTimeout(() => input.write('test password\\r'), 20);
+  return write(text, ...rest);
+};`,
+    );
+    const env = { ...process.env, USERPROFILE: dir, HOME: dir };
+    const run = spawnSync(
+      process.execPath,
+      ['--import', pathToFileURL(keys).href, script, 'new-key'],
+      { env, encoding: 'utf8', timeout: 20000 },
+    );
+    assert.match(run.stdout, /再输一遍/);
+    assert.equal(run.stderr, '');
+    const key = createPrivateKey({
+      key: readFileSync(join(dir, '.dango-release', 'update-key.pem')),
+      passphrase: 'test password',
+    });
+    assert.equal(
+      readFileSync(join(dir, 'desktop', 'update-key.xml'), 'utf8').trim(),
+      publicXml(key),
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

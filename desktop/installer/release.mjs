@@ -47,6 +47,8 @@ function password(label) {
     let value = '';
     input.setRawMode(true);
     input.setEncoding('utf8');
+    // 上一次输入结束时暂停过，不恢复的话程序会直接退出。
+    input.resume();
     input.on('data', function read(chunk) {
       for (const ch of chunk) {
         if (ch === '\u0003') process.exit(1);

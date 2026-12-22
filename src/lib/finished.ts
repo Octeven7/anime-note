@@ -1,26 +1,31 @@
 import type { Episode, Subject } from '../types';
 
 /**
- * 能不能算「全部看完」：总话数已知、章节收全、最后一话已经播出，并且正篇每一话都已看。
- * 还在连载或资料不全时不算，免得追平了就庆祝。
+ * 这部番的最后一话。章节还没收全时返回 null，免得把最新一话当成最后一话。
+ * 看没看完只认这一话：中间跳过、没标记的不影响；也不看播出日期，
+ * 资料里的日期常和实际差一天，能记下最后一话就说明已经看到了。
  */
-export function allWatched(
+export function finalEpisode<T extends Pick<Episode, 'id'>>(
   subject: Pick<Subject, 'totalEpisodes' | 'air_date'>,
-  main: Pick<Episode, 'id' | 'air_date'>[],
-  watched: Set<string>,
+  main: T[],
   today = new Date(),
-) {
-  const total = subject.totalEpisodes;
-  if (!total || !main.length || main.length < total) return false;
-  if (!main.every((e) => watched.has(e.id))) return false;
-  const day = today.toLocaleDateString('sv-SE');
-  const last = main[main.length - 1].air_date;
-  if (last) return last <= day;
-  // 老番常缺单集日期：开播超过一年就当已经播完
+): T | null {
+  const last = main[main.length - 1];
+  if (!last) return null;
+  if (subject.totalEpisodes) return main.length >= subject.totalEpisodes ? last : null;
+  // 不知道总话数：开播满一年才当作章节已经收全
   const year = new Date(today);
   year.setFullYear(year.getFullYear() - 1);
-  return !!subject.air_date && subject.air_date <= year.toLocaleDateString('sv-SE');
+  return subject.air_date && subject.air_date <= year.toLocaleDateString('sv-SE') ? last : null;
 }
+
+export interface FinalState {
+  watched: boolean;
+  notes: number;
+}
+/** 最后一话刚被标为已看，或刚多了一条记录。before 为空表示刚打开页面，不算。 */
+export const justFinished = (before: FinalState | null, now: FinalState) =>
+  !!before && ((now.watched && !before.watched) || now.notes > before.notes);
 
 const key = (account: string | null, id: string) =>
   `paper-screen:finished:${account ?? 'local'}:${id}`;

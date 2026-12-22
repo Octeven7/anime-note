@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flipQueue } from './flip-queue';
 import { direction, familyOf } from './page';
 import { landedPoint, stringPath } from '../components/FeelingCurve';
-import { allWatched } from '../lib/finished';
+import { finalEpisode, justFinished } from '../lib/finished';
 
 describe('海报翻面的先后', () => {
   beforeEach(() => void vi.useFakeTimers());
@@ -61,32 +61,26 @@ describe('曲线新点', () => {
   });
 });
 
-describe('全部看完的判断', () => {
+describe('看完的判断', () => {
   const today = new Date('2026-06-01T12:00:00');
-  const eps = (dates: (string | null)[]) =>
-    dates.map((air_date, i) => ({ id: `e${i}`, air_date })) as never;
-  const all = new Set(['e0', 'e1']);
-  const show = { totalEpisodes: 2, air_date: '2026-04-01' } as never;
-  it('播完并且每话都看过才算', () => {
-    expect(allWatched(show, eps(['2026-04-01', '2026-05-01']), all, today)).toBe(true);
-    expect(allWatched(show, eps(['2026-04-01', '2026-05-01']), new Set(['e0']), today)).toBe(false);
+  const eps = [{ id: 'e0' }, { id: 'e1' }];
+  it('章节收全时认最后一话，没收全不算', () => {
+    expect(finalEpisode({ totalEpisodes: 2, air_date: '2026-04-01' }, eps)?.id).toBe('e1');
+    expect(finalEpisode({ totalEpisodes: 12, air_date: '2026-04-01' }, eps)).toBeNull();
+    expect(finalEpisode({ totalEpisodes: 2, air_date: null }, [])).toBeNull();
   });
-  it('还没播完、章节不全、总话数未知都不算', () => {
-    expect(allWatched(show, eps(['2026-04-01', '2026-07-01']), all, today)).toBe(false);
-    expect(allWatched(show, eps(['2026-04-01']), all, today)).toBe(false);
-    expect(
-      allWatched({ totalEpisodes: null, air_date: null } as never, eps([null, null]), all, today),
-    ).toBe(false);
+  it('总话数未知时，开播满一年才算收全', () => {
+    expect(finalEpisode({ totalEpisodes: null, air_date: '2026-04-01' }, eps, today)).toBeNull();
+    expect(finalEpisode({ totalEpisodes: null, air_date: '2010-04-01' }, eps, today)?.id).toBe(
+      'e1',
+    );
   });
-  it('缺单集日期时，开播满一年才算', () => {
-    expect(allWatched(show, eps([null, null]), all, today)).toBe(false);
-    expect(
-      allWatched(
-        { totalEpisodes: 2, air_date: '2010-04-01' } as never,
-        eps([null, null]),
-        all,
-        today,
-      ),
-    ).toBe(true);
+  it('标记或记录最后一话都算，刚打开页面不算', () => {
+    const none = { watched: false, notes: 0 };
+    expect(justFinished(none, { watched: true, notes: 1 })).toBe(true);
+    expect(justFinished({ watched: true, notes: 0 }, { watched: true, notes: 1 })).toBe(true);
+    expect(justFinished(null, { watched: true, notes: 1 })).toBe(false);
+    expect(justFinished({ watched: true, notes: 1 }, { watched: true, notes: 1 })).toBe(false);
+    expect(justFinished({ watched: true, notes: 1 }, none)).toBe(false);
   });
 });

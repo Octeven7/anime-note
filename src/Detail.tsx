@@ -24,7 +24,13 @@ import { SubjectRating } from './components/SubjectRating';
 import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
 import { CurveRecord } from './components/CurveRecord';
 import { FinishCard } from './components/FinishCard';
-import { allWatched, celebrated, setCelebrated } from './lib/finished';
+import {
+  celebrated,
+  finalEpisode,
+  justFinished,
+  setCelebrated,
+  type FinalState,
+} from './lib/finished';
 import { afterDialog } from './motion/dialogs';
 import { flyToShelf } from './motion/extras';
 import { Roll } from './motion/hooks';
@@ -146,17 +152,20 @@ export default function Detail({
   const selected = mainEpisodes.find((e) => e.id === selectedId);
   const personalWrite = { accountId: account.accountId };
 
-  // 快速记录对着哪一话：选中的那话；没选时接着上次的观感往后记，都记过了就是下一话
+  // 快速记录对着哪一话：选中的那话；没选时接着上次的观感往后记，跳过的不回头问；
+  // 记到最后一话之后，补没看的，都看了就停在最后一话
   const lastRated = mainEpisodes.reduce((at, e, i) => (summary.get(e.id)?.feeling ? i : at), -1);
   const rateEpisode =
     selected ||
-    (lastRated >= 0
-      ? mainEpisodes.slice(lastRated + 1).find((e) => watched.has(e.id)) || next
-      : next || mainEpisodes.at(-1));
+    (lastRated >= 0 ? mainEpisodes[lastRated + 1] : undefined) ||
+    next ||
+    mainEpisodes.at(-1);
 
-  // 看完一部只庆祝一次：标完最后一话，或把状态改成「看完」，谁先到谁触发
-  const complete = !!s && !!personal.data && allWatched(s, mainEpisodes, watched);
-  const wasComplete = useRef<boolean | null>(null);
+  // 看完一部只庆祝一次：标记或记录最后一话，或把状态改成「看完」，谁先到谁触发
+  const final = s && personal.data ? finalEpisode(s, mainEpisodes) : null;
+  const finalWatched = !!final && watched.has(final.id),
+    finalNotes = (final && summary.get(final.id)?.noteCount) || 0;
+  const lastFinal = useRef<FinalState | null>(null);
   const cancelCheer = useRef(() => {});
   function cheer() {
     if (celebrated(account.accountId, id)) return;
@@ -166,15 +175,17 @@ export default function Detail({
   }
   useEffect(() => () => cancelCheer.current(), []);
   useEffect(() => {
-    if (!s || !personal.data || personal.loading) return;
-    const before = wasComplete.current;
-    wasComplete.current = complete;
-    if (!complete && collectionStatus !== 'done') {
+    if (!final || personal.loading) return;
+    const before = lastFinal.current,
+      now = { watched: finalWatched, notes: finalNotes };
+    lastFinal.current = now;
+    if (collectionStatus === 'done') return;
+    // 取消最后一话的已看，下次看完再庆祝
+    if ((before?.watched && !now.watched) || (!now.watched && !now.notes)) {
       setCelebrated(account.accountId, id, false);
       setCheering(false);
-    }
-    if (before === false && complete) cheer();
-  }, [complete, collectionStatus, personal.loading, !!s]);
+    } else if (justFinished(before, now)) cheer();
+  }, [final?.id, finalWatched, finalNotes, collectionStatus, personal.loading]);
 
   const [collectionRequest, setCollectionRequest] = useState<string>();
   async function setStatus(status: string | null) {
@@ -195,6 +206,9 @@ export default function Detail({
       logoMood('nod');
       if (status && !collectionStatus) flyToShelf(document.querySelector('.detail-poster .poster'));
       if (status === 'done' && collectionStatus !== 'done') cheer();
+      // 从「看完」改回来，下次看完再庆祝
+      if (status !== 'done' && collectionStatus === 'done')
+        setCelebrated(account.accountId, id, false);
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);

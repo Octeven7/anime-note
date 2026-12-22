@@ -1,3 +1,4 @@
+import { SeriesGuide } from './SeriesGuide';
 import {Avatar} from './Avatar';
 import { useState } from 'react';
 import { SyncNotice } from './components/SyncNotice';
@@ -399,18 +400,21 @@ export default function Detail({
       )}
       {personal.error && <ErrorNotice message={personal.error} retry={personal.reload} />}
 
-      <nav className="segmented detail-tabs" aria-label="作品内容">
-        {TABS.map(([key, label]) => (
-          <button
-            type="button"
-            key={key}
-            aria-current={tab === key ? 'page' : undefined}
-            onClick={() => setTab(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
+      <div className="detail-tabs-row pass">
+        <nav className="segmented detail-tabs" aria-label="作品内容">
+          {TABS.map(([key, label]) => (
+            <button
+              type="button"
+              key={key}
+              aria-current={tab === key ? 'page' : undefined}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <SeriesGuide id={id} title={s.name_cn || s.name} original={s.name} />
+      </div>
 
       {tab === 'summary' && (
         <div className="detail-tab enter pass" key="summary">

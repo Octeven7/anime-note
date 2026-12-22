@@ -82,7 +82,7 @@ export default function ProfilePage({ userId }: { userId: string }) {
             {followed ? '已关注' : '关注'}
           </Button>
         ) : isSelf ? (
-          <a className="link-button" href="#/settings">
+          <a className="link-button" href="#/settings/account">
             管理主页设置
           </a>
         ) : account.mode === 'invite' ? (

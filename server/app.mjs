@@ -55,6 +55,9 @@ import { accountEmailService } from './auth-email.mjs';
 import * as community from './community.mjs';
 
 import { monitor, avatarPng, restrict } from './operations.mjs';
+import { series, overrideSeries } from './series.mjs';
+import * as seriesAdmin from './series-admin.mjs';
+import * as handbooks from './handbooks.mjs';
 import * as messages from './messages.mjs';
 const MAX_BODY = 4096;
 const AUTH_BODY = 16 * 1024;
@@ -532,6 +535,60 @@ export function createApp({
             );
           }
           send(res, 200, { ok: true });
+          return;
+        }
+        if (url.pathname === '/api/me/series-feedback' && req.method === 'POST') {
+          const body = await readPersonalJson(req, me, 12 * 1024);
+          send(res, 201, seriesAdmin.feedback(db, me.userId, body));
+          return;
+        }
+        const book = url.pathname.match(/^\/api\/me\/admin\/handbooks(?:\/([a-z0-9-]+))?$/);
+        if (book) {
+          if (!requireAdmin(req, res)) return;
+          const key = book[1];
+          if (req.method === 'GET') {
+            const at = url.searchParams.get('version');
+            send(res, 200, key ? handbooks.readBook(db, key, at === null ? undefined : Number(at)) : handbooks.books(db));
+          } else if (key && req.method === 'PUT') {
+            const body = await readPersonalJson(req, me, 256 * 1024);
+            revalidateAdmin(req);
+            send(res, 200, handbooks.saveBook(db, key, body));
+          } else send(res, 405, { error: '请求方法不允许' });
+          return;
+        }
+        const seriesTool = url.pathname.match(/^\/api\/me\/admin\/series\/(search|guides|feedback)$/);
+        if (seriesTool) {
+          if (!requireAdmin(req, res)) return;
+          const action = seriesTool[1];
+          if (req.method === 'GET' && action === 'search')
+            send(res, 200, seriesAdmin.searchWorks(db, url.searchParams.get('q')));
+          else if (req.method === 'GET' && action === 'guides')
+            send(res, 200, seriesAdmin.directory(db));
+          else if (req.method === 'GET' && action === 'feedback')
+            send(res, 200, seriesAdmin.inbox(db, url.searchParams));
+          else if (req.method === 'PUT' && action !== 'search') {
+            const body = await readPersonalJson(req, me, 256 * 1024);
+            revalidateAdmin(req);
+            send(res, 200, action === 'guides' ? seriesAdmin.saveGuide(db, body) : seriesAdmin.resolveFeedback(db, body));
+          } else send(res, 405, { error: '请求方法不允许' });
+          return;
+        }
+        const adminSeries = url.pathname.match(
+          /^\/api\/me\/admin\/series\/(subject_[a-f0-9-]+)(?:\/(subject_[a-f0-9-]+))?$/,
+        );
+        if (adminSeries) {
+          if (!requireAdmin(req, res)) return;
+          const [, id, target] = adminSeries;
+          if (req.method === 'GET' && !target) {
+            const data = series(db, id, { admin: true });
+            data.guides = data.guides.map((g) => seriesAdmin.editable(db, g));
+            send(res, 200, data);
+          }
+          else if (req.method === 'PUT' && target) {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            send(res, 200, overrideSeries(db, id, target, body));
+          } else send(res, 405, { error: '请求方法不允许' });
           return;
         }
         if (url.pathname === '/api/me/admin/dashboard') {
@@ -1196,6 +1253,11 @@ export function createApp({
         }
         if (req.method === 'GET' && url.pathname === '/api/catalog/tags') {
           send(res, 200, listCatalogTags(db, url.searchParams));
+          return;
+        }
+        const related = url.pathname.match(/^\/api\/catalog\/(subject_[a-f0-9-]+)\/series$/);
+        if (req.method === 'GET' && related) {
+          send(res, 200, series(db, related[1]));
           return;
         }
         const detail = url.pathname.match(/^\/api\/catalog\/(subject_[a-f0-9-]+)$/);

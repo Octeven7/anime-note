@@ -1777,6 +1777,19 @@ test('announcements and feedback reach admins only through the admin routes', as
       headers: { Origin: ADMIN_ORIGIN },
       body: { username: 'root_admin', password: PASSWORD },
     });
+    const sid = db.prepare('SELECT id FROM subjects LIMIT 1').get().id;
+    const linked = storeBundle(db, {
+      subject: { id: 654321, name: '续作', type: 2 },
+      episodes: [],
+      characters: [],
+      persons: [],
+    });
+    const seriesPath = '/api/me/admin/series/' + sid + '/' + linked;
+    assert.equal((await as(admin, seriesPath, 'PUT', { kind: 'sequel' })).status, 200);
+    assert.equal(
+      (await request('/api/catalog/' + linked + '/series')).body.items[0].kind,
+      'prequel',
+    );
     const created = await as(admin, '/api/me/admin/announcements', 'POST', {
       title: '更新',
       body: '- 新功能',
@@ -1795,6 +1808,12 @@ test('announcements and feedback reach admins only through the admin routes', as
         confirmPassword: PASSWORD,
       },
     });
+    const booksPath = '/api/me/admin/handbooks';
+    assert.equal((await as(admin, booksPath)).status, 200);
+    assert.equal((await as(member, booksPath)).status, 403);
+    assert.equal((await as(member, booksPath + '/evangelion')).status, 403);
+    assert.equal((await as(member, booksPath + '/evangelion', 'PUT', {})).status, 403);
+    assert.equal((await as(member, seriesPath, 'PUT', { kind: 'hidden' })).status, 403);
     // Registered after publication: no unread, no popup.
     assert.equal((await as(member, '/api/me/announcements')).body.unreadCount, 0);
     db.prepare("UPDATE users SET created_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(

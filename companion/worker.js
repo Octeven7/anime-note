@@ -302,6 +302,27 @@ async function run(msg, sender) {
       await openBatch(id);
       return {};
     }
+    // 删掉刚记下的一帧；批次删空时整批删除。已封存（进入同步）的批次只能在网页里改。
+    if (msg.type === 'removeRow' && uuid.test(id)) {
+      const batch = await get(key);
+      if (!batch || batch.sealed) throw Error('记录已进入同步，可在网页修改');
+      batch.rows = batch.rows.filter((r) => r.id !== msg.mark);
+      const tab = Number.isInteger(batch.tab) ? batch.tab : null;
+      if (batch.rows.length) {
+        await store.set({ [key]: batch });
+        if (tab != null)
+          await chrome.action
+            .setBadgeText({ tabId: tab, text: String(batch.rows.length) })
+            .catch(() => {});
+      } else {
+        await store.remove(key);
+        if (tab != null) {
+          void chrome.tabs.sendMessage(tab, { type: 'deleted', id }).catch(() => {});
+          await chrome.action.setBadgeText({ tabId: tab, text: '' }).catch(() => {});
+        }
+      }
+      return {};
+    }
     if (msg.type === 'deleteBatch' && typeof msg.id === 'string' && id) {
       const batch = await get(key);
       if (batch) {

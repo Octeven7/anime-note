@@ -3,7 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Download,
+  MonitorPlay,
   Hash,
   Search,
   SlidersHorizontal,
@@ -53,12 +53,10 @@ interface Step {
 export function Welcome({
   accountId,
   name,
-  companionDownload,
   onClose,
 }: {
   accountId: string | null | undefined;
   name?: string;
-  companionDownload: string;
   onClose: () => void;
 }) {
   const [index, setIndex] = useState(0);
@@ -137,7 +135,7 @@ export function Welcome({
                 Bangumi <ArrowRight size={14} aria-hidden="true" /> 团子手记
               </span>
               <strong>导入以前的记录</strong>
-              <span>在「数据」页预览后导入收藏、观看进度、评分和短评，随时可以再导一次。</span>
+              <span>在「设置 → Bangumi」预览后导入收藏、观看进度、评分和短评，随时可以再导一次。</span>
             </div>
             <div className="welcome-flow is-yellow">
               <span className="welcome-flow-dir">
@@ -151,10 +149,10 @@ export function Welcome({
           </div>
           <a
             className="welcome-inline-link"
-            href="#/settings?section=bangumi-import"
+            href="#/settings/bangumi?section=bangumi-import"
             onClick={() => close('done')}
           >
-            去数据页导入或绑定 Bangumi
+            去设置页导入或绑定 Bangumi
           </a>
         </>
       ),
@@ -162,34 +160,33 @@ export function Welcome({
     {
       key: 'companion',
       label: '团子陪看',
-      title: '边看边记的浏览器插件',
-      lead: '在 B 站等播放页按 Alt + Shift + D，记下时间点和当前画面，看完整理成本集的私密手记。',
+      title: '边看边记的团子陪看',
+      lead: '看番时按 Alt + Shift + D，记下时间点和当前画面，看完整理成本集的私密手记。',
       body: (
         <>
           <ol className="welcome-steps">
             <li>
-              <strong>下载并加载</strong>
-              下载 ZIP 并解压，在 Chrome 或 Edge 的扩展程序页打开开发者模式，加载解压后的文件夹。
+              <strong>选一个版本</strong>
+              在浏览器里看番用浏览器插件（Chrome、Edge），用 PotPlayer 看本地视频用 Windows 客户端。
             </li>
             <li>
-              <strong>连上网站</strong>
-              在同一浏览器登录团子手记。插件会自动打开正式站同步。
+              <strong>登录并确认这一集</strong>
+              插件在同一浏览器登录团子手记，客户端在它自带的窗口里登录。开播后确认作品和集数。
             </li>
             <li>
-              <strong>选集、记录、同步</strong>
-              在播放页确认这一集，按快捷键记录。看完点「结束并同步」，回网页继续编辑。
+              <strong>记录、同步</strong>
+              边看边按快捷键记录。看完点同步，回网页保存成手记。
             </li>
           </ol>
-          <p className="welcome-note">
-            插件需要电脑上的 Chrome 或 Edge。手机上可以从页面底部的「团子陪看教程」查看完整步骤。
-          </p>
+          <p className="welcome-note">两个版本都需要电脑。手机上可以先读教程，回到电脑再安装。</p>
           <div className="welcome-actions-inline">
-            <a className="button button-outline small" href={companionDownload} download>
-              <Download size={16} aria-hidden="true" />
-              下载团子陪看
-            </a>
-            <a className="welcome-inline-link" href="#/companion" onClick={() => close('done')}>
-              查看完整安装和使用教程
+            <a
+              className="button button-outline small"
+              href="#/companion"
+              onClick={() => close('done')}
+            >
+              <MonitorPlay size={16} aria-hidden="true" />
+              选择版本并查看教程
             </a>
           </div>
         </>

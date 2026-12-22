@@ -114,6 +114,9 @@ const routes = [
   '/api/me/account/:action',
   '/api/me/import/bangumi/preview',
   '/api/me/import/bangumi/apply',
+  '/api/me/admin/series/:subject',
+  '/api/me/admin/series/:subject/:target',
+  '/api/catalog/:subject/series',
   '/api/me/import/bangumi/:action',
 ].map((template) => [new RegExp('^' + template.replace(/:\w+/g, '[^/]+') + '$'), template]);
 const actions = [

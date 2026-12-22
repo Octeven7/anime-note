@@ -259,9 +259,12 @@
         return;
       }
       const parsed = info();
+      // 播完，或暂停在离片尾 90 秒内：弹窗据此把主按钮换成「同步到手记」。
+      const left = video.duration - video.currentTime;
+      const ended = video.ended || (video.paused && Number.isFinite(left) && left < 90);
       void videoFingerprint(video, parsed).then(
-        (playback) => respond({ detected: true, parsed, playback }),
-        () => respond({ detected: true, parsed }),
+        (playback) => respond({ detected: true, parsed, playback, ended }),
+        () => respond({ detected: true, parsed, ended }),
       );
       return true;
     }

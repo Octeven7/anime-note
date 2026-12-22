@@ -91,7 +91,7 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version >= 20 && version <= 29) {
+  if (version >= 20 && version <= 30) {
     try {
       version = transaction(db, () => {
         if (applied() === 20)
@@ -135,6 +135,8 @@ export function openDatabase(
           db.exec(
             readFileSync(new URL('./migrations/030_removed_releases.sql', import.meta.url), 'utf8'),
           );
+        if (applied() === 30)
+          db.exec(readFileSync(new URL('./migrations/031_series.sql', import.meta.url), 'utf8'));
         return applied();
       });
     } catch (error) {
@@ -142,7 +144,31 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 30) {
+  if (version === 31) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 31)
+          db.exec(readFileSync(new URL('./migrations/032_series_admin.sql', import.meta.url), 'utf8'));
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version === 32) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 32)
+          db.exec(readFileSync(new URL('./migrations/033_handbooks.sql', import.meta.url), 'utf8'));
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version !== 33) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

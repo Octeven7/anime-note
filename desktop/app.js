@@ -1247,7 +1247,7 @@ function settingsPop() {
           {
             type: 'button',
             class: 'btn sm',
-            onclick: () => send({ type: 'open', url: SITE + '#/settings' }),
+            onclick: () => send({ type: 'open', url: SITE + '#/settings/account' }),
           },
           '在团子手记里查看',
         ),

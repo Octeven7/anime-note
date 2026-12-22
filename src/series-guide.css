@@ -1,0 +1,764 @@
+/* 系列入口：与详情页标签同一行，靠右；窄屏时换到标签下方 */
+.detail-tabs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+.sg-entry {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 14px;
+  background: var(--pink-soft);
+  color: var(--on-sticker);
+  box-shadow: 4px 4px 0 var(--shadow);
+  font-weight: 900;
+  transition:
+    transform 0.15s,
+    box-shadow 0.15s;
+}
+.sg-entry:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 var(--shadow);
+}
+
+/* 弹窗 */
+.welcome-dialog.sg-dialog {
+  width: min(600px, calc(100% - 24px));
+  overflow-wrap: anywhere;
+}
+.sg-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 18px 20px 20px;
+}
+.sg-route {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+.sg-route > .sg-steps,
+.sg-route > .sg-why,
+.sg-route > details[open] {
+  width: 100%;
+}
+.sg-why {
+  padding: 12px 16px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius);
+  background: var(--yellow-soft);
+  color: var(--on-sticker);
+}
+.sg-why h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 900;
+}
+[hidden].sg-route {
+  display: none;
+}
+.sg-why p {
+  margin: 0;
+  line-height: 1.7;
+}
+.sg-why dl {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 2px dashed rgb(31 35 64 / 0.25);
+  font-size: 14px;
+}
+.sg-why dl > div {
+  display: flex;
+  gap: 10px;
+}
+.sg-why dt {
+  flex: none;
+  font-weight: 900;
+}
+.sg-why dd {
+  margin: 0;
+}
+.sg-why ul {
+  margin: 0;
+  padding-left: 1.2em;
+  list-style: disc;
+  line-height: 1.7;
+}
+.sg-auto {
+  margin: 0;
+  color: rgb(var(--muted));
+  font-size: 14px;
+}
+
+/* 顺序：编号由竖线串起，可选项用虚线 */
+.sg-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sg-steps li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0;
+}
+.sg-steps li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  width: 2px;
+  height: 100%;
+  background: rgb(var(--outline));
+}
+.sg-num {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 50%;
+  background: var(--yellow);
+  color: var(--on-sticker);
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+}
+.is-optional .sg-num {
+  border-style: dashed;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+}
+.sg-steps a {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px 6px 6px;
+  border: 2px solid transparent;
+  border-radius: var(--radius);
+  color: inherit;
+  text-decoration: none;
+  transition: background 0.2s;
+}
+.sg-steps a:hover {
+  background: rgb(var(--surface-2));
+  border-color: rgb(var(--line));
+}
+.sg-steps a[aria-current] {
+  background: rgb(var(--brand) / 0.1);
+  border-color: rgb(var(--brand));
+}
+.sg-poster.poster {
+  flex: none;
+  width: 42px;
+  height: 58px;
+  aspect-ratio: auto;
+  border-width: 1px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+/* 缩略图太小，放不下失败说明和重试 */
+.sg-poster .poster-empty > :not(svg) {
+  display: none;
+}
+.sg-step-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.4;
+}
+.sg-step-text small {
+  color: rgb(var(--muted));
+  font-size: 13px;
+}
+.sg-tag {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px dashed rgb(var(--muted));
+  border-radius: 8px;
+  color: rgb(var(--muted));
+  font-size: 13px;
+  font-weight: 700;
+}
+.sg-here {
+  border: 1px solid rgb(var(--brand));
+  background: rgb(var(--brand));
+  color: var(--brand-on);
+}
+.sg-go {
+  flex: none;
+  color: rgb(var(--muted));
+}
+
+/* 补番指南：步骤带理由，可展开取舍 */
+.sg-route > .sg-route,
+.sg-compare-view {
+  width: 100%;
+}
+.sg-plans {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.sg-compare {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+.sg-steps-book li {
+  align-items: flex-start;
+}
+.sg-steps-book .sg-num {
+  margin-top: 22px;
+}
+.sg-steps-book li:not(:last-child)::before {
+  top: 41px;
+}
+.sg-card {
+  flex: 1;
+  min-width: 0;
+  padding: 6px;
+  border: 2px solid transparent;
+  border-radius: var(--radius);
+}
+.sg-card.is-current {
+  background: rgb(var(--brand) / 0.1);
+  border-color: rgb(var(--brand));
+}
+.sg-card-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sg-card .sg-card-row a {
+  padding: 0 6px 0 0;
+  border: 0;
+  background: none;
+}
+.sg-card-row a:hover strong {
+  text-decoration: underline;
+}
+.sg-order {
+  width: 100%;
+}
+.sg-order .sg-stage {
+  width: fit-content;
+  margin: 12px 0 4px;
+  padding: 2px 10px;
+  border: 1px solid rgb(var(--outline));
+  border-radius: 8px;
+  background: var(--blue-soft);
+  color: var(--on-sticker);
+}
+.sg-order section:first-child .sg-stage {
+  margin-top: 0;
+}
+.sg-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+.sg-order h3 {
+  margin: 14px 0 4px;
+  padding-top: 14px;
+  border-top: 2px dashed rgb(var(--line));
+  color: rgb(var(--muted));
+  font-size: 14px;
+  font-weight: 700;
+}
+.sg-extras .sg-steps li:not(:last-child)::before {
+  content: none;
+}
+.sg-card.is-current .sg-toggle {
+  color: rgb(var(--ink));
+}
+.sg-toggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: rgb(var(--muted));
+}
+.sg-toggle:hover {
+  background: rgb(var(--brand) / 0.12);
+}
+.sg-toggle svg {
+  transition: transform 0.2s;
+}
+.sg-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.sg-step-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+.sg-step-title .sg-tag {
+  padding: 0 7px;
+  font-size: 12px;
+}
+.sg-step-why {
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.sg-alt {
+  margin: 6px 6px 4px 54px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--yellow-soft);
+  color: var(--on-sticker);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.sg-step-more {
+  display: grid;
+  gap: 6px;
+  margin: 8px 6px 4px 54px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--yellow);
+  background: rgb(var(--surface-2));
+  border-radius: 0 10px 10px 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.sg-step-more dt,
+.sg-plan-grid dt {
+  color: rgb(var(--muted));
+  font-size: 13px;
+  font-weight: 700;
+}
+.sg-step-more dd,
+.sg-plan-grid dd {
+  margin: 0;
+}
+
+/* 路线与版本 */
+.welcome-dialog.sg-wide {
+  width: min(900px, calc(100% - 24px));
+}
+.sg-compare-view {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.sg-compare-view p {
+  margin: 0;
+  line-height: 1.7;
+}
+.sg-compare-view h3 {
+  margin: 0 0 10px;
+  font-size: 17px;
+  font-weight: 900;
+}
+.sg-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+}
+.sg-plan-grid article {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius);
+}
+.sg-plan-grid .is-selected {
+  background: rgb(var(--brand) / 0.1);
+}
+.sg-plan-grid h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 900;
+}
+.sg-pick,
+.sg-kind {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid rgb(var(--outline));
+  border-radius: 8px;
+  background: var(--yellow);
+  color: var(--on-sticker);
+  font-size: 13px;
+  font-weight: 700;
+}
+.sg-kind {
+  background: var(--blue-soft);
+}
+.sg-plan-grid dl {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.sg-plan-grid dd {
+  margin-bottom: 8px;
+}
+.sg-relations {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sg-relations > li {
+  padding: 12px 14px;
+  border: 1px solid rgb(var(--line));
+  border-radius: var(--radius);
+}
+/* 从同一处分出的几条线 */
+.sg-relations ul {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 0 6px;
+  padding: 0 0 0 14px;
+  border-left: 2px solid rgb(var(--outline));
+  list-style: none;
+}
+.sg-relations ul > li {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.sg-relations .sg-kind {
+  justify-self: start;
+}
+.sg-relations p {
+  margin-top: 2px;
+  color: rgb(var(--muted));
+  font-size: 14px;
+}
+
+/* 关联作品 */
+.sg-more {
+  border-top: 2px dashed rgb(var(--line));
+  padding-top: 14px;
+}
+.sg-dialog summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 700;
+}
+.sg-more > :not(summary) {
+  margin-top: 14px;
+}
+.welcome-dialog.sg-works {
+  width: min(720px, calc(100% - 24px));
+}
+.welcome-dialog.sg-works:has(.sg-few) {
+  width: min(520px, calc(100% - 24px));
+}
+/* 有分类可切换时固定高度，切换时弹窗不跳动 */
+.welcome-dialog.sg-works:has(.sg-filter) {
+  height: min(780px, calc(100dvh - 24px));
+}
+.tone-story {
+  --tone: var(--pink-soft);
+}
+.tone-film {
+  --tone: var(--yellow-soft);
+}
+.tone-side {
+  --tone: var(--green-soft);
+}
+.tone-version {
+  --tone: var(--blue-soft);
+}
+.tone-world {
+  --tone: var(--purple-soft);
+}
+.tone-far {
+  --tone: #ececf2;
+}
+.sg-label {
+  width: fit-content;
+  margin: 0;
+  padding: 1px 9px;
+  border: 1px solid rgb(var(--outline));
+  border-radius: 8px;
+  background: var(--tone);
+  color: var(--on-sticker);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+/* 作品少：逐条列出 */
+.sg-few {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sg-few a {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px 10px 10px;
+  border: 2px solid rgb(var(--line));
+  border-radius: var(--radius);
+  color: inherit;
+  text-decoration: none;
+  transition: background 0.2s;
+}
+.sg-few a:hover {
+  border-color: rgb(var(--outline));
+  background: rgb(var(--surface-2));
+}
+.sg-few .sg-poster.poster {
+  width: 72px;
+  height: 100px;
+}
+.sg-few-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  line-height: 1.4;
+}
+.sg-few small,
+.sg-work small {
+  color: rgb(var(--muted));
+  font-size: 13px;
+}
+
+/* 作品多：海报书架，小类并排，大类先露一排 */
+.sg-shelves {
+  scroll-margin-top: 18px;
+  container-type: inline-size;
+}
+.sg-filter {
+  position: sticky;
+  z-index: 2;
+  top: -19px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -18px -4px 0;
+  padding: 18px 4px 14px;
+  background: rgb(var(--surface));
+}
+.sg-filter button {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 999px;
+  background: var(--tone, rgb(var(--surface)));
+  color: var(--on-sticker);
+  font-size: 14px;
+  font-weight: 700;
+}
+.sg-filter button:first-child {
+  color: rgb(var(--ink));
+}
+.sg-filter button[aria-pressed='true'] {
+  background: rgb(var(--brand));
+  color: var(--brand-on);
+}
+.sg-works-grid {
+  --cols: 6;
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  gap: 16px 12px;
+}
+.sg-overview {
+  grid-auto-flow: row dense;
+  gap: 22px 12px;
+}
+.sg-shelf {
+  --span: 1;
+  grid-column: span var(--span);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sg-shelf > div {
+  display: grid;
+  grid-template-columns: repeat(var(--span), minmax(0, 1fr));
+  gap: 14px 12px;
+}
+.sg-span-2 {
+  --span: 2;
+}
+.sg-span-3 {
+  --span: 3;
+}
+.sg-span-4 {
+  --span: 4;
+}
+.sg-span-5 {
+  --span: 5;
+}
+.sg-span-6 {
+  --span: 6;
+}
+.sg-work {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  color: inherit;
+  line-height: 1.4;
+  text-decoration: none;
+}
+.sg-work strong {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 6px;
+  font-size: 13px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.sg-work:hover strong {
+  text-decoration: underline;
+}
+.sg-cover.poster {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 5 / 7;
+  border-width: 1px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+.sg-cover .poster-empty > :not(svg) {
+  display: none;
+}
+.sg-rest {
+  align-self: start;
+  display: grid;
+  place-content: center;
+  aspect-ratio: 5 / 7;
+  border: 2px dashed rgb(var(--outline));
+  border-radius: 10px;
+  background: var(--tone);
+  color: var(--on-sticker);
+  font-size: 13px;
+  font-weight: 700;
+}
+.sg-rest:hover {
+  border-style: solid;
+}
+.sg-rest b {
+  font-size: 20px;
+  font-weight: 900;
+}
+.sg-decade + .sg-decade {
+  margin-top: 22px;
+}
+.sg-decade h3 {
+  margin: 0 0 10px;
+}
+.sg-decade h3:not(.sg-label) {
+  font-size: 15px;
+  font-weight: 900;
+}
+@container (max-width: 480px) {
+  .sg-works-grid {
+    --cols: 3;
+  }
+  .sg-span-4,
+  .sg-span-5,
+  .sg-span-6 {
+    --span: 3;
+  }
+}
+
+/* 顺序反馈（SeriesFeedback） */
+.sg-route > details summary,
+.sg-route > a,
+.sg-route > p[role='status'] {
+  margin: 0;
+  color: rgb(var(--muted));
+  font-size: 14px;
+}
+.sg-dialog .sg-feedback {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 10px 0 0;
+}
+.sg-dialog .sg-feedback label {
+  width: 100%;
+  font-size: 14px;
+}
+.sg-dialog .sg-feedback textarea {
+  display: block;
+  width: 100%;
+  min-height: 90px;
+  margin: 6px 0 0;
+  padding: 9px 12px;
+}
+.sg-dialog .sg-feedback [role='alert'] {
+  margin: 0;
+  color: var(--danger);
+}
+
+@media (max-width: 760px) {
+  .detail-tabs-row {
+    gap: 12px;
+  }
+  .detail-tabs-row .detail-tabs {
+    width: 100%;
+  }
+  .sg-body {
+    padding: 14px;
+  }
+  .welcome-dialog.sg-wide {
+    width: 100%;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .sg-alt,
+  .sg-step-more {
+    margin-left: 0;
+  }
+  .sg-shelves {
+    scroll-margin-top: 14px;
+  }
+  .sg-filter {
+    top: -15px;
+    margin-top: -14px;
+    padding-top: 14px;
+  }
+}

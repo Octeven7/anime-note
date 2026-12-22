@@ -97,7 +97,7 @@ function RetryLinks({ intent }: { intent: EmailIntent | null }) {
   return (
     <p className="email-confirm-links">
       {intent === 'bind' ? (
-        <a href="#/settings">回数据页重新绑定</a>
+        <a href="#/settings/account">回设置页重新绑定</a>
       ) : intent === 'reset' ? (
         <a href="#/login?mode=forgot">重新发送重置邮件</a>
       ) : (
@@ -377,8 +377,8 @@ function BindConfirm({ token, navigate }: { token: string; navigate: (url: strin
         <p>
           已绑定 <strong>{bound}</strong>。忘记密码时，可以用它在登录页找回。
         </p>
-        <Button type="button" onClick={() => navigate('/settings')}>
-          回到数据页
+        <Button type="button" onClick={() => navigate('/settings/account')}>
+          回到账号设置
         </Button>
       </div>
     );

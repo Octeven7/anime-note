@@ -1,0 +1,111 @@
+.sa {
+  max-width: 1000px;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.sa section,
+.sa article {
+  padding: 20px;
+  margin: 16px 0;
+  border: 1px solid rgb(var(--line));
+  border-radius: 18px;
+  background: rgb(var(--surface));
+}
+.sa section {
+  border: 2px solid rgb(var(--outline));
+  box-shadow: 4px 4px 0 var(--shadow);
+}
+.sa article {
+  background: rgb(var(--brand) / 0.04);
+}
+.sa h2,
+.sa h3 {
+  margin: 0 0 12px;
+}
+.sa p,
+.sa small {
+  line-height: 1.7;
+  color: rgb(var(--muted));
+}
+.sa-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0;
+}
+.sa-line > span,
+.sa-line > input,
+.sa-line > h1,
+.sa-line > h2 {
+  flex: 1 1 200px;
+}
+.sa button,
+.sa input:not([type='checkbox']),
+.sa textarea,
+.sa select,
+.sg-feedback textarea {
+  font: inherit;
+  color: inherit;
+  max-width: 100%;
+  min-width: 0;
+  background: rgb(var(--surface));
+  border: 1px solid rgb(var(--line));
+  border-radius: 10px;
+  padding: 9px 12px;
+}
+.sa textarea,
+.sg-feedback textarea,
+.sa label > input:not([type='checkbox']) {
+  display: block;
+  width: 100%;
+  margin: 6px 0 12px;
+}
+.sa fieldset {
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.sa button {
+  cursor: pointer;
+  font-weight: 600;
+}
+.sa button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sa button:hover,
+.sa button[aria-pressed='true'],
+.sa .sa-main {
+  border-color: rgb(var(--brand));
+  background: rgb(var(--brand) / 0.12);
+}
+.sa-item {
+  border-top: 1px dashed rgb(var(--line));
+  padding: 10px 0;
+  font-size: 14px;
+}
+.sa-results {
+  display: grid;
+  gap: 6px;
+  max-height: 270px;
+  overflow: auto;
+}
+.sa-results button {
+  text-align: left;
+}
+.sa [role='alert'] {
+  color: rgb(var(--brand));
+}
+.sg-feedback {
+  margin: 12px 0;
+}
+@media (max-width: 600px) {
+  .sa article,
+  .sa section {
+    padding: 12px;
+  }
+  .sa-item span {
+    flex-basis: 100%;
+  }
+}

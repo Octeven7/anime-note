@@ -6,22 +6,24 @@ import {
   Sun,
   Moon,
   Search,
-  Database,
-  Download,
+  Settings,
+  MonitorPlay,
   CircleHelp,
 } from 'lucide-react';
 import Catalog from './Catalog';
 import Detail from './Detail';
 import NotesPage from './NotesPage';
 import Schedule from './Schedule';
-import DataSettings from './DataSettings';
+import DataSettings, { settingsTab } from './DataSettings';
 import { Dashboard } from './Dashboard';
 import { AdminInvites } from './AdminInvites';
 import { AdminMessages } from './AdminMessages';
+import { AdminSeries } from './AdminSeries';
+import { AdminHandbooks } from './AdminHandbooks';
 import { AnnouncementDialog, BellMenu, FeedbackDialog } from './components/Inbox';
 import { markAnnouncements, type Announcement, type AnnouncementList } from './lib/messages';
 import Recorder from './Recorder';
-import Companion, { CompanionImport, CompanionReturn, companionDownload } from './Companion';
+import Companion, { CompanionImport, CompanionReturn } from './Companion';
 import { api, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
@@ -43,7 +45,7 @@ const NAV = [
   { url: '/catalog', label: '找番', icon: Search },
   { url: '/library', label: '追番', icon: BookOpen },
   { url: '/schedule', label: '放送表', icon: CalendarDays },
-  { url: '/settings', label: '数据', icon: Database },
+  { url: '/settings', label: '设置', icon: Settings },
 ];
 interface Editor {
   subject: Subject;
@@ -148,6 +150,7 @@ export default function App() {
   }
   const isActive = (url: string) =>
     path === url ||
+    (url === '/settings' && path.startsWith('/settings/')) ||
     (url === '/library' && (path.startsWith('/library/') || path === '/notes')) ||
     (url === '/catalog' && !!subjectId);
   // 气泡里的标签取自自己追番作品的标签；读取失败或数量不够时使用默认标签。
@@ -260,7 +263,7 @@ export default function App() {
             <span>团子手记</span>
           </button>
           <nav className="main-nav" aria-label="主导航">
-            {NAV.map((n) => (
+            {NAV.slice(0, -1).map((n) => (
               <button
                 key={n.url}
                 aria-current={isActive(n.url) ? 'page' : undefined}
@@ -270,21 +273,32 @@ export default function App() {
                 <span>{n.label}</span>
               </button>
             ))}
-            <a
+            <button
+              type="button"
               className="companion-download"
-              href={companionDownload}
-              download
-              aria-label="下载团子陪看"
-              title="下载团子陪看"
+              aria-current={path.startsWith('/companion') ? 'page' : undefined}
+              aria-label="团子陪看"
+              title="团子陪看：边看边记的浏览器插件和 PotPlayer 客户端"
+              onClick={() => navigate('/companion')}
             >
-              <Download size={17} aria-hidden="true" />
-              <span>下载团子陪看</span>
-            </a>
+              <MonitorPlay size={17} aria-hidden="true" />
+              <span>团子陪看</span>
+            </button>
+            {NAV.slice(-1).map((n) => (
+              <button
+                key={n.url}
+                aria-current={isActive(n.url) ? 'page' : undefined}
+                onClick={() => navigate(n.url)}
+              >
+                <n.icon size={17} aria-hidden="true" />
+                <span>{n.label}</span>
+              </button>
+            ))}
           </nav>
           <div className="header-tools">
             <button
               type="button"
-              className="icon-button"
+              className="icon-button header-help"
               aria-label="使用引导"
               title="使用引导"
               onClick={() => setWelcome(true)}
@@ -318,8 +332,8 @@ export default function App() {
             ) : account.user ? (
               <a
                 className="avatar"
-                href="#/settings"
-                title={`${account.user.displayName} · 账号与数据`}
+                href="#/settings/account"
+                title={`${account.user.displayName} · 账号与隐私`}
               >
                 <Avatar id={account.user.id} name={account.user.displayName} />
               </a>
@@ -341,8 +355,8 @@ export default function App() {
         {legacyNotice && (
           <p className="inline-notice">
             检测到旧版浏览器记录。
-            <a href="#/settings" className="underline">
-              前往数据页预检迁移
+            <a href="#/settings/data" className="underline">
+              前往设置页预检迁移
             </a>
             ，原始数据会保留。
           </p>
@@ -367,10 +381,16 @@ export default function App() {
         [
           '/login',
           '/settings',
+          '/settings/account',
+          '/settings/preferences',
+          '/settings/bangumi',
+          '/settings/data',
           '/notifications',
           '/admin',
           '/admin/invites',
           '/admin/messages',
+          '/admin/series',
+          '/admin/handbooks',
         ].includes(path) ? (
           account.status === 'error' ? (
             <ErrorNotice message={account.error} retry={account.refresh} />
@@ -393,7 +413,11 @@ export default function App() {
             onEdit={(n) => void editNote(n)}
           />
         ) : path === '/companion' ? (
-          <Companion key={query + account.generation} id={query} onEdit={(n) => void editNote(n)} />
+          <Companion
+            key={query + account.generation}
+            id={query.startsWith('client=') ? '' : query}
+            onEdit={(n) => void editNote(n)}
+          />
         ) : path === '/catalog' ? (
           <Catalog key={query} query={query} navigate={navigate} />
         ) : path === '/library' || path.startsWith('/library/') || path === '/notes' ? (
@@ -439,10 +463,23 @@ export default function App() {
           <Dashboard key={account.generation} />
         ) : path === '/admin/invites' ? (
           <AdminInvites key={account.generation} />
+        ) : path === '/admin/handbooks' ? (
+          <AdminHandbooks key={account.generation} />
+        ) : path === '/admin/series' ? (
+          <AdminSeries key={account.generation} />
         ) : path === '/admin/messages' ? (
           <AdminMessages key={account.generation} />
-        ) : path === '/settings' ? (
-          <DataSettings key={account.generation} revision={revision} onChanged={reload} />
+        ) : path === '/settings' || path.startsWith('/settings/') ? (
+          <DataSettings
+            key={account.generation}
+            tab={settingsTab(path, query)}
+            revision={revision}
+            onChanged={reload}
+            navigate={navigate}
+            dark={dark}
+            setDark={setDark}
+            openWelcome={() => setWelcome(true)}
+          />
         ) : (
           <ErrorNotice message="页面不存在，请从上方导航重新进入。" />
         )}
@@ -450,8 +487,7 @@ export default function App() {
           <span>
             <button type="button" className="link-button" onClick={() => setWelcome(true)}>
               使用引导
-            </button>{' '}
-            · <a href="#/companion">团子陪看教程</a>
+            </button>
             {account.canPersonal && (
               <>
                 {' '}
@@ -501,7 +537,6 @@ export default function App() {
           key={welcomeAccount ?? 'guest'}
           accountId={welcomeAccount}
           name={account.mode === 'invite' ? account.user?.displayName : undefined}
-          companionDownload={companionDownload}
           onClose={() => setWelcome(false)}
         />
       )}

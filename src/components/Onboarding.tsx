@@ -71,7 +71,7 @@ export function Onboarding({ onChanged }: { onChanged: () => void }) {
         </div>
       </header>
       <div className="onboarding-paths">
-        <a className="onboarding-path" href="#/settings?section=bangumi-import">
+        <a className="onboarding-path" href="#/settings/bangumi?section=bangumi-import">
           <span className="onboarding-icon" aria-hidden="true">
             <Download size={22} />
           </span>

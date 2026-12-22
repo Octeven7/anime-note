@@ -248,6 +248,7 @@ export function Dashboard() {
         <h1 className="font-display">管理后台</h1>
         <span>每 5 秒更新 · 北京时间 {date(data.now)}</span>
         <a href="#/admin/messages">反馈与公告 · 待处理 {data.openFeedback ?? '—'} 条 ↗</a>
+        <a href="#/admin/series">系列维护与系列反馈 ↗</a>
         <a href="#/admin/invites">管理邀请码 ↗</a>
       </header>
       <div className="ops-grid">

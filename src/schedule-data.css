@@ -300,6 +300,97 @@
 .tile-yellow .side-sub {
   color: #4a5078;
 }
+/* ===== 数据页：左侧二级导航 + 右侧内容 ===== */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.settings-nav {
+  position: sticky;
+  top: 90px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius-lg);
+  background: rgb(var(--surface));
+  box-shadow: 4px 4px 0 var(--shadow);
+}
+.settings-nav a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  color: rgb(var(--ink));
+  font-weight: 800;
+  text-decoration: none;
+  transition:
+    transform 0.2s var(--ease-spring),
+    background-color 0.15s;
+}
+.settings-nav a:hover {
+  transform: translateX(2px);
+  background: rgb(var(--surface-2));
+}
+.settings-nav a[aria-current='page'] {
+  border-color: rgb(var(--outline));
+  background: var(--yellow);
+  color: var(--on-sticker);
+}
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+.settings-content .segmented {
+  box-shadow: none;
+  padding: 4px;
+}
+.settings-content .segmented > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.settings-content .segmented > [aria-checked='true'] {
+  background: var(--yellow);
+  color: var(--on-sticker);
+  border-color: rgb(var(--outline));
+}
+.danger-zone {
+  border-style: dashed;
+}
+@media (max-width: 760px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 6px;
+  }
+  .settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-nav a {
+    flex: none;
+    padding: 8px 12px;
+  }
+  .settings-nav a:hover {
+    transform: none;
+  }
+}
+
 .data-section {
   display: flex;
   flex-direction: column;

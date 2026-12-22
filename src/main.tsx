@@ -10,6 +10,7 @@ import './detail.css';
 import './recorder.css';
 import './library.css';
 import './schedule-data.css';
+import './settings.css';
 
 function AccountApp() {
   const { generation } = useAccount();

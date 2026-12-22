@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, type ReactNode } from 'react';
 import { useAccount } from './components/Account';
 import { api } from './lib/api';
 import { Button } from './components/ui/button';
@@ -44,8 +44,9 @@ export function Avatar({ id, name }: { id?: string; name?: string }) {
   );
 }
 
-export function AvatarSettings() {
-  const { accountId } = useAccount(),
+/** 头像与上传按钮排成一行，children 放名字等资料。 */
+export function AvatarSettings({ children }: { children?: ReactNode }) {
+  const { accountId, user } = useAccount(),
     input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false),
     [message, set] = useState('');
@@ -92,9 +93,20 @@ export function AvatarSettings() {
     }
   }
   return (
-    <section className="card data-section">
-      <strong>个人头像</strong>
-      <p className="side-sub">头像公开显示，图片将居中裁切。支持 PNG、JPEG、WebP，最大 5 MB。</p>
+    <div className="set-profile">
+      <span className="avatar large">
+        <Avatar id={user?.id} name={user?.displayName || '我'} />
+      </span>
+      <span className="pref-text">
+        {children}
+        <span className="side-sub">
+          {message ? (
+            <span role="status">{message}</span>
+          ) : (
+            'PNG、JPEG、WebP，最大 5 MB，居中裁切。'
+          )}
+        </span>
+      </span>
       <input
         hidden
         ref={input}
@@ -106,13 +118,19 @@ export function AvatarSettings() {
           if (file) void save(file);
         }}
       />
-      <Button disabled={busy} onClick={() => input.current?.click()}>
-        {busy ? '处理中…' : '上传头像'}
-      </Button>{' '}
-      <Button disabled={busy} variant="outline" onClick={() => void save()}>
-        恢复默认
-      </Button>{' '}
-      <span role="status">{message}</span>
-    </section>
+      <span className="set-actions">
+        <Button
+          variant="outline"
+          className="small"
+          disabled={busy}
+          onClick={() => input.current?.click()}
+        >
+          {busy ? '处理中…' : '上传头像'}
+        </Button>
+        <Button variant="ghost" className="small" disabled={busy} onClick={() => void save()}>
+          恢复默认
+        </Button>
+      </span>
+    </div>
   );
 }

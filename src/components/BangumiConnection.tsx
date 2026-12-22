@@ -3,6 +3,7 @@ import { api, useRemote } from '../lib/api';
 import { useAccount, usePersonalScope } from './Account';
 import { ErrorNotice } from './common';
 import { Button } from './ui/button';
+import { SettingsRow, SettingsSection, SwitchRow } from './SettingsSection';
 
 type ConnectionStatus = {
   enabled: boolean;
@@ -69,8 +70,7 @@ export function BangumiConnection() {
   }
 
   return (
-    <div className="bangumi-block">
-      <h3 className="bangumi-block-title">账号绑定</h3>
+    <SettingsSection title="账号绑定" hint={connection && '移出书架只影响本站。'}>
       {account.mode === 'local' ? (
         <p className="side-sub">本机模式不能绑定 Bangumi，公开收藏可在下方导入。</p>
       ) : status.loading && !status.data ? (
@@ -80,52 +80,23 @@ export function BangumiConnection() {
       ) : status.data && !status.data.enabled ? (
         <p className="side-sub">本站尚未配置 Bangumi OAuth。公开收藏可在下方导入。</p>
       ) : null}
-      {outcome === 'connected' && connection && <p role="status">Bangumi 账号已绑定。</p>}
+      {outcome === 'connected' && connection && (
+        <p className="inline-notice" role="status">
+          Bangumi 账号已绑定。
+        </p>
+      )}
       {outcome === 'failed' && <ErrorNotice message="Bangumi 授权未完成，请重新尝试。" />}
       {(error || status.error) && <ErrorNotice message={error || status.error || ''} />}
       {status.data?.enabled && (
         <>
-          {connection ? (
-            <>
-              <p>已绑定 @{connection.username}</p>
-              <label className="bangumi-import-check">
-                <input
-                  type="checkbox"
-                  checked={connection.syncCollection}
-                  disabled={busy || status.loading}
-                  onChange={(e) => void change('sync', { syncCollection: e.target.checked })}
-                />
-                同步收藏状态到 Bangumi
-              </label>
-              <p className="side-sub">
-                打分或发送总评时，未收藏的作品会自动加入私密收藏。移出书架只影响本站。
-              </p>
-              <label className="bangumi-import-check">
-                <input
-                  type="checkbox"
-                  checked={connection.syncWatched}
-                  disabled={busy || status.loading}
-                  onChange={(e) => void change('sync', { syncWatched: e.target.checked })}
-                />
-                在团子手记标记已看或记录单集观感时，同步到 Bangumi
-              </label>
-              <p className="side-sub">只对已在 Bangumi 收藏的作品生效。</p>
-              <label className="bangumi-import-check">
-                <input
-                  type="checkbox"
-                  checked={connection.syncRating}
-                  disabled={busy || status.loading}
-                  onChange={(e) => void change('sync', { syncRating: e.target.checked })}
-                />
-                在团子手记打分时，同步 Bangumi 当前评分
-              </label>
-              <p className="side-sub">未开启收藏同步时，需先在 Bangumi 收藏作品。</p>
-            </>
-          ) : null}
-          <div className="data-actions">
+          <SettingsRow
+            title={connection ? `已绑定 @${connection.username}` : '还没有绑定'}
+            hint={connection ? undefined : '绑定后可以同步收藏、进度和评分，也能导入私密收藏。'}
+          >
             <Button
               type="button"
               variant="outline"
+              className="small"
               disabled={busy || status.loading}
               onClick={() => void change('connect')}
             >
@@ -135,15 +106,44 @@ export function BangumiConnection() {
               <Button
                 type="button"
                 variant="ghost"
+                className="small"
                 disabled={busy || status.loading}
                 onClick={() => void change('unlink')}
               >
                 解除绑定
               </Button>
             )}
-          </div>
+          </SettingsRow>
+          {connection && (
+            <>
+              <SwitchRow
+                id="bangumi-sync-collection"
+                title="同步收藏状态到 Bangumi"
+                hint="打分或发送总评时，未收藏的作品会自动加入私密收藏。"
+                checked={connection.syncCollection}
+                disabled={busy || status.loading}
+                onChange={(syncCollection) => void change('sync', { syncCollection })}
+              />
+              <SwitchRow
+                id="bangumi-sync-watched"
+                title="标记已看或记录单集观感时，同步到 Bangumi"
+                hint="只对已在 Bangumi 收藏的作品生效。"
+                checked={connection.syncWatched}
+                disabled={busy || status.loading}
+                onChange={(syncWatched) => void change('sync', { syncWatched })}
+              />
+              <SwitchRow
+                id="bangumi-sync-rating"
+                title="打分时，同步 Bangumi 当前评分"
+                hint="未开启收藏同步时，需先在 Bangumi 收藏作品。"
+                checked={connection.syncRating}
+                disabled={busy || status.loading}
+                onChange={(syncRating) => void change('sync', { syncRating })}
+              />
+            </>
+          )}
         </>
       )}
-    </div>
+    </SettingsSection>
   );
 }

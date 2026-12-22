@@ -1,10 +1,11 @@
 import { RestoreReview, RestoreSync, type Plan } from './RestoreReview';
 import { Avatar, AvatarSettings } from './Avatar';
+import { SettingsRow, SettingsSection, SwitchRow } from './components/SettingsSection';
+import { RecordTiles, SettingsStatus } from './components/SettingsOverview';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Download,
   Upload,
-  RotateCcw,
   Check,
   LogOut,
   KeyRound,
@@ -51,6 +52,7 @@ import { Dropdown } from './components/Dropdown';
 import { ShareCardFeature, shareCardsEnabled } from './components/ShareCardFeature';
 import { Button } from './components/ui/button';
 import { ErrorNotice, Empty } from './components/common';
+import { DangoLogo } from './components/Brand';
 import { YearFeelings } from './components/YearFeelings';
 import { BangumiImport } from './components/BangumiImport';
 import { BangumiConnection } from './components/BangumiConnection';
@@ -240,8 +242,8 @@ export default function DataSettings({
       <div className="pass">
         <h1 className="page-title">设置</h1>
       </div>
-      <div className="settings-layout">
-        <nav className="settings-nav" aria-label="设置分区">
+      <div className="settings-book">
+        <nav className="settings-tabs" aria-label="设置分区">
           {TABS.map((t) => (
             <a
               key={t.key}
@@ -257,131 +259,163 @@ export default function DataSettings({
             </a>
           ))}
         </nav>
-        <div className="settings-content">
+        <div className="settings-sheet" key={tab}>
           {error && <ErrorNotice message={error} />}
           {message && (
             <p className="inline-notice" role="status">
               {message}
             </p>
           )}
-          {!account.canPersonal && tab !== 'preferences' && <Empty title="登录后管理自己的记录" />}
+          {!account.canPersonal && tab !== 'preferences' && (
+            <Empty title="登录后管理自己的记录">
+              <Button asChild>
+                <a href="#/login">去登录</a>
+              </Button>
+            </Empty>
+          )}
 
           {tab === 'preferences' && (
             <WebPreferences dark={dark} setDark={setDark} openWelcome={openWelcome} />
           )}
 
-          {tab === 'account' && account.mode === 'invite' && account.user && (
-            <section className="card data-section account-card">
-              <span className="avatar">
-                <Avatar id={account.user.id} name={account.user.displayName} />
-              </span>
-              <span className="account-text">
-                <strong>{account.user.displayName}</strong>
-                <span className="side-sub">
-                  @{account.user.username}
-                  {account.user.role === 'admin' ? ' · 管理员' : ''}
-                </span>
-              </span>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void action(async () => {
-                    account.apply(await logout(account.accountId));
-                  })
-                }
-              >
-                <LogOut size={16} />
-                退出登录
-              </Button>
-              {account.user.role === 'admin' && (
-                <Button variant="outline" asChild>
-                  <a href="#/admin">管理后台</a>
-                </Button>
-              )}
-            </section>
+          {tab === 'account' && account.canPersonal && (
+            <SettingsSection title="个人资料" hint="头像会公开显示。">
+              <AvatarSettings key={account.generation}>
+                {account.user && (
+                  <>
+                    <strong className="set-name">{account.user.displayName}</strong>
+                    <span className="side-sub">
+                      @{account.user.username}
+                      {account.user.role === 'admin' ? ' · 管理员' : ''}
+                    </span>
+                  </>
+                )}
+              </AvatarSettings>
+            </SettingsSection>
           )}
-          {tab === 'account' && account.canPersonal && <AvatarSettings key={account.generation} />}
           {tab === 'account' && account.mode === 'invite' && account.user && (
-            <section className="card data-section">
-              <h2 className="section-heading">登录与安全</h2>
+            <SettingsSection title="登录与安全">
               <ChangePassword accountId={account.accountId} />
               <RecoveryEmail />
-            </section>
+              {account.user.role === 'admin' && (
+                <SettingsRow title="管理后台">
+                  <Button variant="outline" className="small" asChild>
+                    <a href="#/admin">打开</a>
+                  </Button>
+                </SettingsRow>
+              )}
+              <SettingsRow title="当前登录">
+                <Button
+                  variant="outline"
+                  className="small"
+                  disabled={busy}
+                  onClick={() =>
+                    void action(async () => {
+                      account.apply(await logout(account.accountId));
+                    })
+                  }
+                >
+                  <LogOut size={15} />
+                  退出登录
+                </Button>
+              </SettingsRow>
+            </SettingsSection>
           )}
           {tab === 'account' && account.mode === 'invite' && account.user && <CommunitySettings />}
           {tab === 'account' && account.mode === 'invite' && account.user && (
-            <section className="card data-section danger-zone">
-              <h2 className="section-heading">注销账号</h2>
+            <SettingsSection title="注销账号">
               <DeleteAccount />
-            </section>
+            </SettingsSection>
           )}
 
           {tab === 'overview' && account.canPersonal && (
-            <section className="card data-section">
-              <div className="section-top">
-                <h2 className="section-heading">{statsYear} 年观感</h2>
-                {shareCardsEnabled && !!total && (
-                  <Button variant="ghost" onClick={() => setSharingYear(statsYear)}>
-                    <Share2 size={15} />
-                    分享年度卡片
-                  </Button>
+            <>
+              <RecordTiles
+                revision={revision}
+                year={statsYear}
+                feelings={stats.data?.total ?? null}
+              />
+              <section className="set-year">
+                <div className="section-top">
+                  <h2>{statsYear} 年观感</h2>
+                  <span className="set-actions">
+                    {shareCardsEnabled && !!total && (
+                      <Button
+                        variant="ghost"
+                        className="small"
+                        onClick={() => setSharingYear(statsYear)}
+                      >
+                        <Share2 size={15} />
+                        分享年度卡片
+                      </Button>
+                    )}
+                    <span className="stepper small">
+                      <button
+                        type="button"
+                        aria-label="上一年"
+                        onClick={() => setStatsYear((y) => y - 1)}
+                      >
+                        −
+                      </button>
+                      <span>{statsYear}</span>
+                      <button
+                        type="button"
+                        aria-label="下一年"
+                        disabled={statsYear >= new Date().getFullYear()}
+                        onClick={() => setStatsYear((y) => y + 1)}
+                      >
+                        +
+                      </button>
+                    </span>
+                  </span>
+                </div>
+                {stats.error ? (
+                  <ErrorNotice message={stats.error} retry={stats.reload} />
+                ) : !stats.data ? (
+                  <p className="muted-line">正在读取……</p>
+                ) : !total ? (
+                  <div className="set-year-empty">
+                    <DangoLogo size={72} />
+                    <span className="pref-text">
+                      <strong>这一年还没有标过观感</strong>
+                      <span className="side-sub">
+                        看完一集，在记录里选一档观感，这里会长出分布图和神回榜。
+                      </span>
+                    </span>
+                    <Button variant="outline" className="small" asChild>
+                      <a href="#/library">去书架选一集</a>
+                    </Button>
+                  </div>
+                ) : (
+                  <YearFeelings stats={stats.data} />
                 )}
-                <span className="stepper small">
-                  <button
-                    type="button"
-                    aria-label="上一年"
-                    onClick={() => setStatsYear((y) => y - 1)}
-                  >
-                    −
-                  </button>
-                  <span>{statsYear}</span>
-                  <button
-                    type="button"
-                    aria-label="下一年"
-                    disabled={statsYear >= new Date().getFullYear()}
-                    onClick={() => setStatsYear((y) => y + 1)}
-                  >
-                    +
-                  </button>
-                </span>
-              </div>
-              {stats.error ? (
-                <ErrorNotice message={stats.error} retry={stats.reload} />
-              ) : !total ? (
-                <p className="muted-line">这一年还没有标过观感的单集。</p>
-              ) : (
-                <YearFeelings stats={stats.data!} />
-              )}
+              </section>
+              <SettingsStatus navigate={navigate} />
               {sharingYear !== null && (
                 <ShareCardFeature
                   target={{ kind: 'year', year: sharingYear }}
                   onClose={() => setSharingYear(null)}
                 />
               )}
-            </section>
+            </>
           )}
 
           {tab === 'bangumi' && account.canPersonal && (
-            <section className="card data-section bangumi-panel" aria-labelledby="bangumi-title">
-              <h2 id="bangumi-title" className="section-heading">
-                Bangumi
-              </h2>
+            <>
               <BangumiConnection key={`connection-${scope.generation}`} />
               <BangumiImport
                 key={`import-${scope.generation}`}
                 accountId={account.accountId}
                 onChanged={onChanged}
               />
-            </section>
+            </>
           )}
 
           {tab === 'data' && account.canPersonal && (
-            <section className="card data-section">
-              <h2 className="section-heading">备份与恢复</h2>
-              <p className="side-sub">
-                含私密正文、草稿和发布历史。先预检，再选择保留或覆盖冲突项。新增和覆盖的笔记均为私密。
-              </p>
+            <SettingsSection
+              title="备份与恢复"
+              hint="含私密正文、草稿和发布历史。恢复前先预检，再选择保留或覆盖冲突项；新增和覆盖的笔记均为私密。"
+            >
               {local && automaticBackup && (
                 <div
                   className={`backup-status${automaticBackup.enabled && !automaticBackup.error ? ' is-ok' : ''}`}
@@ -503,12 +537,11 @@ export default function DataSettings({
                   </div>
                 </div>
               )}
-            </section>
+            </SettingsSection>
           )}
 
           {tab === 'data' && hasLegacy && (
-            <section className="card data-section paper">
-              <h2 className="section-heading">检测到这个浏览器的旧版手账</h2>
+            <SettingsSection title="旧版手账" hint="在这个浏览器里检测到旧版记录。">
               <p className="side-sub">
                 旧版演示记录对应《葬送的芙莉莲》。迁移会按真实正篇集数匹配，保留原始浏览器数据，且不会自动公开；演示放送表的虚构“已看”状态不会迁移。
               </p>
@@ -548,17 +581,11 @@ export default function DataSettings({
                   导出旧版原始数据
                 </Button>
               </div>
-            </section>
+            </SettingsSection>
           )}
 
           {tab === 'data' && account.canPersonal && (
-            <section className="card data-section">
-              <div className="section-top">
-                <h2 className="section-heading">
-                  <RotateCcw size={20} aria-hidden="true" /> 回收站
-                </h2>
-                <span className="side-sub">恢复后为私密状态，不会重新公开</span>
-              </div>
+            <SettingsSection title="回收站" hint="恢复后为私密状态，不会重新公开。">
               {trash.error ? (
                 <ErrorNotice message={trash.error} retry={trash.reload} />
               ) : trash.data?.items.length ? (
@@ -618,29 +645,31 @@ export default function DataSettings({
                   </Button>
                 </div>
               )}
-            </section>
+            </SettingsSection>
           )}
 
           {tab === 'data' && (
-            <>
-              <div className="stat-tiles">
-                <div className="card card-shadow stat-tile">
-                  <span className="side-label">已收录动画</span>
-                  <strong>{health.data?.catalogCount.toLocaleString() ?? '…'}</strong>
-                </div>
-                <div className="card card-shadow stat-tile">
-                  <span className="side-label">可检索作品</span>
-                  <strong>{health.data?.searchableCount.toLocaleString() ?? '…'}</strong>
-                  <span className="side-sub">不含 R18 条目</span>
-                </div>
-                <div className="card card-shadow stat-tile tile-yellow">
-                  <span className="side-label">数据库结构</span>
-                  <strong>v{health.data?.schemaVersion ?? '…'}</strong>
-                  {local && <span className="side-sub">个人记录保存在本机 SQLite</span>}
-                </div>
-              </div>
-              {health.error && <ErrorNotice message={health.error} retry={health.reload} />}
-            </>
+            <SettingsSection title="站点资料">
+              {health.error ? (
+                <ErrorNotice message={health.error} retry={health.reload} />
+              ) : (
+                <dl className="set-facts">
+                  <div>
+                    <dt>已收录动画</dt>
+                    <dd>{health.data?.catalogCount.toLocaleString() ?? '…'}</dd>
+                  </div>
+                  <div>
+                    <dt>可检索作品（不含 R18）</dt>
+                    <dd>{health.data?.searchableCount.toLocaleString() ?? '…'}</dd>
+                  </div>
+                  <div>
+                    <dt>数据库结构</dt>
+                    <dd>v{health.data?.schemaVersion ?? '…'}</dd>
+                  </div>
+                </dl>
+              )}
+              {local && <p className="side-sub">个人记录保存在本机 SQLite。</p>}
+            </SettingsSection>
           )}
         </div>
       </div>
@@ -693,27 +722,31 @@ function RecoveryEmail() {
   }
 
   if (bound)
-    return (
-      <div className="password-toggle recovery-email">
-        <Mail size={16} aria-hidden="true" />
-        <span>
-          找回邮箱 <strong>{bound}</strong>
-        </span>
-      </div>
-    );
+    return <SettingsRow title="找回邮箱" hint={<span className="break-all">{bound}</span>} />;
   if (!open)
     return (
-      <div className="password-toggle recovery-email">
-        <Button variant="outline" onClick={() => setOpen(true)}>
-          <Mail size={16} />
-          {sentTo ? '重新发送绑定邮件' : '绑定找回邮箱'}
+      <SettingsRow
+        title="找回邮箱"
+        hint={
+          sentTo ? (
+            <span role="status">
+              验证邮件已发往 {sentTo}，30 分钟内打开邮件里的链接完成绑定。{EMAIL_SENT_HINT}
+            </span>
+          ) : (
+            '未绑定。忘记密码时用它重设。'
+          )
+        }
+      >
+        <Button
+          variant="outline"
+          className="small"
+          aria-label={sentTo ? '重新发送绑定邮件' : '绑定找回邮箱'}
+          onClick={() => setOpen(true)}
+        >
+          <Mail size={15} />
+          {sentTo ? '重新发送' : '绑定邮箱'}
         </Button>
-        {sentTo ? (
-          <span className="side-sub" role="status">
-            验证邮件已发往 {sentTo}，30 分钟内打开邮件里的链接完成绑定。{EMAIL_SENT_HINT}
-          </span>
-        ) : null}
-      </div>
+      </SettingsRow>
     );
   return (
     <form className="password-form" onSubmit={submit}>
@@ -833,17 +866,12 @@ function ChangePassword({ accountId }: { accountId: string | null }) {
 
   if (!open)
     return (
-      <div className="password-toggle">
-        <Button variant="outline" onClick={() => setOpen(true)}>
-          <KeyRound size={16} />
+      <SettingsRow title="登录密码" hint={done && <span role="status">密码已修改</span>}>
+        <Button variant="outline" className="small" onClick={() => setOpen(true)}>
+          <KeyRound size={15} />
           修改密码
         </Button>
-        {done && (
-          <span className="side-sub" role="status">
-            密码已修改
-          </span>
-        )}
-      </div>
+      </SettingsRow>
     );
   return (
     <form className="password-form" onSubmit={submit}>
@@ -960,12 +988,12 @@ function DeleteAccount() {
 
   if (!open)
     return (
-      <div className="danger-toggle">
-        <Button variant="ghost" className="danger-link" onClick={() => setOpen(true)}>
-          <UserX size={16} />
+      <SettingsRow title="永久删除账号和全部记录" hint="删除后无法恢复，需要输入密码确认。">
+        <Button variant="ghost" className="small danger-link" onClick={() => setOpen(true)}>
+          <UserX size={15} />
           注销账号
         </Button>
-      </div>
+      </SettingsRow>
     );
   return (
     <form className="password-form danger-form" onSubmit={submit}>
@@ -1078,66 +1106,60 @@ function CommunitySettings() {
   if (!current) return null;
   const people = following.data?.items.filter((u) => !unfollowed.includes(u.id)) ?? [];
   return (
-    <section className="card data-section">
-      <h2 className="section-heading">社区与隐私</h2>
-      <div className="pref-row">
-        <span className="pref-text">
-          <strong>新笔记默认可见范围</strong>
-        </span>
-        <Dropdown<Visibility>
-          label="新笔记默认可见范围"
-          align="right"
-          value={current.defaultVisibility}
-          disabled={busy}
-          options={visibilityOptions}
-          onChange={(v) => void update({ defaultVisibility: v })}
-        />
-      </div>
-      {PREFERENCE_SWITCHES.map(([key, title, hint]) => (
-        <div className="pref-row" key={key}>
-          <span className="pref-text">
-            <strong id={`pref-${key}`}>{title}</strong>
-            <span className="side-sub">{hint}</span>
-          </span>
-          <button
-            type="button"
-            role="switch"
-            className="switch"
-            aria-checked={current[key]}
-            aria-labelledby={`pref-${key}`}
+    <>
+      <SettingsSection
+        title="社区与隐私"
+        action={
+          current.publicProfile &&
+          account.user && (
+            <a className="link-button pref-link" href={profileUrl(account.user.id)}>
+              <ExternalLink size={15} aria-hidden="true" />
+              查看我的公开主页
+            </a>
+          )
+        }
+      >
+        <SettingsRow title="新笔记默认可见范围">
+          <Dropdown<Visibility>
+            label="新笔记默认可见范围"
+            align="right"
+            value={current.defaultVisibility}
             disabled={busy}
-            onClick={() => void update({ [key]: !current[key] })}
-          >
-            <span className="switch-thumb" />
-          </button>
-        </div>
-      ))}
-      {current.publicProfile && account.user && (
-        <a className="link-button pref-link" href={profileUrl(account.user.id)}>
-          <ExternalLink size={15} aria-hidden="true" />
-          查看我的公开主页
-        </a>
-      )}
-      {error && (
-        <p className="filter-error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="following-list">
-        <h3>我关注的人</h3>
+            options={visibilityOptions}
+            onChange={(v) => void update({ defaultVisibility: v })}
+          />
+        </SettingsRow>
+        {PREFERENCE_SWITCHES.map(([key, title, hint]) => (
+          <SwitchRow
+            key={key}
+            id={`pref-${key}`}
+            title={title}
+            hint={hint}
+            checked={current[key]}
+            disabled={busy}
+            onChange={(value) => void update({ [key]: value })}
+          />
+        ))}
+        {error && (
+          <p className="filter-error" role="alert">
+            {error}
+          </p>
+        )}
+      </SettingsSection>
+      <SettingsSection title="我关注的人">
         {following.error ? (
           <ErrorNotice message={following.error} retry={following.reload} />
         ) : following.loading && !following.data ? (
           <p className="muted-line">正在读取……</p>
         ) : people.length ? (
-          <ul>
+          <ul className="set-people">
             {people.map((u) => (
               <li key={u.id}>
                 <span className="avatar small" aria-hidden="true">
                   <Avatar id={u.id} name={u.displayName} />
                 </span>
                 <a href={profileUrl(u.id)}>{u.displayName}</a>
-                <Button variant="ghost" onClick={() => void unfollow(u)}>
+                <Button variant="ghost" className="small" onClick={() => void unfollow(u)}>
                   取消关注
                 </Button>
               </li>
@@ -1148,8 +1170,8 @@ function CommunitySettings() {
             还没有关注任何人。在作品感想区点作者名字，可以进入对方主页关注。
           </p>
         )}
-      </div>
-    </section>
+      </SettingsSection>
+    </>
   );
 }
 
@@ -1167,14 +1189,9 @@ function WebPreferences({
 }) {
   const [cleared, setCleared] = useState(false);
   return (
-    <section className="card data-section">
-      <h2 className="section-heading">网页设置</h2>
-      <p className="side-sub">只对这个浏览器生效。</p>
-      <div className="pref-row">
-        <span className="pref-text">
-          <strong id="pref-theme">外观</strong>
-        </span>
-        <span className="segmented" role="radiogroup" aria-labelledby="pref-theme">
+    <>
+      <SettingsSection title="外观" hint="只对这个浏览器生效。">
+        <div className="set-themes" role="radiogroup" aria-label="外观">
           {([false, true] as const).map((value) => (
             <button
               key={String(value)}
@@ -1183,37 +1200,46 @@ function WebPreferences({
               aria-checked={dark === value}
               onClick={() => setDark(value)}
             >
-              {value ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
-              {value ? '深色' : '浅色'}
+              <span className={`theme-mini${value ? ' is-dark' : ''}`} aria-hidden="true">
+                <i />
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="theme-name">
+                {value ? (
+                  <Moon size={16} aria-hidden="true" />
+                ) : (
+                  <Sun size={16} aria-hidden="true" />
+                )}
+                {value ? '深色' : '浅色'}
+              </span>
             </button>
           ))}
-        </span>
-      </div>
-      <div className="pref-row">
-        <span className="pref-text">
-          <strong>使用引导</strong>
-        </span>
-        <Button variant="outline" onClick={openWelcome}>
-          重新查看
-        </Button>
-      </div>
-      <div className="pref-row">
-        <span className="pref-text">
-          <strong>找番的最近搜索</strong>
-        </span>
-        <Button
-          variant="outline"
-          disabled={cleared}
-          onClick={() => {
-            try {
-              localStorage.removeItem(RECENT_SEARCH_KEY);
-            } catch {}
-            setCleared(true);
-          }}
-        >
-          {cleared ? '已清除' : '清除'}
-        </Button>
-      </div>
-    </section>
+        </div>
+      </SettingsSection>
+      <SettingsSection title="使用习惯">
+        <SettingsRow title="使用引导" hint="找番、写笔记和团子陪看的三步介绍。">
+          <Button variant="outline" className="small" onClick={openWelcome}>
+            重新查看
+          </Button>
+        </SettingsRow>
+        <SettingsRow title="找番的最近搜索" hint="保存在这个浏览器里。">
+          <Button
+            variant="outline"
+            className="small"
+            disabled={cleared}
+            onClick={() => {
+              try {
+                localStorage.removeItem(RECENT_SEARCH_KEY);
+              } catch {}
+              setCleared(true);
+            }}
+          >
+            {cleared ? '已清除' : '清除'}
+          </Button>
+        </SettingsRow>
+      </SettingsSection>
+    </>
   );
 }

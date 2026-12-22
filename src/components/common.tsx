@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { fetchPoster, recordPosterMetric } from '../lib/posterClient';
 import {
   assignDefaultPoster,
@@ -9,6 +10,10 @@ import {
 } from '../lib/defaultPosters';
 import { RefreshCw, LoaderCircle } from 'lucide-react';
 import { DangoLogo } from './Brand';
+import { FEEL_SHAPES, type Shape } from '../motion/feelShapes';
+import { inView, mid, play, still, stop } from '../motion/core';
+import { posterFlips } from '../motion/flip-queue';
+import { cachedPoster, keepPoster } from '../lib/posterCache';
 import { Button } from './ui/button';
 import { feelings, type Feeling } from '../types';
 export function LoadingIndicator() {
@@ -39,13 +44,15 @@ export function Poster({
   priority?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const src = bangumiId ? '/api/posters/' + bangumiId : url;
+  // 这次打开网站看过的海报直接显示，换页时不会先退回默认海报。
+  const [ready] = useState(() => cachedPoster(src));
   const [visible, setVisible] = useState(priority),
-    [image, setImage] = useState<string | null>(null),
-    [state, setState] = useState('loading'),
+    [image, setImage] = useState<string | null>(ready),
+    [state, setState] = useState(ready ? 'ready' : 'loading'),
     [attempt, setAttempt] = useState(0),
     [nextAt, setNextAt] = useState(0),
     [seconds, setSeconds] = useState(0);
-  const src = bangumiId ? '/api/posters/' + bangumiId : url;
   useEffect(() => {
     if (priority) {
       setVisible(true);
@@ -73,11 +80,12 @@ export function Poster({
     return () => clearInterval(timer);
   }, [nextAt]);
   useEffect(() => {
-    setImage(null);
-    setState('loading');
-    if (!src || !visible) return;
+    const known = cachedPoster(src);
+    setImage(known);
+    setState(known ? 'ready' : 'loading');
+    if (known || !src || !visible) return;
     const controller = new AbortController();
-    let objectUrl: string | undefined;
+    let cancelFlip = () => {};
     const started = performance.now();
     void fetchPoster(src, controller.signal, (until) => {
       if (!controller.signal.aborted) {
@@ -99,14 +107,17 @@ export function Poster({
           });
           return;
         }
-        objectUrl = URL.createObjectURL(result.blob);
+        const objectUrl = keepPoster(src, result.blob);
         const decoded = new Image();
         decoded.src = objectUrl;
         const decodeAt = performance.now();
         await decoded.decode();
         if (controller.signal.aborted) return;
-        setImage(objectUrl);
-        setState('ready');
+        cancelFlip = flipTo(ref.current, () => {
+          if (controller.signal.aborted) return;
+          setImage(objectUrl);
+          setState('ready');
+        });
         const resource = performance.getEntriesByName(new URL(src, location.href).href).at(-1) as
           PerformanceResourceTiming | undefined;
         // Includes connection setup and browser scheduling; it is not pure queue time.
@@ -148,17 +159,14 @@ export function Poster({
       });
     return () => {
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      cancelFlip();
     };
   }, [src, visible, attempt, bangumiId]);
   const failed = ['none', 'forbidden', 'temporary', 'network_error'].includes(state);
-  // 第一帧就是团子海报；真海报淡入盖住之后，再撤掉垫底的那张。
+  // 第一帧就是团子海报；真海报画出来之后，再撤掉垫底的那张。
   const [covered, setCovered] = useState(false);
   useEffect(() => {
-    setCovered(false);
-    if (!image) return;
-    const timer = setTimeout(() => setCovered(true), 400);
-    return () => clearTimeout(timer);
+    if (!image) setCovered(false);
   }, [image]);
   // 每次渲染都询问，让款式按页面顺序分配，而不是按加载失败的先后
   const scene = assignDefaultPoster(bangumiId || title || url || '');
@@ -185,7 +193,8 @@ export function Poster({
           className="poster-arrive"
           src={image}
           alt={title ? title + ' 海报' : '番剧海报'}
-          decoding="async"
+          decoding="sync"
+          onLoad={() => setCovered(true)}
         />
       ) : failed && src ? (
         <div className="poster-empty">
@@ -209,6 +218,38 @@ export function Poster({
       ) : null}
     </div>
   );
+}
+
+/** 默认海报翻过去，翻回来就是真海报。屏幕外或不播动画时直接换。 */
+function flipTo(el: HTMLElement | null, swap: () => void) {
+  if (!el || still() || !inView(el.getBoundingClientRect())) {
+    swap();
+    return () => {};
+  }
+  return posterFlips.add({
+    at: () => mid(el),
+    run() {
+      const own = getComputedStyle(el).transform,
+        rest = own === 'none' ? '' : ` ${own}`;
+      const turn = (t: string) => ({ transform: `perspective(700px)${t}${rest}` });
+      void play(el, [turn(''), turn(' rotateY(90deg) scale(1.05)')], 85, {
+        easing: 'ease-in',
+        fill: 'both',
+      }).then(() => {
+        flushSync(swap);
+        stop(el);
+        void play(
+          el,
+          [
+            turn(' rotateY(-90deg) scale(1.05)'),
+            { ...turn(' rotateY(10deg)'), offset: 0.65 },
+            turn(''),
+          ],
+          135,
+        );
+      });
+    },
+  });
 }
 
 /** 只有团子海报的占位，不请求真海报。 */
@@ -283,37 +324,53 @@ export function PosterGridSkeleton({ className = '' }: { className?: string }) {
   );
 }
 
-export const FACES: [eyes: string, mouth: string][] = [
-  ['M7 8l3 3M10 8l-3 3M14 8l3 3M17 8l-3 3', 'M7 16q1.5-2 3 0t3 0t3 0'],
-  ['M8.5 9.5h.01M15.5 9.5h.01', 'M8 16.5q4-3 8 0'],
-  ['M8.5 9.5h.01M15.5 9.5h.01', 'M8.5 15.5h7'],
-  ['M8.5 9.5h.01M15.5 9.5h.01', 'M8 14q4 3.5 8 0'],
-  ['M6.5 10.5l2-2.5 2 2.5M13.5 10.5l2-2.5 2 2.5', 'M7.5 13.5q4.5 5 9 0z'],
-];
-/** 五档观感的小表情，颜色之外再用表情区分，色弱用户也能分辨。 */
-export function FeelFace({ value, size = 20 }: { value: Feeling; size?: number }) {
+/** 五只观感团子：轮廓、眼睛和颜色都不同，色弱用户也能分辨。seat 为真时按视觉中心居中。 */
+export function FeelFace({
+  value,
+  size = 20,
+  seat = false,
+}: {
+  value: Feeling;
+  size?: number;
+  seat?: boolean;
+}) {
   const index = feelings.findIndex((f) => f.value === value);
   if (index < 0) return null;
-  const [eyes, mouth] = FACES[index];
+  const shape = FEEL_SHAPES[index];
+  const draw = (part: Shape, key: number) => (
+    <path
+      key={key}
+      d={part.d}
+      fill={part.fill ?? 'none'}
+      stroke={part.stroke}
+      strokeWidth={part.width}
+      opacity={part.opacity}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  );
+  const [x, y, k] = shape.seat,
+    w = 48 / k;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="feel-face">
-      <circle
-        cx="12"
-        cy="12"
-        r="10"
-        className={`feel-${index}`}
-        stroke="#1F2340"
-        strokeWidth="1.8"
-      />
-      <path
-        d={eyes}
-        fill="none"
-        stroke="#1F2340"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path d={mouth} fill="none" stroke="#1F2340" strokeWidth="2" strokeLinecap="round" />
+    <svg
+      width={size}
+      height={size}
+      viewBox={seat ? `${x - w / 2} ${y - w / 2} ${w} ${w}` : '0 0 48 48'}
+      aria-hidden="true"
+      className="feel-face"
+    >
+      <g className="fd-all">
+        <path
+          d={shape.body.d}
+          fill={shape.skin}
+          stroke={shape.body.stroke}
+          strokeWidth="2.8"
+          strokeLinejoin="round"
+        />
+        <g className="fd-eyes">{shape.eyes.map(draw)}</g>
+        {shape.cheeks?.map(draw)}
+        {shape.extra && <g className="fd-extra">{draw(shape.extra, 0)}</g>}
+      </g>
     </svg>
   );
 }
@@ -321,7 +378,7 @@ export function Feel({ value }: { value: Feeling | null | undefined }) {
   const index = feelings.findIndex((f) => f.value === value);
   return index >= 0 ? (
     <span className={`feel feel-${index}`}>
-      <FeelFace value={feelings[index].value} size={16} />
+      <FeelFace value={feelings[index].value} size={20} />
       {feelings[index].label}
     </span>
   ) : null;

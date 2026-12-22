@@ -152,3 +152,7 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 ## 验证
 
 回归测试覆盖资料检索、迁移、放送缓存、笔记/评分隔离、标题与历史快照、公开版本隔离、冲突/幂等、软删除、个人权限及新旧备份恢复。
+
+## 曲线快速记录
+
+`POST /api/me/subjects/:subjectId/episodes/:episodeId/quick-record` 接受 feeling、idempotencyKey、可选 body 和可选布尔值 allowWatched。默认已看话返回 409 EPISODE_ALREADY_WATCHED。曲线入口传 true，服务端在事务内检查该话状态。未看时只标本话并按设置同步本话，已看时只新增私密笔记，不补标前序，不新建进度同步。相同内容重试沿用同一个键，返回原笔记，已有的本话同步待办仍可重试。普通笔记接口行为不变。

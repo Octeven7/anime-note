@@ -1,0 +1,323 @@
+/* ===== 动画用的临时元素。平时页面上一个都没有。 ===== */
+#motion-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+#motion-layer *,
+.motion-page * {
+  pointer-events: none !important;
+}
+/* 离场的旧页面：在页头下面、新页面上面 */
+.motion-page {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* 换页时：正在飞的那张海报，页面上先空着它的位置 */
+.hero-flying .detail-poster :is(.poster, .tape),
+.hero-home {
+  visibility: hidden;
+}
+/* 飞行中的海报带上详情页那张的描边和影子，落地时不会突然变样 */
+.motion-hero.poster {
+  border: 3px solid rgb(var(--outline));
+  border-radius: 16px;
+  box-shadow: 8px 8px 0 var(--shadow);
+}
+.hero-flying .detail-poster {
+  animation: none;
+}
+.motion-ghost {
+  animation: none !important;
+}
+.motion-spark {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px;
+}
+.motion-stamp {
+  position: absolute;
+  padding: 2px 12px;
+  border: 3px solid #d13468;
+  border-radius: 10px;
+  background: #fff;
+  color: #c22458;
+  font-weight: 900;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.motion-tape {
+  position: absolute;
+  border-radius: 4px;
+  background: rgb(var(--ink));
+}
+.motion-curl {
+  position: absolute;
+  width: 13px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, #3a3a44, #8b8b99 45%, #26262e);
+}
+
+/* 团子滑块 */
+.main-nav,
+.tab-bar,
+.segmented,
+.day-tabs {
+  isolation: isolate;
+}
+.main-nav,
+.segmented,
+.day-tabs {
+  position: relative;
+}
+.nav-blob {
+  position: absolute;
+  z-index: -1;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.is-sliding > :not(.nav-blob) {
+  transition-property: transform, color !important;
+}
+.is-sliding > :is([aria-current='page'], [aria-selected='true'], [aria-pressed='true']) {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* 滚动数字 */
+.roll {
+  position: relative;
+  display: inline-block;
+  vertical-align: bottom;
+  text-align: center;
+}
+.roll > span {
+  display: inline-block;
+}
+.roll.is-rolling {
+  overflow: hidden;
+}
+.roll > .roll-old {
+  position: absolute;
+  inset: 0;
+}
+
+/* 观感团子 */
+.feel-face {
+  overflow: visible;
+  flex: none;
+}
+.feel-face :is(.fd-all, .fd-eyes, .fd-extra),
+.logo-face * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.feel-face .fd-all,
+.logo-face .logo-all {
+  transform-origin: 50% 100%;
+}
+
+/* 页头团子 */
+.logo-box {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+}
+.logo-face {
+  overflow: visible;
+}
+.logo-face .logo-eyes {
+  transition: transform 0.2s var(--ease-out);
+}
+.logo-face .logo-skin {
+  transition: fill 0.15s;
+}
+.logo-face :is(.logo-joy, .logo-hurt, .logo-cheek, .logo-sweat) {
+  opacity: 0;
+}
+.logo-face.is-ok :is(.logo-joy, .logo-cheek),
+.logo-face.is-bad :is(.logo-hurt, .logo-sweat) {
+  opacity: 1;
+}
+.logo-face.is-ok .logo-cheek {
+  opacity: 0.5;
+}
+.logo-face:is(.is-ok, .is-bad) .logo-eyes {
+  opacity: 0;
+}
+.logo-face.is-bad .logo-skin {
+  fill: #a9b4d8;
+}
+.logo-badge {
+  position: absolute;
+  right: -10%;
+  top: -4%;
+  display: grid;
+  place-items: center;
+  width: 42%;
+  height: 42%;
+  border: 2px solid #1f2340;
+  border-radius: 50%;
+  background: #7ed3a0;
+  color: #1f2340;
+}
+.logo-badge.is-bad {
+  border-radius: 6px;
+  background: #ff8a9a;
+}
+.logo-badge svg {
+  width: 64%;
+  height: auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 4.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wordmark:hover .logo-badge svg {
+  transform: none;
+}
+
+/* 保存按钮的三种样子 */
+.button.is-saving {
+  pointer-events: none;
+}
+.button.is-saved {
+  background: #7ed3a0;
+  color: #1f2340;
+}
+.button.is-failed {
+  background: #ffb3bd;
+  color: #7a1027;
+  border-style: dashed;
+}
+.save-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.save-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: save-dot 0.36s ease-in-out infinite alternate;
+}
+.save-dots i:nth-child(2) {
+  animation-delay: 0.09s;
+}
+.save-dots i:nth-child(3) {
+  animation-delay: 0.18s;
+}
+@keyframes save-dot {
+  to {
+    transform: translateY(-6px);
+  }
+}
+
+/* 完结团子串 */
+.finish-card {
+  position: fixed;
+  z-index: 61;
+  left: 50%;
+  top: 46%;
+  translate: -50% -50%;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(360px, calc(100% - 36px));
+  padding: 30px 20px 22px;
+  background: rgb(var(--surface));
+  border: 2px solid rgb(var(--outline));
+  border-radius: 22px;
+  box-shadow: 6px 6px 0 var(--shadow);
+}
+.finish-card svg.skewer {
+  width: 260px;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.skewer :is(.skewer-dango, .skewer-stick) {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.skewer .skewer-stick {
+  transform-origin: 0 50%;
+}
+.finish-title {
+  font-family: var(--font-display);
+  font-size: 26px;
+  line-height: 1.2;
+  text-align: center;
+}
+.finish-title small {
+  display: block;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  color: rgb(var(--muted));
+  text-align: center;
+}
+.finish-actions {
+  display: flex;
+  gap: 10px;
+}
+.finish-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgb(var(--ink));
+}
+
+/* 昼夜：新颜色从按钮里漫开 */
+::view-transition {
+  pointer-events: none;
+}
+.theme-switching::view-transition-old(root),
+.theme-switching::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+.theme-switching::view-transition-old(root) {
+  z-index: 1;
+}
+.theme-switching::view-transition-new(root) {
+  z-index: 2;
+}
+/* 切换的一瞬间不要各元素自己再过渡一遍颜色 */
+.theme-switching * {
+  transition: none !important;
+}
+
+/* 详情海报：钉在胶带上轻轻晃 */
+.detail-poster {
+  transform-origin: 50% 0;
+}
+@keyframes poster-sway {
+  0%,
+  100% {
+    transform: rotate(-2.6deg);
+  }
+  50% {
+    transform: rotate(-1.2deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-dots i {
+    animation: none;
+  }
+}

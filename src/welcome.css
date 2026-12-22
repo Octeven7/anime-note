@@ -16,7 +16,6 @@
   border-radius: var(--radius-lg);
   box-shadow: 6px 6px 0 var(--shadow);
   outline: none;
-  animation: dialog-pop 0.28s var(--ease-spring) both;
 }
 .welcome-head {
   display: flex;

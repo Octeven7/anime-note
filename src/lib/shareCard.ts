@@ -1,6 +1,6 @@
 import { api } from './api';
 import { feelings, type Feeling } from '../types';
-import { FACES } from '../components/common';
+import { feelLayers } from '../motion/feelShapes';
 import type { YearStats } from './community';
 
 /** POST /api/me/share-card 的三种响应。接口只返回当前账号自己的资料。 */
@@ -61,7 +61,7 @@ const PAPER = '#FFFBEA';
 const DOT = '#EADFB8';
 const SURFACE = '#FFFFFF';
 const BRAND = '#3A5BD9';
-const FEEL_BG = ['#A9AEC9', '#9DB4FF', '#D3DAE8', '#FF9EC2', '#FFD34D'];
+const FEEL_BG = ['#C3B1E4', '#A6D0EE', '#EFE2C4', '#F2A0B2', '#FFDC5E'];
 const DISPLAY = '"ZCOOL KuaiLe", "Noto Sans SC", "Microsoft YaHei", sans-serif';
 const SANS = '"Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif';
 const PAD = 72;
@@ -131,22 +131,25 @@ function text(ctx: Ctx, value: string, x: number, y: number, font: string, color
   ctx.fillText(value, x, y);
 }
 function face(ctx: Ctx, index: number, cx: number, cy: number, size: number) {
-  const scale = size / 24;
+  const scale = size / 48;
   ctx.save();
   ctx.translate(cx - size / 2, cy - size / 2);
   ctx.scale(scale, scale);
-  ctx.beginPath();
-  ctx.arc(12, 12, 10, 0, Math.PI * 2);
-  ctx.fillStyle = FEEL_BG[index];
-  ctx.fill();
-  ctx.lineWidth = 1.8;
-  ctx.strokeStyle = INK;
-  ctx.stroke();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = 2;
-  ctx.stroke(new Path2D(FACES[index][0]));
-  ctx.stroke(new Path2D(FACES[index][1]));
+  for (const part of feelLayers(index)) {
+    const path = new Path2D(part.d);
+    ctx.globalAlpha = part.opacity ?? 1;
+    if (part.fill) {
+      ctx.fillStyle = part.fill;
+      ctx.fill(path);
+    }
+    if (part.stroke) {
+      ctx.strokeStyle = part.stroke;
+      ctx.lineWidth = part.width ?? 2;
+      ctx.stroke(path);
+    }
+  }
   ctx.restore();
 }
 function dango(ctx: Ctx, x: number, y: number, size: number) {

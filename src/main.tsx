@@ -12,6 +12,7 @@ import './recorder.css';
 import './library.css';
 import './schedule-data.css';
 import './settings.css';
+import './motion/motion.css';
 
 function AccountApp() {
   const { generation } = useAccount();

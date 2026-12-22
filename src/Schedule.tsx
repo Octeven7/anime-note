@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, PenLine, RefreshCw } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { slotInZone } from './lib/calendar';
@@ -7,6 +7,10 @@ import { Button } from './components/ui/button';
 import { useAccount } from './components/Account';
 import { Dropdown } from './components/Dropdown';
 import { QuickRecordDialog } from './components/QuickRecord';
+import { liftOff } from './motion/core';
+import { flyToShelf } from './motion/extras';
+import { usePlaceholder, useReflow } from './motion/hooks';
+import { logoMood, shake } from './motion/moods';
 import type { CalendarData, CalendarItem } from './types';
 
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -86,7 +90,8 @@ export default function Schedule({
   const countFor = (i: number) =>
     i === otherTab ? releasesBySubject.size : slots.filter((a) => a.day === i).length;
 
-  async function toggleFollow(item: CalendarItem) {
+  const waiting = usePlaceholder(String(params), remote);
+  async function toggleFollow(item: CalendarItem, button: HTMLElement) {
     const status = scheduleFollowTarget(item.collection, before[item.id]);
     setBusy(item.id);
     setError('');
@@ -100,6 +105,10 @@ export default function Schedule({
         },
       );
       if (saved.bangumiSync?.ok === false) setError(saved.bangumiSync.message);
+      const card = button.closest('.airing-card');
+      logoMood('nod');
+      if (status === 'doing' && !item.collection) flyToShelf(card?.querySelector('.poster'));
+      if (only && status !== 'doing') liftOff(card);
       setBefore((map) => {
         const next = { ...map };
         if (status === 'doing') next[item.id] = item.collection;
@@ -109,6 +118,8 @@ export default function Schedule({
       onChanged();
     } catch (e) {
       setError((e as Error).message);
+      logoMood('bad');
+      shake(button);
     } finally {
       setBusy('');
     }
@@ -139,6 +150,13 @@ export default function Schedule({
       (a, b) =>
         (a.time || '99:99').localeCompare(b.time || '99:99') || a.title.localeCompare(b.title),
     );
+
+  const grid = useRef<HTMLElement>(null);
+  useReflow(
+    grid,
+    dayItems.map((item) => item.id),
+    !waiting && selected !== otherTab,
+  );
 
   return (
     <section className="schedule-page">
@@ -192,7 +210,11 @@ export default function Schedule({
           disabled={!!busy}
           onClick={() => void refresh()}
         >
-          <RefreshCw size={15} className={busy === 'refresh' ? 'spin' : ''} aria-hidden="true" />
+          <RefreshCw
+            size={15}
+            className={busy === 'refresh' || remote.loading ? 'spin' : ''}
+            aria-hidden="true"
+          />
           刷新
         </button>
         <p className="schedule-notice">
@@ -257,7 +279,7 @@ export default function Schedule({
 
       {remote.error ? (
         <ErrorNotice message={remote.error} retry={remote.reload} />
-      ) : remote.loading ? (
+      ) : waiting ? (
         <AiringSkeleton />
       ) : selected === otherTab ? (
         <section id="schedule-day" role="tabpanel" aria-labelledby={`weekday-${otherTab}`}>
@@ -309,6 +331,7 @@ export default function Schedule({
           role="tabpanel"
           aria-labelledby={`weekday-${selected}`}
           className="airing-grid"
+          ref={grid}
           key={`${selected}:${zone}`}
         >
           {dayItems.map((item, index) => (
@@ -353,7 +376,7 @@ export default function Schedule({
                       type="button"
                       disabled={!!busy}
                       className={item.collection === 'doing' ? 'seen-stamp' : 'watch-button'}
-                      onClick={() => void toggleFollow(item)}
+                      onClick={(e) => void toggleFollow(item, e.currentTarget)}
                       aria-pressed={item.collection === 'doing'}
                       aria-label={`${item.title}，在追`}
                     >

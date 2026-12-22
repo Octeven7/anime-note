@@ -1,3 +1,5 @@
+import { SPRING, play, stop } from '../motion/core';
+import { onLogoMood } from '../motion/moods';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
 /**
@@ -21,6 +23,151 @@ export function DangoLogo({ size = 44 }: { size?: number }) {
         strokeLinecap="round"
       />
     </svg>
+  );
+}
+
+const NAV_GAZE = '.main-nav button';
+/**
+ * 页头的团子：保存成功会笑着跳一下，失败会瘪下去并挂着感叹号，直到下次保存成功；
+ * 鼠标划过导航时眼睛跟着看过去。表情只是装饰，结果文字由各页面自己给出。
+ */
+export function LiveLogo({ size = 44 }: { size?: number }) {
+  const [mood, setMood] = useState<'' | 'ok' | 'bad'>('');
+  const all = useRef<SVGGElement>(null),
+    eyes = useRef<SVGPathElement>(null),
+    badge = useRef<HTMLElement>(null);
+  useEffect(() => {
+    let timer = 0;
+    const off = onLogoMood((next) => {
+      window.clearTimeout(timer);
+      stop(all.current);
+      if (next === 'nod') {
+        setMood('');
+        void play(
+          all.current,
+          [
+            { transform: 'none' },
+            { transform: 'scale(1.1,.82)', offset: 0.3 },
+            { transform: 'scale(.95,1.08)', offset: 0.65 },
+            { transform: 'none' },
+          ],
+          340,
+        );
+        return;
+      }
+      setMood(next === 'calm' ? '' : next);
+      if (next === 'ok') {
+        void play(
+          all.current,
+          [
+            { transform: 'none' },
+            { transform: 'scale(1.18,.7)', offset: 0.18 },
+            { transform: 'translateY(-13px) scale(.9,1.16) rotate(-7deg)', offset: 0.48 },
+            { transform: 'scale(1.14,.82)', offset: 0.78 },
+            { transform: 'none' },
+          ],
+          520,
+          { easing: 'ease-out' },
+        );
+        timer = window.setTimeout(() => setMood(''), 1600);
+      }
+      if (next === 'bad')
+        void play(
+          all.current,
+          [
+            { transform: 'none' },
+            ...[-3, 3, -3, 2].map((x) => ({ transform: `translateX(${x}px) scale(1.12,.8)` })),
+            { transform: 'none' },
+          ],
+          420,
+          { easing: 'ease-in-out' },
+        );
+    });
+    const look = (e: PointerEvent) => {
+      const item = (e.target as Element | null)?.closest?.(NAV_GAZE);
+      const i = item ? [...item.parentElement!.children].indexOf(item) : -1;
+      if (eyes.current) eyes.current.style.transform = i < 0 ? '' : `translateX(${6 + i * 1.6}px)`;
+    };
+    const header = all.current?.closest('.site-header');
+    header?.addEventListener('pointerover', look as EventListener);
+    header?.addEventListener('pointerleave', look as EventListener);
+    return () => {
+      window.clearTimeout(timer);
+      off();
+      header?.removeEventListener('pointerover', look as EventListener);
+      header?.removeEventListener('pointerleave', look as EventListener);
+    };
+  }, []);
+  useEffect(() => {
+    if (mood === 'ok')
+      void play(
+        badge.current,
+        [{ transform: 'scale(0) rotate(-40deg)' }, { transform: 'none' }],
+        240,
+        {
+          delay: 220,
+          easing: SPRING,
+        },
+      );
+    if (mood === 'bad')
+      void play(
+        badge.current,
+        [
+          { transform: 'translateY(-14px)', opacity: 0 },
+          { transform: 'none', opacity: 1 },
+        ],
+        180,
+        { delay: 120, easing: 'ease-in' },
+      );
+  }, [mood]);
+  return (
+    <span className="logo-box" aria-hidden="true">
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 48 48"
+        className={`logo-face${mood ? ` is-${mood}` : ''}`}
+      >
+        <g className="logo-all" ref={all}>
+          <path
+            className="logo-skin"
+            d="M11.3 37C6.4 37 4 33.7 4 28.7C4 18 13.3 11 24 11C34.7 11 44 18 44 28.7C44 33.7 41.6 37 36.7 37Z"
+            fill="#E89AA8"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+            style={{ stroke: 'var(--dango-outline, #A9506A)' }}
+          />
+          <g
+            fill="none"
+            stroke="#3A2A2E"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path ref={eyes} className="logo-eyes" d="M13.7 19.6L14.3 27.1M18.7 19.6L19.3 27.1" />
+            <path className="logo-joy" d="M13 25.5q3-6 6 0M25 25.5q3-6 6 0" />
+            <path className="logo-hurt" d="M13 21l5 3-5 3M31 21l-5 3 5 3M19 31.5q3-2.6 6 0" />
+          </g>
+          <g className="logo-cheek" fill="#D9506E">
+            <ellipse cx="12" cy="29.5" rx="2.6" ry="1.6" />
+            <ellipse cx="32" cy="29.5" rx="2.6" ry="1.6" />
+          </g>
+          <path
+            className="logo-sweat"
+            d="M38 14q3.6 5 0 6.4q-3.6-1.4 0-6.4z"
+            fill="#8BD8F0"
+            stroke="#2f6d92"
+          />
+        </g>
+      </svg>
+      {mood && (
+        <i className={`logo-badge is-${mood}`} ref={badge}>
+          <svg viewBox="0 0 24 24">
+            <path d={mood === 'ok' ? 'M4 13l5.5 5.5L20 6.5' : 'M12 4v10M12 20h.01'} />
+          </svg>
+        </i>
+      )}
+    </span>
   );
 }
 
@@ -109,7 +256,9 @@ export function Bubbles({ tags, count = 10 }: { tags: string[]; count?: number }
           const duration = 22 + ((i * 7) % 14);
           const g = generation[i] || 0;
           const delay = g ? 0 : -((i * 5.3) % duration);
-          const left = ((i + 0.4) / words.length) * 96;
+          // 让开标题所在的左侧一带，气泡不从字上飘过
+          const f = (i + 0.4) / words.length;
+          const left = f < 0.12 ? f * 50 : 38 + (f - 0.12) * 66;
           return (
             <div
               key={i}

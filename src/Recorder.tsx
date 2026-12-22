@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   X,
   Plus,
@@ -25,12 +25,14 @@ import {
   DialogDescription,
   DialogClose,
 } from './components/ui/dialog';
-import { feelings, type Episode, type Note, type Content } from './types';
+import { feelings, type Episode, type Feeling, type Note, type Content } from './types';
 import { useDraft } from './lib/useDraft';
 import { api, download, useRemote } from './lib/api';
 import { useAccount, usePersonalScope } from './components/Account';
 import { useBangumiConnection } from './components/BangumiConnection';
 import { FeelFace } from './components/common';
+import { mid, play } from './motion/core';
+import { feelMood, logoMood, shake } from './motion/moods';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
@@ -121,6 +123,7 @@ export default function Recorder({
   subjectTitle,
   episode,
   note,
+  feeling,
   watched,
   onWatched,
   onClose,
@@ -131,6 +134,8 @@ export default function Recorder({
   subjectTitle: string;
   episode?: Episode;
   note?: Note;
+  /** 打开前已经选好的观感，草稿里还没有观感时填进去 */
+  feeling?: Feeling;
   watched?: boolean;
   onWatched?: () => Promise<string | undefined>;
   onClose: () => void;
@@ -170,12 +175,54 @@ export default function Recorder({
     [ratingBusy, setRatingBusy] = useState(false),
     [hint, setHint] = useState('');
   const area = useRef<HTMLTextAreaElement>(null),
-    submitting = useRef(false);
+    submitting = useRef(false),
+    saveButton = useRef<HTMLSpanElement>(null),
+    seat = useRef<HTMLSpanElement>(null),
+    jumpFrom = useRef<Element | null>(null);
+  // 保存按钮的反馈：成功显示一会儿就复原，失败一直留到再次保存或改了内容
+  const [outcome, setOutcome] = useState<'' | 'ok' | 'bad'>('');
+  useEffect(() => {
+    if (outcome !== 'ok') return;
+    const timer = setTimeout(() => setOutcome(''), 1600);
+    return () => clearTimeout(timer);
+  }, [outcome]);
   const patch = (value: Partial<Content>) => {
     draft.setContent((c) => ({ ...c, ...value }));
     setSpoiler(null);
     setHint('');
+    setOutcome('');
   };
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (!draft.ready || prefilled.current) return;
+    prefilled.current = true;
+    if (feeling && !draft.content.feeling) patch({ feeling });
+  }, [draft.ready]);
+  // 选中的团子从按钮跳进页头的座位
+  useLayoutEffect(() => {
+    const from = jumpFrom.current,
+      face = seat.current?.firstElementChild;
+    jumpFrom.current = null;
+    if (!from || !face) return;
+    const p = mid(from),
+      q = mid(seat.current!),
+      x = p.x - q.x,
+      y = p.y - q.y;
+    void play(
+      face,
+      [
+        { transform: `translate(${x}px,${y}px)` },
+        {
+          transform: `translate(${x * 0.4}px,${Math.min(y, 0) * 0.4 - 26}px) scale(1.15) rotate(12deg)`,
+          offset: 0.55,
+        },
+        { transform: 'scale(1.16,.78)', offset: 0.85 },
+        { transform: 'none' },
+      ],
+      300,
+      { easing: 'ease-out' },
+    );
+  }, [draft.content.feeling]);
   const submit = async () => {
     if (ratingBusy) {
       setHint('评分正在保存，请稍等。');
@@ -185,6 +232,7 @@ export default function Recorder({
     submitting.current = true;
     setBusy(true);
     setHint('');
+    setOutcome('');
     try {
       setReviewRequest(undefined);
       const sendReview = scope === 'overall' && syncReview && !!bangumi.data?.connection;
@@ -203,7 +251,12 @@ export default function Recorder({
         setReviewRequest(saved.reviewSync?.requestId);
         if (!saved.reviewSync?.requestId) setHint('总评同步失败');
       } else setHint(saved.bangumiSync?.message || '已保存到数据库。可以关闭，也可以继续编辑。');
+      setOutcome('ok');
+      logoMood('ok');
     } catch {
+      setOutcome('bad');
+      logoMood('bad');
+      shake(saveButton.current);
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -259,6 +312,22 @@ export default function Recorder({
                 {subjectTitle} · {note ? '编辑记录' : '新记录'}
               </DialogDescription>
             </div>
+            {episode && (
+              <span
+                className={`feel-seat${draft.content.feeling ? ' is-taken' : ''}`}
+                ref={seat}
+                aria-hidden="true"
+              >
+                {draft.content.feeling && (
+                  <FeelFace
+                    key={draft.content.feeling}
+                    value={draft.content.feeling}
+                    size={42}
+                    seat
+                  />
+                )}
+              </span>
+            )}
             <DialogClose asChild>
               <button type="button" className="icon-button" aria-label="关闭记录页">
                 <X size={20} />
@@ -341,11 +410,16 @@ export default function Recorder({
                         key={f.value}
                         aria-pressed={draft.content.feeling === f.value}
                         className={`feel-option${draft.content.feeling === f.value ? ` selected feel-${i}` : ''}`}
-                        onClick={() =>
-                          patch({ feeling: draft.content.feeling === f.value ? null : f.value })
-                        }
+                        onClick={(e) => {
+                          const next = draft.content.feeling === f.value ? null : f.value;
+                          if (next) {
+                            jumpFrom.current = e.currentTarget.querySelector('.feel-face');
+                            feelMood(e.currentTarget, i);
+                          }
+                          patch({ feeling: next });
+                        }}
                       >
-                        <FeelFace value={f.value} size={26} />
+                        <FeelFace value={f.value} size={30} />
                         {f.label}
                       </button>
                     ))}
@@ -646,13 +720,39 @@ export default function Recorder({
               {draft.bangumiSync && <small>{draft.bangumiSync.message}</small>}
               <small>Ctrl / ⌘ + Enter 保存记录</small>
             </div>
-            <Button
-              disabled={!draft.ready || busy || ratingBusy || draft.conflict}
-              onClick={() => void submit()}
-            >
-              <Check size={16} />
-              {busy ? '保存中…' : audience !== 'private' ? '确认发布' : '保存记录'}
-            </Button>
+            <span ref={saveButton}>
+              <Button
+                className={
+                  busy
+                    ? 'is-saving'
+                    : outcome === 'ok'
+                      ? 'is-saved'
+                      : outcome === 'bad'
+                        ? 'is-failed'
+                        : ''
+                }
+                disabled={!draft.ready || busy || ratingBusy || draft.conflict}
+                onClick={() => void submit()}
+              >
+                {busy ? (
+                  <>
+                    <span className="save-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    保存中
+                  </>
+                ) : outcome === 'bad' ? (
+                  '没保存上，重试'
+                ) : (
+                  <>
+                    <Check size={16} />
+                    {outcome === 'ok' ? '已保存' : audience !== 'private' ? '确认发布' : '保存记录'}
+                  </>
+                )}
+              </Button>
+            </span>
           </footer>
         </DialogContent>
       </DialogPortal>

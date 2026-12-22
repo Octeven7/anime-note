@@ -975,6 +975,16 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
       body: { feeling: 'good', idempotencyKey: 'oauth-quick' },
     });
     assert.equal(quick.body.bangumiSync.ok, true);
+    const supplement = () =>
+      request(`/api/me/subjects/${sid}/episodes/bgm-episode-110/quick-record`, {
+        method: 'POST',
+        headers,
+        body: { feeling: 'good', idempotencyKey: 'oauth-supplement', allowWatched: true },
+      });
+    const extra = await supplement();
+    assert.equal(extra.status, 201);
+    assert.equal(extra.body.bangumiSync, undefined);
+    assert.equal((await supplement()).status, 200);
     assert.equal((await mark(108, false)).body.bangumiSync, undefined);
     const repair = await request(`/api/me/bangumi/episodes/${sid}`, {
       method: 'POST',
@@ -1190,6 +1200,16 @@ test('quick record writes one private note and one watched episode, and share ca
       (await owner(record, { ...payload, idempotencyKey: 'new-key' })).body.code,
       'EPISODE_ALREADY_WATCHED',
     );
+    const fill = { feeling: 'good', allowWatched: true, idempotencyKey: 'fill' };
+    assert.equal((await owner(record, { ...fill, allowWatched: 'false' })).status, 400);
+    const responses = await Promise.all([owner(record, fill), owner(record, fill)]);
+    assert.deepEqual(responses.map((r) => r.status).sort(), [200, 201]);
+    for (const response of responses) {
+      assert.equal(response.body.note.id, responses[0].body.note.id);
+      assert.equal(response.body.note.draft.visibility, 'private');
+      assert.deepEqual(response.body.progress.episodes, saved.body.progress.episodes);
+      assert.equal(response.body.progress.history.length, 1);
+    }
     const share = '/api/me/share-card';
     const noteRequest = { kind: 'episode', noteId: saved.body.note.id };
     assert.equal((await other(share, noteRequest)).status, 404);

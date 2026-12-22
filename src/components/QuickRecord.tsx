@@ -11,6 +11,7 @@ import {
 } from './ui/dialog';
 import { Button } from './ui/button';
 import { FeelFace } from './common';
+import { feelMood, logoMood, shake } from '../motion/moods';
 import { useAccount } from './Account';
 import { api, isApiCode } from '../lib/api';
 import { feelings, type Feeling, type Note, type Progress } from '../types';
@@ -57,6 +58,7 @@ export function QuickRecordDialog({
 }) {
   const account = useAccount();
   const accountRef = useRef(account.accountId);
+  const actions = useRef<HTMLDivElement>(null);
   const [key] = useState(newKey),
     [feeling, setFeeling] = useState<Feeling | null>(null),
     [body, setBody] = useState(''),
@@ -86,12 +88,17 @@ export function QuickRecordDialog({
         },
       );
       setResult(saved);
+      logoMood('ok');
       onSaved();
     } catch (e) {
       if (isApiCode(e, 'EPISODE_ALREADY_WATCHED')) {
         setWatchedElsewhere(true);
         onSaved();
-      } else setError((e as Error).message);
+      } else {
+        setError((e as Error).message);
+        logoMood('bad');
+        shake(actions.current);
+      }
     } finally {
       setBusy(false);
     }
@@ -163,9 +170,12 @@ export function QuickRecordDialog({
                       name="quick-feeling"
                       value={f.value}
                       checked={feeling === f.value}
-                      onChange={() => setFeeling(f.value)}
+                      onChange={(e) => {
+                        setFeeling(f.value);
+                        feelMood(e.currentTarget.parentElement, i);
+                      }}
                     />
-                    <FeelFace value={f.value} size={30} />
+                    <FeelFace value={f.value} size={34} />
                     <span>{f.label}</span>
                   </label>
                 ))}
@@ -186,7 +196,7 @@ export function QuickRecordDialog({
                   {error}
                 </p>
               )}
-              <div className="quick-actions">
+              <div className="quick-actions" ref={actions}>
                 <Button type="submit" disabled={!feeling || busy}>
                   {busy ? '正在保存……' : error ? '重试' : '记下并标为已看'}
                 </Button>

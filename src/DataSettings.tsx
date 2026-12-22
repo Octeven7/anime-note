@@ -2,7 +2,7 @@ import { RestoreReview, RestoreSync, type Plan } from './RestoreReview';
 import { Avatar, AvatarSettings } from './Avatar';
 import { SettingsRow, SettingsSection, SwitchRow } from './components/SettingsSection';
 import { RecordTiles, SettingsStatus } from './components/SettingsOverview';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Download,
   Upload,
@@ -48,6 +48,9 @@ import {
   type Visibility,
   type YearStats,
 } from './lib/community';
+import { liftOff } from './motion/core';
+import { usePlaceholder, useReflow } from './motion/hooks';
+import { logoMood } from './motion/moods';
 import { Dropdown } from './components/Dropdown';
 import { ShareCardFeature, shareCardsEnabled } from './components/ShareCardFeature';
 import { Button } from './components/ui/button';
@@ -146,6 +149,12 @@ export default function DataSettings({
     `${revision}:${page}`,
     (signal, ctx) => api(`/api/me/trash?page=${page}`, { signal, accountId: ctx.accountId }),
     scope,
+  );
+  const trashBox = useRef<HTMLDivElement>(null);
+  useReflow(
+    trashBox,
+    trash.data?.items.map((row) => row.id) ?? [],
+    !usePlaceholder(String(page), trash),
   );
   const stats = useRemote<YearStats>(
     `${revision}:${statsYear}`,
@@ -589,7 +598,7 @@ export default function DataSettings({
               {trash.error ? (
                 <ErrorNotice message={trash.error} retry={trash.reload} />
               ) : trash.data?.items.length ? (
-                <div className="trash-list">
+                <div className="trash-list" ref={trashBox}>
                   {trash.data.items.map((row) => (
                     <div className="trash-row" key={row.id}>
                       <span className="sticker sticker-square">
@@ -606,17 +615,20 @@ export default function DataSettings({
                         variant="outline"
                         className="small"
                         disabled={busy}
-                        onClick={() =>
+                        onClick={(e) => {
+                          const line = e.currentTarget.closest('.trash-row');
                           void action(async () => {
                             await api(`/api/me/notes/${row.id}/restore`, {
                               method: 'POST',
                               body: { expectedVersion: row.version },
                               ...personal,
                             });
+                            liftOff(line);
+                            logoMood('nod');
                             setMessage('记录已恢复为私密。');
                             onChanged();
-                          })
-                        }
+                          });
+                        }}
                       >
                         恢复
                       </Button>

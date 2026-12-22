@@ -27,7 +27,7 @@ import Companion, { CompanionImport, CompanionReturn } from './Companion';
 import { api, useRemote } from './lib/api';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
-import { Bubbles, DangoLogo } from './components/Brand';
+import { Bubbles, LiveLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
 import EmailConfirm from './EmailConfirm';
@@ -39,7 +39,13 @@ import { isCommunityDisabled, type NotificationPage } from './lib/community';
 import { isNoiseTag } from './components/tags';
 import { APP_VERSION } from './lib/version';
 import { restoreScroll, routeChanged, startScrollMemory } from './lib/scroll-memory';
-import type { Subject, Episode, Note, Progress, Page } from './types';
+import { lastPress, trackPress } from './motion/core';
+import { changePage, finishTrip } from './motion/page';
+import { startDialogMotion } from './motion/dialogs';
+import { startSliders } from './motion/slider';
+import { switchTheme } from './motion/extras';
+import { logoMood } from './motion/moods';
+import type { Subject, Episode, Feeling, Note, Progress, Page } from './types';
 
 const NAV = [
   { url: '/catalog', label: '找番', icon: Search },
@@ -51,6 +57,8 @@ interface Editor {
   subject: Subject;
   episode?: Episode;
   note?: Note;
+  /** 在曲线下面选好、带进笔记页的观感 */
+  feeling?: Feeling;
   key: string;
 }
 export class ErrorBoundary extends Component<{ children: ReactNode }, { error: string }> {
@@ -96,30 +104,55 @@ export default function App() {
   };
   useEffect(() => {
     const stopMemory = startScrollMemory();
+    let from = route()[0];
     const changed = () => {
       // 后退或前进回到之前的条目时恢复滚动位置，新跳转回到顶部。
       const target = routeChanged();
-      setRoute(route());
-      setError('');
+      const next = route();
+      logoMood('calm');
+      changePage(
+        from,
+        next[0],
+        () => {
+          setRoute(next);
+          setError('');
+        },
+        () => window.scrollTo(0, target),
+      );
+      from = next[0];
       requestAnimationFrame(() => restoreScroll(target));
     };
     window.addEventListener('hashchange', changed);
     return () => {
       stopMemory();
+      finishTrip();
       window.removeEventListener('hashchange', changed);
     };
   }, []);
+  useEffect(() => {
+    const stops = [trackPress(), startDialogMotion(), startSliders()];
+    return () => stops.forEach((off) => off());
+  }, []);
+  /** 主题要在同一拍里改好，昼夜转场才能拍到新的颜色。 */
+  const changeTheme = (value: boolean) => {
+    if (value === dark) return;
+    switchTheme(lastPress()?.el ?? document.activeElement, () => {
+      document.documentElement.dataset.theme = value ? 'dark' : 'light';
+      setDark(value);
+    });
+  };
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     try {
       localStorage.setItem('paper-screen:theme', dark ? 'dark' : 'light');
     } catch {}
   }, [dark]);
-  function openEditor(subject: Subject, episode?: Episode, note?: Note) {
+  function openEditor(subject: Subject, episode?: Episode, note?: Note, feeling?: Feeling) {
     setEditor({
       subject,
       episode,
       note,
+      feeling,
       key: `${note?.id || episode?.id || subject.id}:${crypto.randomUUID()}`,
     });
   }
@@ -170,7 +203,7 @@ export default function App() {
         if (!isNoiseTag(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
   })();
-  const bubbleCount = path === '/catalog' ? 10 : subjectId ? 4 : 6;
+  const bubbleCount = path === '/catalog' ? 8 : subjectId ? 4 : 6;
   // 社区通知角标：邀请制登录后读取未读数，切换页面时刷新；社区关闭时不显示铃铛。
   const [noticeNonce, setNoticeNonce] = useState(0);
   const notices = useRemote<NotificationPage | null>(
@@ -259,7 +292,7 @@ export default function App() {
             onClick={() => navigate('/catalog')}
             aria-label="团子手记首页"
           >
-            <DangoLogo />
+            <LiveLogo />
             <span>团子手记</span>
           </button>
           <nav className="main-nav" aria-label="主导航">
@@ -306,7 +339,7 @@ export default function App() {
             <button
               className="icon-button"
               aria-label={dark ? '切换亮色模式' : '切换暗色模式'}
-              onClick={() => setDark(!dark)}
+              onClick={() => changeTheme(!dark)}
             >
               {dark ? <Sun size={20} /> : <Moon size={20} />}
             </button>
@@ -475,7 +508,7 @@ export default function App() {
             onChanged={reload}
             navigate={navigate}
             dark={dark}
-            setDark={setDark}
+            setDark={changeTheme}
             openWelcome={() => setWelcome(true)}
           />
         ) : (
@@ -590,6 +623,7 @@ function EditorSurface({
       subjectTitle={editor.subject.name_cn || editor.subject.name}
       episode={editor.episode}
       note={editor.note}
+      feeling={editor.feeling}
       watched={watched}
       onWatched={
         editor.episode

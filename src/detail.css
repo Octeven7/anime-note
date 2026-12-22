@@ -25,7 +25,7 @@
 }
 .detail-poster {
   position: relative;
-  animation: poster-float 5s ease-in-out infinite;
+  animation: poster-sway 4.8s ease-in-out infinite;
 }
 .detail-poster .poster {
   border: 3px solid rgb(var(--outline));
@@ -184,7 +184,7 @@
   display: block;
   height: 100%;
   background: repeating-linear-gradient(45deg, rgb(var(--brand)) 0 8px, #7c9cff 8px 16px);
-  transition: width 0.4s var(--ease-out);
+  transition: width 0.3s var(--ease-out);
 }
 .my-rating {
   display: flex;
@@ -328,6 +328,7 @@
 .feeling-curve-svg {
   width: 100%;
   height: auto;
+  overflow: visible;
 }
 .feeling-curve-svg line {
   stroke: rgb(var(--line));
@@ -339,8 +340,6 @@
   stroke-width: 3;
   stroke-linejoin: round;
   stroke-linecap: round;
-  stroke-dasharray: 1200;
-  animation: line-draw 2s var(--ease-out) both;
 }
 .feel-dot {
   stroke: #1f2340;
@@ -385,7 +384,7 @@
   color: var(--on-sticker);
 }
 .episode-cell.is-next {
-  animation: next-pulse 1.6s infinite;
+  animation: next-pulse 1.6s 2;
 }
 .episode-cell.is-next:not(.feel-0, .feel-1, .feel-2, .feel-3, .feel-4) {
   background: rgb(var(--surface));
@@ -439,6 +438,113 @@
   transform: translateY(-4px) scale(1.1);
   outline: 3px solid rgb(var(--outline));
   outline-offset: 2px;
+}
+/* 曲线下面的快速记录 */
+.curve-record {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 2px dashed rgb(var(--line));
+  border-radius: 16px;
+}
+.curve-record-ep {
+  white-space: nowrap;
+}
+.curve-record-tray {
+  display: flex;
+  gap: 6px;
+}
+.curve-record-tray button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 62px;
+  padding: 6px 6px 5px;
+  border: 2px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: rgb(var(--ink));
+  font-size: 13px;
+  font-weight: 700;
+}
+.curve-record-tray button:not(:disabled):hover {
+  border-color: rgb(var(--line));
+}
+.curve-record-tray button[aria-pressed='true'] {
+  border-color: rgb(var(--outline));
+  color: var(--on-sticker);
+  font-weight: 900;
+}
+.curve-record-tray .feel-0 {
+  background: var(--awful-bg);
+}
+.curve-record-tray .feel-1 {
+  background: var(--weak-bg);
+}
+.curve-record-tray .feel-2 {
+  background: var(--fair-bg);
+}
+.curve-record-tray .feel-3 {
+  background: var(--good-bg);
+}
+.curve-record-tray .feel-4 {
+  background: var(--master-bg);
+}
+.curve-record-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.curve-record-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+  color: rgb(var(--muted));
+}
+.curve-record-hint[role='alert'] {
+  color: var(--danger);
+  font-weight: 700;
+}
+.feel-ghost path {
+  fill: none;
+  stroke: rgb(var(--muted));
+  stroke-width: 3;
+  stroke-dasharray: 5 7;
+  stroke-linecap: round;
+}
+.feel-ghost circle {
+  opacity: 0.6;
+}
+.feeling-curve-svg .feel-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@media (max-width: 760px) {
+  .curve-record {
+    padding: 10px;
+  }
+  .curve-record-tray {
+    order: 2;
+    width: 100%;
+    gap: 2px;
+  }
+  .curve-record-tray button {
+    flex: 1;
+    min-width: 0;
+    padding-inline: 2px;
+    font-size: 12px;
+  }
+  .curve-record-actions {
+    order: 3;
+  }
+  .curve-record-hint {
+    order: 4;
+  }
 }
 .episode-peek {
   display: flex;
@@ -503,7 +609,6 @@
 }
 .watch-toggle.checked {
   background: var(--green-soft);
-  animation: stamp 0.3s var(--ease-spring);
 }
 .watch-toggle:not(:disabled):hover {
   transform: scale(1.1) rotate(-6deg);

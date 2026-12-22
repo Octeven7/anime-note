@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pencil, Trash2, History, Download, EyeOff, Share2 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Feel } from './common';
 import { NoteBody } from '../Markdown';
 import { api, download, formatDate } from '../lib/api';
 import type { Note } from '../types';
+import { liftOff } from '../motion/core';
+import { logoMood } from '../motion/moods';
 import { noteTitle } from '../lib/noteTitle';
 import { useAccount } from './Account';
 import { BangumiReviewSync } from './BangumiReviewSync';
@@ -42,6 +44,7 @@ export function NoteCard({
   sceneImages?: boolean;
 }) {
   const account = useAccount();
+  const card = useRef<HTMLElement>(null);
   const images = useSceneImages(note, sceneImages);
   const shots = useMemo(
     () => arrangeShots(note.draft.scenes, images.data?.items ?? []),
@@ -75,6 +78,7 @@ export function NoteCard({
           body: { expectedVersion: note.version },
           accountId: account.accountId,
         });
+        liftOff(card.current?.closest('.note-index-row') ?? card.current);
         onDeleted?.();
       } else if (name === 'unpublish')
         await api(`/api/me/notes/${note.id}/unpublish`, {
@@ -93,6 +97,7 @@ export function NoteCard({
       onChanged();
     } catch (e) {
       setError((e as Error).message);
+      logoMood('bad');
     } finally {
       setBusy(false);
     }
@@ -115,7 +120,7 @@ export function NoteCard({
         ? { key: 'followers', label: '仅关注者可见' }
         : { key: 'private', label: '仅自己可见' };
   return (
-    <article className="history-item note-card">
+    <article className="history-item note-card" ref={card}>
       {!hideTitle && <h3 className="note-card-title">{noteTitle(note)}</h3>}
       <div className="note-metadata">
         <a href={`#/subject/${note.subjectId}`} className="note-subject">

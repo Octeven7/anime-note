@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
@@ -9,6 +9,7 @@ import { noteTitle } from './lib/noteTitle';
 import { useAccount, usePersonalScope } from './components/Account';
 import { QuickRecordDialog } from './components/QuickRecord';
 import { Onboarding } from './components/Onboarding';
+import { usePlaceholder, useReflow } from './motion/hooks';
 
 function NoteIndexRow({
   note,
@@ -98,6 +99,20 @@ export function NoteList({
     (signal, ctx) => api(`/api/me/notes?${params}`, { signal, accountId: ctx.accountId }),
     usePersonalScope(),
   );
+  const waiting = usePlaceholder(String(params), result);
+  // 删掉的那条马上从列表里拿走，后面的补上来；重新读到的列表里本来就没有它。
+  const [removed, setRemoved] = useState<string[]>([]);
+  const items = result.data?.items.filter((n) => !removed.includes(n.id)) ?? [];
+  const list = useRef<HTMLDivElement>(null);
+  useReflow(
+    list,
+    items.map((n) => n.id),
+    !waiting,
+  );
+  const deleted = (id: string) => {
+    setRemoved((ids) => [...ids, id]);
+    onDeleted?.(id);
+  };
   return (
     <>
       {searchable && (
@@ -125,35 +140,37 @@ export function NoteList({
       )}
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
-      ) : result.loading ? (
+      ) : waiting ? (
         <Skeleton />
-      ) : result.data?.items.length ? (
-        result.data.items.map((n) =>
-          compact ? (
-            <NoteIndexRow
-              key={n.id}
-              note={n}
-              revision={revision}
-              onEdit={onEdit}
-              onDeleted={() => onDeleted?.(n.id)}
-              onChanged={() => {
-                result.reload();
-                onChanged();
-              }}
-            />
-          ) : (
-            <NoteCard
-              key={n.id}
-              note={n}
-              onDeleted={() => onDeleted?.(n.id)}
-              onEdit={onEdit}
-              onChanged={() => {
-                result.reload();
-                onChanged();
-              }}
-            />
-          ),
-        )
+      ) : items.length ? (
+        <div className="note-list" ref={list}>
+          {items.map((n) =>
+            compact ? (
+              <NoteIndexRow
+                key={n.id}
+                note={n}
+                revision={revision}
+                onEdit={onEdit}
+                onDeleted={() => deleted(n.id)}
+                onChanged={() => {
+                  result.reload();
+                  onChanged();
+                }}
+              />
+            ) : (
+              <NoteCard
+                key={n.id}
+                note={n}
+                onDeleted={() => deleted(n.id)}
+                onEdit={onEdit}
+                onChanged={() => {
+                  result.reload();
+                  onChanged();
+                }}
+              />
+            ),
+          )}
+        </div>
       ) : compact ? (
         <p className="empty-index">
           {active
@@ -484,6 +501,7 @@ export default function NotesPage({
         : Promise.resolve({ items: [], total: 0, page: 1, limit: 24 }),
     usePersonalScope(),
   );
+  const waiting = usePlaceholder(`${mode}:${status}:${page}`, result);
   const counts = result.data?.counts;
   useEffect(() => {
     if (filter.status === null && !doingEmpty && counts && counts.doing === 0) setDoingEmpty(true);
@@ -541,7 +559,7 @@ export default function NotesPage({
           </div>
           {result.error ? (
             <ErrorNotice message={result.error} retry={result.reload} />
-          ) : result.loading ? (
+          ) : waiting ? (
             <PosterGridSkeleton className="shelf-grid" />
           ) : result.data?.items.length ? (
             <ShelfGrid items={result.data.items} onQuick={setQuick} />

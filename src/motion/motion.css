@@ -225,22 +225,22 @@
 /* 完结团子串 */
 .finish-card {
   position: fixed;
-  z-index: 40;
+  z-index: 61;
   left: 50%;
-  bottom: 28px;
-  translate: -50% 0;
+  top: 46%;
+  translate: -50% -50%;
   display: grid;
   justify-items: center;
   gap: 10px;
-  width: min(360px, calc(100% - 24px));
-  padding: 16px 20px 18px;
+  width: min(360px, calc(100% - 36px));
+  padding: 30px 20px 22px;
   background: rgb(var(--surface));
   border: 2px solid rgb(var(--outline));
   border-radius: 22px;
   box-shadow: 6px 6px 0 var(--shadow);
 }
 .finish-card svg.skewer {
-  width: 230px;
+  width: 260px;
   max-width: 100%;
   height: auto;
   overflow: visible;
@@ -256,6 +256,7 @@
   font-family: var(--font-display);
   font-size: 26px;
   line-height: 1.2;
+  text-align: center;
 }
 .finish-title small {
   display: block;
@@ -280,11 +281,6 @@
   border-radius: 50%;
   background: transparent;
   color: rgb(var(--ink));
-}
-@media (max-width: 760px) {
-  .finish-card {
-    bottom: calc(86px + env(safe-area-inset-bottom));
-  }
 }
 
 /* 昼夜：新颜色从按钮里漫开 */

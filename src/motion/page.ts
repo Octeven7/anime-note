@@ -63,6 +63,11 @@ interface Trip {
 let trip: Trip | null = null;
 export const finishTrip = () => trip?.finish();
 
+/** 每部番是从哪一页点进来的。只有回到那一页，海报才飞回去。 */
+const cameFrom = new Map<string, string>();
+/** 回程时列表数据没到，最多把海报拿在手里等这么久。 */
+const HOLD = 450;
+
 /** 换页：commit 里真正更新路由。 */
 export function changePage(
   from: string,
@@ -72,6 +77,7 @@ export function changePage(
 ) {
   const a = familyOf(from),
     b = familyOf(to);
+  if (isSubject(b) && !isSubject(a)) cameFrom.set(b, a);
   // 上一段还没播完就直接跳到它的终点，再从那里出发
   finishTrip();
   const main = document.getElementById('main');
@@ -117,7 +123,8 @@ function capture(main: HTMLElement, from: string, to: string) {
         ) ?? null;
       hero = posterIn(card);
     }
-  } else if (closing) hero = seen(main.querySelector<HTMLElement>('.detail-poster .poster'));
+  } else if (closing && cameFrom.get(from) === to)
+    hero = seen(main.querySelector<HTMLElement>('.detail-poster .poster'));
   const heroBox = hero?.getBoundingClientRect();
   const list = pieces(main).map((el) => ({ el, box: el.getBoundingClientRect() as Box }));
   document.body.append(stage);
@@ -237,7 +244,8 @@ function run(main: HTMLElement, s: NonNullable<ReturnType<typeof capture>>): Tri
       const home = [...main.querySelectorAll(link)]
         .map((l) => posterIn(l) ?? posterIn(l.closest('.airing-card,.shelf-card,.catalog-card')))
         .find((p) => p && inView(p.getBoundingClientRect()));
-      if (home && !main.querySelector('[aria-busy=true]')) {
+      const loading = !!main.querySelector('[aria-busy=true]');
+      if (home && !loading) {
         const own = home;
         own.classList.add('hero-home');
         stop(own.closest('.catalog-card,.airing-card,.shelf-card'));
@@ -245,8 +253,9 @@ function run(main: HTMLElement, s: NonNullable<ReturnType<typeof capture>>): Tri
           own.classList.remove('hero-home');
           landed();
         });
-      } else if (performance.now() - t0 < 700) timers.push(setTimeout(seek, 30));
-      else void play(src.el, [{ opacity: 1 }, { opacity: 0 }], 140, { fill: 'both' }).then(landed);
+      } else if (loading && performance.now() - t0 < HOLD) timers.push(setTimeout(seek, 30));
+      // 数据到了却没有这张卡片：不再停留，跟着旧页面一起消失
+      else void play(src.el, [{ opacity: 1 }, { opacity: 0 }], 120, { fill: 'both' }).then(landed);
     };
     seek();
   }

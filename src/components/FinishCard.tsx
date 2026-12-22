@@ -49,10 +49,10 @@ export function FinishCard({
     void play(
       el,
       [
-        { transform: 'translateY(30px) scale(.96)', opacity: 0 },
+        { transform: 'translateY(10px) scale(.88)', opacity: 0 },
         { transform: 'none', opacity: 1 },
       ],
-      200,
+      220,
     );
     void play(
       el.querySelector('.skewer-stick'),
@@ -99,12 +99,27 @@ export function FinishCard({
     const timer = setTimeout(() => close.current(), asked ? 1600 : 4500);
     return () => clearTimeout(timer);
   }, [ask, asked]);
+  // 卡片在屏幕中间，点旁边或按 Esc 就收起；不拦那次点击
+  useEffect(() => {
+    const outside = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) close.current();
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close.current();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, []);
   return (
     <div className="finish-card" ref={root} role="status">
-      <svg className="skewer" viewBox="0 0 330 96" aria-hidden="true">
+      <svg className="skewer" viewBox="0 8 330 62" aria-hidden="true">
         <path
           className="skewer-stick"
-          d="M14 58H312"
+          d="M14 45H312"
           stroke="#c99a5b"
           strokeWidth="7"
           strokeLinecap="round"

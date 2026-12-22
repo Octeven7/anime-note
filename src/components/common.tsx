@@ -1,6 +1,12 @@
 import { useEffect, useState, useRef } from 'react';
 import { fetchPoster, recordPosterMetric } from '../lib/posterClient';
-import { assignDefaultPoster, defaultPosterUri } from '../lib/defaultPosters';
+import {
+  assignDefaultPoster,
+  defaultPosterHtml,
+  rememberPosterSeed,
+  subjectDefaultPoster,
+  upcomingDefaultPosters,
+} from '../lib/defaultPosters';
 import { RefreshCw, LoaderCircle } from 'lucide-react';
 import { DangoLogo } from './Brand';
 import { Button } from './ui/button';
@@ -19,12 +25,15 @@ export function LoadingIndicator() {
 export function Poster({
   url,
   bangumiId,
+  subjectId,
   title = '',
   className = '',
   priority = false,
 }: {
   url?: string | null;
   bangumiId?: number;
+  /** 传入后，点进详情时占位海报与列表里是同一款 */
+  subjectId?: string;
   title?: string;
   className?: string;
   priority?: boolean;
@@ -143,35 +152,37 @@ export function Poster({
     };
   }, [src, visible, attempt, bangumiId]);
   const failed = ['none', 'forbidden', 'temporary', 'network_error'].includes(state);
-  // 加载快时只闪过骨架；超过半秒还没到，先换上默认海报，真海报到了再淡入盖住。
-  const [slow, setSlow] = useState(false);
+  // 第一帧就是团子海报；真海报淡入盖住之后，再撤掉垫底的那张。
+  const [covered, setCovered] = useState(false);
   useEffect(() => {
-    setSlow(false);
-    if (!src || !visible) return;
-    const timer = setTimeout(() => setSlow(true), 500);
+    setCovered(false);
+    if (!image) return;
+    const timer = setTimeout(() => setCovered(true), 400);
     return () => clearTimeout(timer);
-  }, [src, visible]);
-  const standIn = !src || failed || slow;
+  }, [image]);
   // 每次渲染都询问，让款式按页面顺序分配，而不是按加载失败的先后
   const scene = assignDefaultPoster(bangumiId || title || url || '');
+  if (subjectId && bangumiId) rememberPosterSeed(subjectId, bangumiId);
   return (
     <div
       ref={ref}
-      className={`poster ${className} ${src && !image && !failed ? 'poster-loading' : ''}`}
+      className={`poster ${className}`}
       data-poster-state={state}
       data-poster-id={bangumiId}
     >
-      {standIn && (
-        <img
+      {!(image && covered) && (
+        // 直接嵌入图形，和卡片同一帧画出来；用 <img> 会先空一下等解码。
+        <div
           className="poster-default"
-          src={defaultPosterUri(scene)}
-          alt={image ? '' : (title ? title + ' ' : '') + '默认海报'}
+          role="img"
+          aria-label={(title ? title + ' ' : '') + '默认海报'}
           aria-hidden={image ? true : undefined}
+          dangerouslySetInnerHTML={defaultPosterHtml(scene)}
         />
       )}
       {image ? (
         <img
-          className={slow ? 'poster-arrive' : undefined}
+          className="poster-arrive"
           src={image}
           alt={title ? title + ' 海报' : '番剧海报'}
           decoding="async"
@@ -197,6 +208,78 @@ export function Poster({
       ) : state === 'waiting' ? (
         <span className="sr-only">{seconds}秒后重试</span>
       ) : null}
+    </div>
+  );
+}
+
+/** 只有团子海报的占位，不请求真海报。 */
+function StandInPoster({ scene }: { scene: number }) {
+  return (
+    <div className="poster">
+      <div className="poster-default" dangerouslySetInnerHTML={defaultPosterHtml(scene)} />
+    </div>
+  );
+}
+/** 详情页资料没回来时的占位。 */
+export function DetailSkeleton({ subjectId }: { subjectId: string }) {
+  const [scene] = useState(() => subjectDefaultPoster(subjectId));
+  return (
+    <div className="detail-page" role="status" aria-label="正在加载" aria-busy="true">
+      <div className="detail-hero" aria-hidden="true">
+        <div className="detail-poster">
+          <span className="tape" />
+          <StandInPoster scene={scene} />
+        </div>
+        <div className="detail-info">
+          <span className="skeleton-line short" />
+          <span className="skeleton-line title" />
+          <span className="skeleton-line" />
+          <span className="skeleton-line short" />
+        </div>
+      </div>
+    </div>
+  );
+}
+/** 放送表的占位。 */
+export function AiringSkeleton() {
+  const [scenes] = useState(() => upcomingDefaultPosters(6));
+  return (
+    <div role="status" aria-label="正在加载" aria-busy="true" className="airing-grid">
+      {scenes.map((scene, n) => (
+        <div className="airing-card card card-shadow" aria-hidden="true" key={n}>
+          <div className="airing-poster">
+            <StandInPoster scene={scene} />
+          </div>
+          <div className="airing-info">
+            <span className="skeleton-line short" />
+            <span className="skeleton-line" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+/** 番剧列表的占位：数据没回来时，海报位先摆好团子海报。 */
+export function PosterGridSkeleton({ className = '' }: { className?: string }) {
+  const [scenes] = useState(() => upcomingDefaultPosters(15));
+  return (
+    <div
+      role="status"
+      aria-label="正在加载"
+      aria-busy="true"
+      className={`catalog-grid poster-grid-skeleton ${className}`}
+    >
+      {scenes.map((scene, n) => (
+        <div className="catalog-card" aria-hidden="true" key={n}>
+          <div className="catalog-poster">
+            <StandInPoster scene={scene} />
+          </div>
+          <div className="catalog-card-body">
+            <span className="skeleton-line" />
+            <span className="skeleton-line short" />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

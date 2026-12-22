@@ -791,32 +791,61 @@ export function defaultPosterIndex(seed: string | number) {
   return ((hash ^ (hash >>> 13)) >>> 0) % SCENES.length;
 }
 
+/** 直接嵌进页面使用，渐变编号带上款式，不同款同屏时不会互相串色 */
 export const defaultPosterSvg = (index: number) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400" width="600" height="800">${SCENES[index % SCENES.length]()}</svg>`;
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400" width="600" height="800">${SCENES[
+    index % SCENES.length
+  ]()
+    .replaceAll('id="s"', `id="dango-sky-${index}"`)
+    .replaceAll('url(#s)', `url(#dango-sky-${index})`)}</svg>`;
 
 /** 页面上挨着的 7 张不撞款：首选款刚用过就顺延。分好之后本次访问内不再变。 */
 const APART = 7;
 const assigned = new Map<string, number>();
 const recent: number[] = [];
+function pick(seed: string) {
+  let index = defaultPosterIndex(seed);
+  while (recent.includes(index)) index = (index + 1) % SCENES.length;
+  recent.push(index);
+  if (recent.length >= APART) recent.shift();
+  return index;
+}
+/**
+ * 列表数据还没回来时，先给占位卡片排好款式。
+ * 数据回来后，新番剧按顺序接手这些款式，画面不会从一张团子跳到另一张。
+ */
+const planned: number[] = [];
+let plans = 0;
+export function upcomingDefaultPosters(count: number) {
+  while (planned.length < count) planned.push(pick('plan' + plans++));
+  return planned.slice(0, count);
+}
 export function assignDefaultPoster(seed: string | number) {
   const key = String(seed);
   let index = assigned.get(key);
   if (index === undefined) {
-    index = defaultPosterIndex(key);
-    while (recent.includes(index)) index = (index + 1) % SCENES.length;
+    index = planned.shift() ?? pick(key);
     assigned.set(key, index);
-    recent.push(index);
-    if (recent.length >= APART) recent.shift();
   }
   return index;
 }
 
-const cache = new Map<number, string>();
-export function defaultPosterUri(index: number) {
-  let uri = cache.get(index);
-  if (!uri) {
-    uri = 'data:image/svg+xml,' + encodeURIComponent(defaultPosterSvg(index));
-    cache.set(index, uri);
+/** 从列表点进详情时，资料还没回来也能接着显示同一款团子海报 */
+const subjectSeeds = new Map<string, number>();
+export function rememberPosterSeed(subjectId: string, bangumiId: number) {
+  subjectSeeds.set(subjectId, bangumiId);
+}
+export function subjectDefaultPoster(subjectId: string) {
+  const seed = subjectSeeds.get(subjectId);
+  return seed === undefined ? upcomingDefaultPosters(1)[0] : assignDefaultPoster(seed);
+}
+
+const cache = new Map<number, { __html: string }>();
+export function defaultPosterHtml(index: number) {
+  let html = cache.get(index);
+  if (!html) {
+    html = { __html: defaultPosterSvg(index) };
+    cache.set(index, html);
   }
-  return uri;
+  return html;
 }

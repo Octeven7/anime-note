@@ -3,7 +3,7 @@ import { Search, ChevronDown, X, Plus, Minus, Tag, SlidersHorizontal } from 'luc
 import { api, useRemote } from './lib/api';
 import type { Page, Subject } from './types';
 import { Button } from './components/ui/button';
-import { Poster, Empty, ErrorNotice, Skeleton } from './components/common';
+import { Poster, Empty, ErrorNotice, PosterGridSkeleton } from './components/common';
 import { stepYear, scoreRangeError } from './lib/catalogFilters';
 import { isNoiseTag } from './components/tags';
 import { readCatalogPreview, saveCatalogPreview } from './lib/catalogPreview';
@@ -55,6 +55,7 @@ export function SubjectGrid({ items }: { items: GridSubject[] }) {
             <Poster
               url={s.image_url}
               bangumiId={s.bangumi_id}
+              subjectId={s.id}
               title={s.name_cn || s.name}
               priority={index < 5}
             />
@@ -691,7 +692,7 @@ export default function Catalog({
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
       ) : result.loading && !visiblePage ? (
-        <Skeleton />
+        <PosterGridSkeleton />
       ) : visiblePage?.items.length ? (
         <>
           <SubjectGrid items={visiblePage.items} />

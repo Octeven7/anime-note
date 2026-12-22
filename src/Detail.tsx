@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { api, useRemote, formatDate, isApiCode } from './lib/api';
 import { Button } from './components/ui/button';
-import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
+import { Poster, Feel, Empty, ErrorNotice, DetailSkeleton } from './components/common';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
@@ -220,7 +220,7 @@ export default function Detail({
     }
   }
 
-  if (detail.loading) return <Skeleton />;
+  if (detail.loading) return <DetailSkeleton subjectId={id} />;
   if (detail.error) return <ErrorNotice message={detail.error} retry={detail.reload} />;
   if (!s) return null;
   if (s.restricted)

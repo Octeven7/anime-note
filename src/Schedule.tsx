@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, PenLine, RefreshCw } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { slotInZone } from './lib/calendar';
-import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
+import { Poster, Feel, Empty, ErrorNotice, AiringSkeleton } from './components/common';
 import { Button } from './components/ui/button';
 import { useAccount } from './components/Account';
 import { Dropdown } from './components/Dropdown';
@@ -258,7 +258,7 @@ export default function Schedule({
       {remote.error ? (
         <ErrorNotice message={remote.error} retry={remote.reload} />
       ) : remote.loading ? (
-        <Skeleton />
+        <AiringSkeleton />
       ) : selected === otherTab ? (
         <section id="schedule-day" role="tabpanel" aria-labelledby={`weekday-${otherTab}`}>
           {releasesBySubject.size ? (
@@ -322,7 +322,12 @@ export default function Schedule({
                 className="airing-poster"
                 aria-label={`打开 ${item.title}`}
               >
-                <Poster url={item.image} bangumiId={item.bangumiId} title={item.title} />
+                <Poster
+                  url={item.image}
+                  bangumiId={item.bangumiId}
+                  subjectId={item.id}
+                  title={item.title}
+                />
               </a>
               <div className="airing-info">
                 <div className="airing-top">

@@ -4,7 +4,9 @@ import {
   DEFAULT_POSTER_COUNT,
   defaultPosterIndex,
   defaultPosterSvg,
-  defaultPosterUri,
+  rememberPosterSeed,
+  subjectDefaultPoster,
+  upcomingDefaultPosters,
 } from './defaultPosters';
 
 it('同一部番剧固定一张，不同番剧会用到全部款式', () => {
@@ -28,6 +30,24 @@ it('每张都是格式正确、不引用外部资源的 SVG', () => {
   }
 });
 
-it('没有编号和标题时也能给出海报', () => {
-  expect(defaultPosterUri(assignDefaultPoster(''))).toMatch(/^data:image\/svg\+xml,/);
+it('嵌进同一页面时，不同款的渐变编号不重复', () => {
+  const ids = Array.from({ length: DEFAULT_POSTER_COUNT }, (_, i) =>
+    [...defaultPosterSvg(i).matchAll(/id="([^"]+)"/g)].map((m) => m[1]),
+  ).flat();
+  expect(new Set(ids).size).toBe(ids.length);
+  for (let i = 0; i < DEFAULT_POSTER_COUNT; i++) {
+    const svg = defaultPosterSvg(i);
+    for (const [, ref] of svg.matchAll(/url\(#([^)]+)\)/g)) expect(svg).toContain(`id="${ref}"`);
+  }
+});
+
+it('占位卡片的款式由随后加载的番剧按顺序接手', () => {
+  const plan = upcomingDefaultPosters(10);
+  expect(upcomingDefaultPosters(10)).toEqual(plan);
+  expect(Array.from({ length: 10 }, (_, i) => assignDefaultPoster('late' + i))).toEqual(plan);
+});
+
+it('从列表点进详情，占位海报是同一款', () => {
+  rememberPosterSeed('subject_x', 4242);
+  expect(subjectDefaultPoster('subject_x')).toBe(assignDefaultPoster(4242));
 });

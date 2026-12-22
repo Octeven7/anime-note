@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
-import { Empty, ErrorNotice, Skeleton, Poster } from './components/common';
+import { Empty, ErrorNotice, Skeleton, Poster, PosterGridSkeleton } from './components/common';
 import { NoteCard } from './components/NoteCard';
 import type { Page, Subject, Note } from './types';
 import { noteTitle } from './lib/noteTitle';
@@ -391,6 +391,7 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
               <Poster
                 url={s.image_url}
                 bangumiId={s.bangumi_id}
+                subjectId={s.id}
                 title={title}
                 priority={index < 5}
               />
@@ -542,7 +543,7 @@ export default function NotesPage({
           {result.error ? (
             <ErrorNotice message={result.error} retry={result.reload} />
           ) : result.loading ? (
-            <Skeleton />
+            <PosterGridSkeleton className="shelf-grid" />
           ) : result.data?.items.length ? (
             <ShelfGrid items={result.data.items} onQuick={setQuick} />
           ) : !status && result.data?.total === 0 ? (

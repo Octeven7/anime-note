@@ -105,10 +105,16 @@
   display: flex;
   gap: 16px;
   padding: 14px;
-  animation: pop-in 0.35s var(--ease-out) both;
+  animation: card-settle 0.35s var(--ease-out) both;
   transition:
     transform 0.25s,
     box-shadow 0.25s;
+}
+/* 只位移不变透明，占位海报换成真卡片时不会闪空 */
+@keyframes card-settle {
+  from {
+    transform: translateY(8px);
+  }
 }
 .airing-card:hover {
   transform: translateY(-4px);

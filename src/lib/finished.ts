@@ -1,22 +1,26 @@
 import type { Episode, Subject } from '../types';
 
+/** 资料里的播出日期是日本日期，所以「今天」也按日本算，免得在别的时区晚一天。 */
+const inJapan = (d: Date) => d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+
 /**
- * 这部番的最后一话。章节还没收全时返回 null，免得把最新一话当成最后一话。
- * 看没看完只认这一话：中间跳过、没标记的不影响；也不看播出日期，
- * 资料里的日期常和实际差一天，能记下最后一话就说明已经看到了。
+ * 这部番已经播出的最后一话。章节还没收全，或最后一话还没播时返回 null，
+ * 免得追平了就当成看完。中间跳过、没标记的话不影响。
  */
-export function finalEpisode<T extends Pick<Episode, 'id'>>(
+export function finalEpisode<T extends Pick<Episode, 'id' | 'air_date'>>(
   subject: Pick<Subject, 'totalEpisodes' | 'air_date'>,
   main: T[],
   today = new Date(),
 ): T | null {
   const last = main[main.length - 1];
   if (!last) return null;
-  if (subject.totalEpisodes) return main.length >= subject.totalEpisodes ? last : null;
-  // 不知道总话数：开播满一年才当作章节已经收全
+  const total = subject.totalEpisodes;
+  if (total && main.length < total) return null;
+  if (total && last.air_date) return last.air_date <= inJapan(today) ? last : null;
+  // 不知道总话数，或老番缺单集日期：开播满一年才当作已经播完
   const year = new Date(today);
   year.setFullYear(year.getFullYear() - 1);
-  return subject.air_date && subject.air_date <= year.toLocaleDateString('sv-SE') ? last : null;
+  return subject.air_date && subject.air_date <= inJapan(year) ? last : null;
 }
 
 export interface FinalState {

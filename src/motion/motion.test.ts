@@ -63,11 +63,26 @@ describe('曲线新点', () => {
 
 describe('看完的判断', () => {
   const today = new Date('2026-06-01T12:00:00');
-  const eps = [{ id: 'e0' }, { id: 'e1' }];
+  const eps = [
+    { id: 'e0', air_date: null },
+    { id: 'e1', air_date: '2026-05-01' },
+  ];
+  const undated = eps.map((e) => ({ ...e, air_date: null }));
   it('章节收全时认最后一话，没收全不算', () => {
-    expect(finalEpisode({ totalEpisodes: 2, air_date: '2026-04-01' }, eps)?.id).toBe('e1');
-    expect(finalEpisode({ totalEpisodes: 12, air_date: '2026-04-01' }, eps)).toBeNull();
+    expect(finalEpisode({ totalEpisodes: 2, air_date: '2026-04-01' }, eps, today)?.id).toBe('e1');
+    expect(finalEpisode({ totalEpisodes: 12, air_date: '2026-04-01' }, eps, today)).toBeNull();
     expect(finalEpisode({ totalEpisodes: 2, air_date: null }, [])).toBeNull();
+  });
+  it('最后一话播出当天起才算，按日本日期', () => {
+    const show = { totalEpisodes: 2, air_date: '2026-04-01' };
+    expect(finalEpisode(show, eps, new Date('2026-04-30T14:59:00Z'))).toBeNull();
+    expect(finalEpisode(show, eps, new Date('2026-04-30T15:01:00Z'))?.id).toBe('e1');
+  });
+  it('缺单集日期时，开播满一年才算播完', () => {
+    expect(finalEpisode({ totalEpisodes: 2, air_date: '2026-04-01' }, undated, today)).toBeNull();
+    expect(finalEpisode({ totalEpisodes: 2, air_date: '2010-04-01' }, undated, today)?.id).toBe(
+      'e1',
+    );
   });
   it('总话数未知时，开播满一年才算收全', () => {
     expect(finalEpisode({ totalEpisodes: null, air_date: '2026-04-01' }, eps, today)).toBeNull();

@@ -256,28 +256,46 @@ function draftDirty() {
 async function saveDraft({ quiet } = {}) {
   const d = ui.draft;
   if (!d) return true;
+  // Blur, Enter and a new capture can all be waiting for the same local write.
+  if (d.writing) return d.writing;
   if (!draftDirty()) {
     ui.draft = null;
     S.toDock('record-done');
     return true;
   }
-  const sec = parseClock(d.time);
-  if (sec == null) {
-    toast('时间写成 12:34 这样', true);
-    return false;
-  }
-  const text = d.text.trim();
-  const time = d.time;
-  await S.editRow(d.batch, d.row, sec, text);
-  // IndexedDB commits before the async state reload. Never rebuild the editor
-  // from the old row in that gap: the next capture would save it over this edit.
-  const row = data.batches.find((b) => b.id === d.batch)?.rows.find((r) => r.id === d.row);
-  if (row) Object.assign(row, { seconds: sec, text });
-  if (ui.draft === d && (d.text.trim() !== text || d.time !== time)) return saveDraft({ quiet });
-  if (ui.draft === d) ui.draft = null;
-  S.toDock('record-done');
-  if (!quiet) toast('存好了');
-  return true;
+  d.writing = (async () => {
+    while (ui.draft === d) {
+      const time = d.time;
+      const sec = parseClock(time);
+      if (sec == null) {
+        toast('时间写成 12:34 这样', true);
+        return false;
+      }
+      const text = d.text.trim();
+      await S.editRow(d.batch, d.row, sec, text);
+      // IndexedDB commits before the async state reload. Keep the rendered row current.
+      const row = data.batches.find((b) => b.id === d.batch)?.rows.find((r) => r.id === d.row);
+      if (row) Object.assign(row, { seconds: sec, text });
+      if (ui.draft !== d) return true;
+      if (d.text.trim() !== text || d.time !== time) continue;
+      ui.draft = null;
+      S.toDock('record-done');
+      if (!quiet) toast('存好了');
+      return true;
+    }
+    return true;
+  })()
+    .catch((e) => {
+      if (ui.mini && ui.strip?.row === d.row && ui.draft === d) {
+        d.error = '未能保存，请按 Enter 重试';
+        render();
+      }
+      throw e;
+    })
+    .finally(() => {
+      delete d.writing;
+    });
+  return d.writing;
 }
 function giveBackFocus() {
   if (!ui.returnFocus) return;
@@ -313,7 +331,13 @@ function render() {
     key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
   const scroll = app.querySelector('.shots')?.scrollTop;
   document.documentElement.classList.toggle('mini-mode', ui.mini);
-  app.replaceChildren(ui.mini ? miniView() : mainView());
+  // Replacing a focused input also fires blur. It is not a request to save.
+  render.replacing = true;
+  try {
+    app.replaceChildren(ui.mini ? miniView() : mainView());
+  } finally {
+    render.replacing = false;
+  }
   for (const [key, img] of frames) if (!img.isConnected) frames.delete(key);
   ui.fresh.clear();
   if (scroll) {
@@ -1579,18 +1603,18 @@ function miniStrip() {
   const row = found?.rows.find((r) => r.id === ui.strip.row);
   if (!row) return null;
   const d = draftFor(found, row);
-  const done = async (save) => {
+  const done = async (close) => {
     clearTimeout(miniStrip.t);
     try {
-      if (save) await saveDraft({ quiet: true });
-      else ui.draft = null;
+      if (!(await saveDraft({ quiet: true }))) return;
     } catch (e) {
-      return toast(e.message, true);
+      if (!ui.mini) toast(e.message, true);
+      return;
     }
     if (ui.strip?.row !== row.id) return;
-    ui.strip = null;
+    if (close) ui.strip = null;
     render();
-    giveBackFocus();
+    if (close) giveBackFocus();
   };
   return h(
     'section',
@@ -1603,7 +1627,7 @@ function miniStrip() {
     ),
     h(
       'label',
-      { style: 'flex:1;min-width:0;display:flex' },
+      { style: 'flex:1;min-width:0;display:flex;flex-direction:column' },
       h('span', { class: 'sr' }, '名场面描述'),
       h('input', {
         key: 'strip',
@@ -1620,9 +1644,10 @@ function miniStrip() {
           if (e.key === 'Escape') done(true);
         },
         onblur: () => {
-          if (draftDirty()) void saveDraft({ quiet: true }).catch(() => {});
+          if (!render.replacing && ui.draft === d && draftDirty()) void done(false);
         },
       }),
+      d.error ? h('small', { role: 'alert', style: 'color:var(--danger)' }, d.error) : null,
     ),
     h(
       'button',
@@ -1669,7 +1694,7 @@ window.DangoUI = {
     if (ui.alert?.kind === 'capture' || ui.alert?.kind === 'limit') ui.alert = null;
     if (!row.image) ui.alert = ALERTS.capture();
     await refresh();
-    if (draftDirty() && !(await saveDraft({ quiet: true }))) return;
+    if ((ui.draft?.writing || draftDirty()) && !(await saveDraft({ quiet: true }))) return;
     if (focus) {
       if (!ui.mini) {
         ui.sel = row.id;
@@ -1702,7 +1727,7 @@ window.DangoUI = {
   },
   /** 当前正在编辑这批里的文字：片尾时先不自动同步。 */
   editing(batchId) {
-    return ui.draft?.batch === batchId && draftDirty();
+    return ui.draft?.batch === batchId && (!!ui.draft.writing || draftDirty());
   },
   limit(mode) {
     if (mode === 'blocked') setAlert(ALERTS.limit());

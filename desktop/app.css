@@ -1112,7 +1112,8 @@ html.mini-mode body {
   padding: 0 5px;
 }
 .strip input {
-  flex: 1;
+  flex: none;
+  width: 100%;
   min-width: 0;
   height: 38px;
   padding: 0 10px;

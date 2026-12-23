@@ -112,6 +112,7 @@ export async function laboratory(t, browser, bundle, { invite = false } = {}) {
         '<script src="worker.js"></script><script src="parser.js"></script>' +
         '<script src="dock.js"></script><script src="capture.js"></script></body></html>';
     else if (path === '/desktop/shared.js') body = shared;
+    else if (path === '/desktop/repair.js') body = source('companion/repair.js');
     else if (/^\/(desktop|companion)\/[\w-]+\.(js|css|html)$/.test(path))
       body = source(path.slice(1));
     // The panel hash changes on each mark. In production capture.js runs on a different, stable player URL.

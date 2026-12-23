@@ -740,6 +740,25 @@ kbd {
   color: var(--muted);
 }
 
+.repair-times {
+  width: min(360px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
+  padding: 18px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 2px solid var(--line);
+  border-radius: 16px;
+}
+.repair-times::backdrop {
+  background: rgb(14 20 46 / 0.5);
+}
+.repair-times h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.repair-times [role='alert'] {
+  color: var(--danger);
+}
 .queue {
   right: 14px;
   bottom: 76px;

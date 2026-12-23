@@ -707,19 +707,35 @@ function finishedBlock(cur) {
   ];
 }
 
-// 状态 6：已上传，等网页保存
+// 状态 6：本机已封存，只有收到回执后才能确认网页已接收。
 function savingBlock(cur) {
   const work = workOf(cur.binding) || { title: cur.meta?.title || '这批记录' };
   const n = cur.rows.length;
+  if (S.needsTimeRepair(cur))
+    return [
+      nowCard({
+        eyebrow: '时间超出范围',
+        work,
+        foot: tally(cur, n + ' 张保存在本机', '修正时间后可重新同步', 'wait'),
+      }),
+      primary('修正时间', () => repairTimes(cur)),
+    ];
   return [
     nowCard({
-      eyebrow: '等你保存',
+      eyebrow: cur.receipt ? '等你保存' : '未收到回执',
       work,
       foot: cur.receipt
         ? tally(cur, `${n} 张已经传到网页`, '在网页点「保存记录」后，这里会自动清掉', 'wait')
-        : tally(cur, `${n} 张正在导入网页`, '网页打开后会导入这一集的草稿', 'wait'),
+        : tally(
+            cur,
+            `${n} 张保存在本机`,
+            cur.binding ? '若网页没有收到记录，请重试同步' : '请先选好这一集',
+            'wait',
+          ),
     }),
-    primary('去网页保存 ↗', () => finish(cur)),
+    cur.receipt || cur.binding
+      ? primary(cur.receipt ? '去网页保存 ↗' : '重试同步', () => finish(cur))
+      : primary('选集', () => openPick(cur.id, cur.meta?.title, cur.meta?.episode), 'search'),
   ];
 }
 
@@ -930,13 +946,15 @@ function batchItem(b) {
     ? `${work.title}${work.episode ? ' · ' + work.episode : ''}`
     : b.meta?.title || '未识别的视频';
   const finishing = ui.busy === 'finish:' + b.id;
-  const [state, tone, label, run] = b.receipt
-    ? ['等网页保存', 'wait', '去保存', () => finish(b)]
-    : b.sealed
-      ? ['正在导入', 'wait', '打开', () => finish(b)]
+  const [state, tone, label, run] = S.needsTimeRepair(b)
+    ? ['时间超出范围', 'need', '修正时间', () => repairTimes(b)]
+    : b.receipt
+      ? ['等网页保存', 'wait', '去保存', () => finish(b)]
       : !b.binding
         ? ['还没选集', 'need', '选集', () => openPick(b.id, b.meta?.title, b.meta?.episode)]
-        : ['还没同步', '', finishing ? '同步中…' : '同步', () => finish(b)];
+        : b.sealed
+          ? ['未收到回执', 'wait', '重试同步', () => finish(b)]
+          : ['还没同步', '', finishing ? '同步中…' : '同步', () => finish(b)];
   return h(
     'li',
     { class: 'batch' },

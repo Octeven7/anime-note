@@ -32,6 +32,11 @@ function keepAccount(batch, account) {
   if (batch.binding) batch.binding.account = account;
   else batch.owner = account;
 }
+const validSeconds = (n) => Number.isInteger(n) && n >= 0 && n <= 359999;
+function checkTimes(batch) {
+  if (batch.rows.some((row) => !validSeconds(row.seconds)))
+    throw Error('请先在「待同步」里修正时间，再重试同步。');
+}
 async function openBatch(id, active = true) {
   const batch = await get('batch:' + id);
   if (!batch) throw Error('这批记录已同步');
@@ -44,6 +49,7 @@ async function openBatch(id, active = true) {
   await store.set({ ['batch:' + id]: batch });
   if (Number.isInteger(batch.tab))
     void chrome.tabs.sendMessage(batch.tab, { type: 'sealed', id }).catch(() => {});
+  checkTimes(batch);
   if (!batch.binding) {
     if (Number.isInteger(batch.tab))
       await chrome.action.setBadgeText({ tabId: batch.tab, text: '…' }).catch(() => {});
@@ -159,6 +165,37 @@ async function run(msg, sender) {
   const popup = ['popup.html', 'panel.html'].some((p) => page === chrome.runtime.getURL(p));
   const id = String(msg.id || ''),
     key = 'batch:' + id;
+  // Legacy rows rejected before server import can be corrected without
+  // reopening the batch, changing ownership, or issuing another batch ID.
+  if (msg.type === 'repairTimes') {
+    if (!popup || !uuid.test(id)) throw Error('请从待同步列表操作');
+    const batch = await get(key);
+    if (
+      !batch?.sealed ||
+      batch.receipt ||
+      batch.site !== syncOrigin ||
+      new Set(batchAccounts(batch)).size > 1
+    )
+      throw Error('这批记录不能修改，请重新检查待同步列表');
+    const rows = batch.rows.filter((row) => !validSeconds(row.seconds));
+    if (!rows.length || !Array.isArray(msg.changes) || rows.length !== msg.changes.length)
+      throw Error('记录有变化，请重新打开待同步列表');
+    for (const [i, row] of rows.entries()) {
+      const change = msg.changes[i];
+      if (
+        !row.id ||
+        row.id !== change?.mark ||
+        row.seconds !== change.previous ||
+        !validSeconds(change.seconds)
+      )
+        throw Error('请重新核对要修正的时间');
+    }
+    rows.forEach((row, i) => {
+      row.seconds = msg.changes[i].seconds;
+    });
+    await store.set({ [key]: batch });
+    return {};
+  }
   if (msg.type === 'prepare' && sender.tab && sender.frameId === 0) {
     const site = new URL(sender.url).origin,
       b = msg.binding;
@@ -403,6 +440,7 @@ async function run(msg, sender) {
     const owners = batchAccounts(batch);
     if (owners.some((owner) => owner !== msg.account))
       throw Error('请切回这批记录原来的账号，刷新后重试。');
+    if (!batch.receipt) checkTimes(batch);
     if (!owners.length) {
       if (msg.type !== 'read') throw Error('请先用原账号打开这批记录。');
       keepAccount(batch, msg.account);

@@ -1047,17 +1047,20 @@ function queuePop() {
           data.batches.map((b, i) => {
             const bound = !!(b.binding?.subjectId && b.binding?.episodeId);
             const name = bound ? b.binding.label : b.meta?.title || '';
+            const repair = S.needsTimeRepair(b);
             const meta = [
               `${b.rows.length} 个`,
               syncing.has(b.id)
                 ? '正在同步'
-                : b.receipt
-                  ? '草稿已收到，等网页保存'
-                  : b.sealed
-                    ? '未收到回执，保留在本机'
-                    : b === cur
-                      ? '正在记'
-                      : '',
+                : repair
+                  ? '时间超出范围，保留在本机'
+                  : b.receipt
+                    ? '草稿已收到，等网页保存'
+                    : b.sealed
+                      ? '未收到回执，保留在本机'
+                      : b === cur
+                        ? '正在记'
+                        : '',
             ]
               .filter(Boolean)
               .join(' · ');
@@ -1095,38 +1098,49 @@ function queuePop() {
                 : [
                     syncing.has(b.id)
                       ? '正在同步'
-                      : b.receipt
+                      : repair
                         ? h(
                             'button',
                             {
                               type: 'button',
-                              class: 'btn sm primary',
+                              class: 'btn sm yellow',
                               disabled: !!ui.busy,
-                              onclick: () => finishBatch(b),
+                              onclick: () => repairTimes(b),
                             },
-                            '去保存 ↗',
+                            '修正时间',
                           )
-                        : bound
+                        : b.receipt
                           ? h(
                               'button',
                               {
                                 type: 'button',
-                                class: 'btn sm yellow',
+                                class: 'btn sm primary',
                                 disabled: !!ui.busy,
                                 onclick: () => finishBatch(b),
                               },
-                              b.sealed ? '重试上传' : '同步',
+                              '去保存 ↗',
                             )
-                          : h(
-                              'button',
-                              {
-                                type: 'button',
-                                class: 'btn sm',
-                                disabled: !!ui.busy,
-                                onclick: () => openMatch(b.id),
-                              },
-                              '选集',
-                            ),
+                          : bound
+                            ? h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  class: 'btn sm yellow',
+                                  disabled: !!ui.busy,
+                                  onclick: () => finishBatch(b),
+                                },
+                                b.sealed ? '重试上传' : '同步',
+                              )
+                            : h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  class: 'btn sm',
+                                  disabled: !!ui.busy,
+                                  onclick: () => openMatch(b.id),
+                                },
+                                '选集',
+                              ),
                     h(
                       'button',
                       {

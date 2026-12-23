@@ -721,7 +721,10 @@ for (const plugin of [false, true]) {
     assert.deepEqual(await stored(), expected);
     await queue.click();
     assert.equal(await repair.count(), 0);
-    await client.getByRole('button', { name: plugin ? '打开' : '重试上传', exact: true }).click();
+    if (plugin) assert.equal(await client.getByText('未收到回执', { exact: true }).count(), 1);
+    await client
+      .getByRole('button', { name: plugin ? '重试同步' : '重试上传', exact: true })
+      .click();
     const page = await site(plugin);
     const fields = page.locator('.scene-editor input[aria-label$="描述"]');
     await fields.first().waitFor();
@@ -740,6 +743,47 @@ for (const plugin of [false, true]) {
       companionImages(db, LOCAL_USER_ID, noteId).map((i) => i.image),
       original.rows.map((r) => r.image),
     );
+    assert.deepEqual(errors, []);
+  });
+
+  test(title + ' · 旧入口重试不上传，两次修正只有第一次能写入', async (t) => {
+    const lab = await laboratory(t, browser, bundle);
+    const { client, uploads, errors } = lab;
+    const original = await legacyTimes(lab, plugin);
+    const replies = await client.evaluate(
+      async ({ plugin, batch }) => {
+        const { id, rows } = batch;
+        if (plugin) {
+          const open = await chrome.runtime.sendMessage({ type: 'open', id });
+          const read = await window.dispatchToWorker(
+            { type: 'read', id, account: 'local' },
+            {
+              tab: { id: 2 },
+              frameId: 0,
+              url: location.origin + '/#/subject/' + batch.binding.subjectId + '?watchBatch=' + id,
+            },
+          );
+          if (!open.error?.includes('修正时间') || !read.error?.includes('修正时间') || read.batch)
+            throw Error('旧网页仍能拿到无效记录');
+        } else await syncBatch(id);
+        const submit = (seconds) => {
+          const changes = [rows[0], rows[2]].map((row) => ({
+            mark: row.id,
+            previous: row.seconds,
+            seconds,
+          }));
+          const msg = { type: 'repairTimes', id, changes };
+          return plugin ? chrome.runtime.sendMessage(msg) : dispatch(msg);
+        };
+        return Promise.all([submit(0), submit(5)]);
+      },
+      { plugin, batch: original },
+    );
+    assert.ok(replies[0].ok && replies[1].error);
+    original.rows[0].seconds = original.rows[2].seconds = 0;
+    assert.deepEqual(await client.evaluate(() => window.batches()), [original]);
+    assert.deepEqual(uploads, []);
+    assert.equal(await client.evaluate(() => window.opened.length), 0);
     assert.deepEqual(errors, []);
   });
 

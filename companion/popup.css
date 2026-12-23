@@ -1094,6 +1094,13 @@ kbd {
 .batch-limit > .btn {
   width: 100%;
 }
+.repair-times .time-input {
+  width: 90px;
+  height: 32px;
+}
+.repair-times [role='alert'] {
+  color: var(--danger);
+}
 .row {
   display: flex;
   gap: 8px;

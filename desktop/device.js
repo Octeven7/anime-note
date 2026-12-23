@@ -215,6 +215,12 @@ async function syncBatch(id, auto = false) {
     });
     let receipt = b.receipt;
     if (!receipt) {
+      if (
+        b.rows.some(
+          (row) => !Number.isInteger(row.seconds) || row.seconds < 0 || row.seconds > 359999,
+        )
+      )
+        throw Error('请先在「待同步」里修正时间，再重试同步。');
       toast('正在上传，仍可继续截图');
       const { subjectId, episodeId } = b.binding;
       const r = await device('upload', {

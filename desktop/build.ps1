@@ -20,6 +20,7 @@ Copy-Item "$sdk/lib/net462/Microsoft.Web.WebView2.Core.dll","$sdk/lib/net462/Mic
 Remove-Item "$out/ui/popup.css","$out/ui/popup.js","$out/ui/view.js" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$out/ui/dango" | Out-Null
 Copy-Item ../companion/icons/dango-128.png,index.html,app.css,app.js,desktop.js,device.js,filename.js "$out/ui"
+Copy-Item ../companion/repair.js "$out/ui"
 Copy-Item ../docs/brand/dango-family/svg/*.svg "$out/ui/dango"
 # Scope extension globals to this adapter. Leave the Chrome distribution untouched.
 $worker = Get-Content ../companion/worker.js -Raw -Encoding UTF8

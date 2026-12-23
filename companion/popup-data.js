@@ -313,12 +313,23 @@
     };
   }
 
+  const invalidTime = (row) =>
+    !Number.isInteger(row.seconds) || row.seconds < 0 || row.seconds > 359999;
   window.DangoSource = {
     mode: live ? 'live' : 'mock',
     /** 直接打开 HTML 时供原型预览。 */
     catalogMock: !live,
     async state() {
       return live ? liveState() : structuredClone(mock);
+    },
+    invalidTime,
+    needsTimeRepair(batch) {
+      return (
+        batch.site === syncOrigin && batch.sealed && !batch.receipt && batch.rows.some(invalidTime)
+      );
+    },
+    repairTimes(id, changes) {
+      return send('repairTimes', { id, changes });
     },
     onChange(fn) {
       listeners.add(fn);

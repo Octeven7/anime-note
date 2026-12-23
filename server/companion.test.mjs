@@ -305,13 +305,13 @@ test('陪看选择跟随当前播放，回首页保留批次，失效手记链�
       id: priorId,
       playback,
       meta: { title: '当前视频' },
-      row: { id: 'before-selection' },
+      row: { id: 'before-selection', seconds: 12, text: '' },
     },
     source,
   );
   const site = 'https://dangonote.com';
   await local.set({ site: 'http://127.0.0.1:5173' });
-  const legacy = { tab: tab.id, site, rows: [{ id: 'legacy' }] };
+  const legacy = { tab: tab.id, site, rows: [{ id: 'legacy', seconds: 0, text: '' }] };
   await local.set({
     'batch:old-current': { ...legacy, meta: { key: 'fixture/current-part' } },
     'batch:other-part': { ...legacy, meta: { key: 'fixture/other-part' } },

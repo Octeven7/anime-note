@@ -230,6 +230,49 @@ test('EXT-05 片尾浮窗中文输入法取消选词时不收起，非法时间�
   assert.equal(batch.rows[0].text, '');
   assert.deepEqual(errors, []);
 });
+test('EXT-05 片尾浮窗关闭时慢写，继续打字再截图不能串帧或提前同步', async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await input.fill('第一稿');
+  await panel.evaluate(() => {
+    const edit = DangoSource.editRow;
+    DangoSource.editRow = async (...args) => {
+      DangoSource.editRow = edit;
+      await new Promise((resolve) => (window.resumeEdit = resolve));
+      return edit(...args);
+    };
+  });
+  await client.getByRole('button', { name: '关闭浮窗' }).click();
+  await panel.waitForFunction(() => !!window.resumeEdit);
+  await input.fill('第一帧的最终稿');
+  await client.evaluate(() => window.shoot(22, 'blue'));
+  const [batch] = await client.evaluate(() => window.batches());
+  const second = batch.rows[1].id;
+  await panel.waitForFunction(
+    (id) => new URLSearchParams(location.hash.slice(1)).get('record') === id,
+    batch.id + ':' + second,
+  );
+  await client.evaluate(() => document.querySelector('video').dispatchEvent(new Event('ended')));
+  await panel.evaluate(() => window.resumeEdit());
+  await panel.waitForFunction((id) => ui.record?.row === id && !!ui.recordDraft, second);
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await client.evaluate(() => window.opened.length), 0);
+  await input.fill('新一帧');
+  await input.press('Escape');
+  await client.waitForFunction(() => window.opened.length > 0);
+  const [saved] = await client.evaluate(() => window.batches());
+  assert.deepEqual(
+    saved.rows.map((r) => [r.seconds, r.text]),
+    [
+      [11, '第一帧的最终稿'],
+      [22, '新一帧'],
+    ],
+  );
+  assert.equal(await client.evaluate(() => window.opened.length), 1);
+  assert.deepEqual(errors, []);
+});
+
 test('EXT-05 片尾浮窗上一帧的迟到关闭通知不影响新一帧', async (t) => {
   const { client, dock, errors } = await laboratory(t, browser, bundle);
   const panel = await dock();

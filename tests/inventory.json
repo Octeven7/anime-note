@@ -69,5 +69,5 @@
   "src/lib/validation.test.ts": 8,
   "src/lib/version.test.ts": 2,
   "src/motion/motion.test.ts": 14,
-  "tests/companion-flow.test.mjs": 15
+  "tests/companion-flow.test.mjs": 22
 }

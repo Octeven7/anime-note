@@ -250,8 +250,13 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
       height = Math.max(120, Math.min(2000, Math.ceil(m.height)));
       place();
     }
+    // A new capture may have opened while an older frame's reply was in transit.
+    if (m.tick !== frameTick) return;
     if (m.type === 'close') api.close();
-    if (m.type === 'record-done') finishRecord();
+    if (m.type === 'record-done') {
+      if (m.close) hide();
+      finishRecord();
+    }
   }
 
   function navigate(hash) {
@@ -263,6 +268,10 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     recordFor = null;
     if (id) onRecordClose?.(id);
   }
+  function hide() {
+    open = false;
+    host.hidden = true;
+  }
 
   const api = {
     open() {
@@ -273,10 +282,12 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
       place();
     },
     close() {
-      if (!host) return;
-      open = false;
-      host.hidden = true;
-      finishRecord();
+      if (!open) return;
+      if (!recordFor) return hide();
+      // Keep the editor visible and playback-end sync deferred until the panel
+      // acknowledges a successful save. Failure leaves the draft available.
+      if (collapsed) setCollapsed(false);
+      navigate('view=close');
     },
     /** 非专注模式记下一条后调用：打开浮窗并显示这条记录，可改时间、写随想。 */
     record(batchId, rowId, limit) {

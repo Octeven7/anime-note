@@ -807,7 +807,7 @@ function recordBlock() {
           ),
       h('span', { class: 'spacer' }),
       iconButton('trash', '删掉这张', () => removeRow(batch, row), 'sm ghost'),
-      iconButton('close', '收起，不写了', () => closeRecord(), 'sm ghost'),
+      iconButton('close', '收起并保留修改', saveRecord, 'sm ghost'),
     ),
     row.image
       ? h('img', { class: 'record-shot', src: row.image, alt: `${clock(row.seconds)} 的画面` })
@@ -828,7 +828,7 @@ function recordBlock() {
           grow(e.target);
         },
         onkeydown: (e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save();
+          if (!e.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveRecord();
         },
       }),
     ),
@@ -838,27 +838,35 @@ function recordBlock() {
         type: 'button',
         class: 'btn btn-yellow btn-block',
         disabled: !!ui.busy || seconds == null,
-        onclick: () => save(),
+        onclick: saveRecord,
       },
       ui.busy === 'edit' ? '保存中…' : '保存',
       h('kbd', null, 'Ctrl+Enter'),
     ),
   );
-  function save() {
-    const sec = parseClock(d.time);
-    if (sec == null) return toast('时间格式写成 12:34', true);
-    act('edit', async () => {
-      await persistRecord(ui.record, d);
-      if (ui.recordDraft !== d) return;
-      // A newer capture may be waiting for this same write, including after a retry.
-      if (new URLSearchParams(location.hash.slice(1)).get('record') !== batch.id + ':' + row.id) {
-        await readHash();
-        return;
-      }
-      toast('已保存');
-      closeRecord();
-    });
-  }
+}
+function recordDirty(d) {
+  const row = recordRow()?.row;
+  return (
+    d.writing || !row || d.text.trim() !== (row.text || '') || parseClock(d.time) !== row.seconds
+  );
+}
+function saveRecord() {
+  const record = ui.record;
+  const d = ui.recordDraft;
+  if (!record || !d || ui.busy) return;
+  if (parseClock(d.time) == null) return toast('请先修改时间，再保存这张画面', true);
+  act('edit', async () => {
+    if (recordDirty(d)) await persistRecord(record, d);
+    if (ui.recordDraft !== d) return;
+    // A capture or dock close may be waiting for this write, including after a retry.
+    if (dockParams().get('record') !== record.batch + ':' + record.row) {
+      await readHash();
+      return;
+    }
+    toast('已保存');
+    closeRecord();
+  });
 }
 // Manual save and the next capture share the pending write for this editor.
 function persistRecord(record, d) {
@@ -891,12 +899,18 @@ function removeRow(batch, row) {
       }),
   });
 }
+function dockParams() {
+  return new URLSearchParams(location.hash.slice(1));
+}
+function recordDone(params) {
+  S.toDock('record-done', { tick: Number(params.get('t')), close: params.get('view') === 'close' });
+}
 function closeRecord() {
   if (!ui.record) return;
   ui.record = null;
   ui.recordDraft = null;
   ui.editTime = false;
-  S.toDock('record-done');
+  recordDone(dockParams());
   render();
 }
 
@@ -1544,17 +1558,12 @@ function showBatchLimit(mode) {
 
 async function readHash() {
   const hash = location.hash;
-  const params = new URLSearchParams(hash.slice(1));
+  const params = dockParams();
   const [batch, row] = (params.get('record') || '').split(':');
   const next = batch && row ? { batch, row } : null;
   if (next?.row !== ui.record?.row || next?.batch !== ui.record?.batch) {
     const d = ui.recordDraft;
-    const previous = recordRow()?.row;
-    if (
-      d &&
-      previous &&
-      (d.writing || d.text.trim() !== previous.text || parseClock(d.time) !== previous.seconds)
-    ) {
+    if (d && recordDirty(d)) {
       try {
         await persistRecord(ui.record, d);
       } catch (e) {
@@ -1569,6 +1578,7 @@ async function readHash() {
   ui.editTime = false;
   // 浮窗顶栏的设置按钮：#view=settings
   const view = params.get('view');
+  if (!next && (view === 'close' || view === 'settings' || view === 'batches')) recordDone(params);
   if (view === 'settings' || view === 'batches') {
     ui.view = view;
     ui.picking = false;
@@ -1584,7 +1594,7 @@ async function readHash() {
 
 S.onChange(() => void refresh());
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
   if (limitDialog?.open) {
     e.preventDefault();
     return;
@@ -1602,8 +1612,8 @@ document.addEventListener('keydown', (e) => {
     } else closePick();
   } else if (ui.record) {
     e.preventDefault();
-    closeRecord();
-  } else if (EMBED) S.toDock('close');
+    saveRecord();
+  } else if (EMBED) S.toDock('close', { tick: Number(dockParams().get('t')) });
 });
 
 if (EMBED) {

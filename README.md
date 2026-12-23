@@ -13,6 +13,8 @@
 
 [在线体验](#demo) · [图文介绍](#gallery) · [功能一览](#features) · [团子陪看](#companion) · [路线图](#roadmap)
 
+[开发与回归测试](tests/README.md)
+
 </div>
 
 <p align="center">

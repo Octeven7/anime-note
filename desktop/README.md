@@ -22,7 +22,7 @@
 
 界面预览：`node desktop/dev/preview.mjs` 生成 .local/desktop-preview，用任意静态服务打开，`desktop/dev/mock-host.js` 模拟宿主（`mockHost.hotkey()` 截图、`mockHost.stop()` 停播、`mockHost.ended()` 片尾）。
 
-运行 `node --test desktop/filename.test.mjs server/companion.test.mjs` 和 `node scripts/companion-packages.mjs --check`。运行 `pwsh -File desktop/build.ps1 -Smoke` 后，在 PotPlayer 播放允许测试的本地视频，启动 .local/pot/test/Dango.exe。测试使用独立 WebView2 目录、真实只读目录查询、模拟快捷键消息及本地模拟主站，结果见同目录 smoke.log。测试目录含临时资料，不可分发。
+先在根目录运行 `pnpm verify`，覆盖桌面和跨端用例，详见[回归说明](../tests/README.md)。实机另运行 `pwsh -File desktop/build.ps1 -Smoke`，在 PotPlayer 播放允许测试的本地视频，启动 .local/pot/test/Dango.exe。测试使用独立 WebView2 目录、真实只读目录查询、模拟快捷键消息及本地模拟主站，结果见同目录 smoke.log。测试目录含临时资料，不可分发。
 
 ## 发布新版与自动更新
 

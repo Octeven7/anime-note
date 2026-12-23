@@ -20,6 +20,7 @@
   "server/compact.test.mjs": 1,
   "server/companion-mapping.test.mjs": 1,
   "server/companion-quality.test.mjs": 2,
+  "server/companion-volume.test.mjs": 1,
   "server/companion.test.mjs": 7,
   "server/db-backup.test.mjs": 7,
   "server/desktop.test.mjs": 1,

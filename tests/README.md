@@ -2,7 +2,7 @@
 
 在目标工作树根目录使用 Node 24、pnpm 11.29.0、Git 和 Chrome 或 Chromium。也可设置 CHROME_PATH 指向浏览器可执行文件。测试需要允许本机回环连接、启动浏览器和在临时目录创建硬链接。首次或锁文件变化后执行 `pnpm install --frozen-lockfile`。
 
-- 交付前跑 `pnpm test`，再跑 `pnpm build`。推送和 PR 上 CI 运行相同流程。无须配置账号、外部 API 或 AI。
+- 每次交付运行 `pnpm verify`，自动执行 `pnpm test`，通过后执行 `pnpm build`。推送和 PR 上 CI 运行相同流程。无须配置账号、外部 API 或 AI。JSON 报告只记录测试，构建结论另看命令退出码。
 - 排查时可单跑 `pnpm test:flow`、`pnpm test:desktop`、`pnpm test:ui`、`pnpm test:api`。单跑不会生成整轮结论。
 - 完整运行会刷新 `artifacts/regression/latest.json`，包括提交、工作树状态、实际用例、错误与未覆盖范围。只有 status 为 pass、进程退出 0 且对应干净提交的结果可作为该提交的回归证据。CI 即使失败也归档结果。首败另存，重新通过需追查原因。
 

@@ -8,6 +8,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "tsc -b && vite build",
     "test": "node scripts/regression.mjs",
+    "verify": "pnpm test && pnpm build",
     "test:desktop": "node --test desktop/*.test.mjs",
     "test:flow": "node --test tests/companion-flow.test.mjs",
     "check:local": "node scripts/check-local.mjs",

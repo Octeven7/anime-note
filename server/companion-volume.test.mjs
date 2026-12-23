@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { openDatabase } from './database.mjs';
+import { createApp } from './app.mjs';
+import { storeBundle } from './catalog.mjs';
+import { companionImages, importCompanion } from './companion.mjs';
+import { exportPersonal, restorePersonal } from './backup.mjs';
+import { LOCAL_USER_ID } from './personal.mjs';
+
+test('CAP-02 超限整批拒绝，25 张大图经 HTTP 导入，第二批后大备份离线恢复不串图', async (t) => {
+  const db = openDatabase(':memory:');
+  const restored = openDatabase(':memory:');
+  const api = createApp({ db, client: {} });
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  t.after(async () => {
+    api.closeAllConnections();
+    await new Promise((done) => api.close(done));
+    db.close();
+    restored.close();
+  });
+  const subjectId = storeBundle(db, {
+    subject: { id: 1, type: 2, name: '合成片源' },
+    episodes: [{ id: 2, sort: 1, type: 0 }],
+    characters: [],
+    persons: [],
+  });
+  const send = async (path, payload) => {
+    const res = await fetch('http://127.0.0.1:' + api.address().port + '/api/me/' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  // Format and size fixtures. Decoding and image identity are checked with real frames in the browser suite.
+  const rows = Array.from({ length: 25 }, (_, i) => ({
+    seconds: i === 24 ? 359999 : i,
+    text: String(i).padEnd(1000, '字'),
+    image: ('data:image/jpeg;base64,/9j/' + i).padEnd(512000, 'a'),
+  }));
+  const batch = { id: crypto.randomUUID(), subjectId, episodeId: 'bgm-episode-2', rows };
+  for (const invalid of [
+    [],
+    Array(26).fill({ seconds: 0, text: '' }),
+    [{ ...rows[0], seconds: 360000 }],
+    [{ ...rows[0], image: rows[0].image + 'a' }],
+    [{ ...rows[0], text: rows[0].text + '字' }],
+  ]) {
+    assert.equal((await send('companion', { ...batch, rows: invalid })).status, 400);
+  }
+  const count = (database) => database.prepare('SELECT count(*) n FROM notes').get().n;
+  assert.equal(count(db), 0);
+  const first = await send('companion', batch);
+  assert.equal(first.status, 201);
+  assert.equal(first.body.draft.scenes.length, 25);
+  assert.equal(first.body.draft.scenes.at(-1).time, '99:59:59');
+  const other = { ...batch, id: crypto.randomUUID(), rows: rows.slice(0, 12) };
+  const second = await send('companion', other);
+  assert.equal(second.status, 201);
+  assert.notEqual(first.body.id, second.body.id);
+  const backup = exportPersonal(db, LOCAL_USER_ID);
+  assert.ok(Buffer.byteLength(JSON.stringify(backup)) > 17 * 1024 * 1024);
+  // Oversized web restores must be rejected atomically until larger imports are supported.
+  const preview = await send('backup/restore', { backup, dryRun: true });
+  assert.equal(preview.status, 413);
+  assert.equal(count(db), 2);
+  restorePersonal(restored, backup, { userId: LOCAL_USER_ID });
+  for (const [input, id] of [
+    [batch, first.body.id],
+    [other, second.body.id],
+  ]) {
+    const replay = importCompanion(restored, LOCAL_USER_ID, input);
+    assert.equal(replay.id, id);
+    const images = companionImages(restored, LOCAL_USER_ID, id);
+    assert.equal(images.length, input.rows.length);
+    for (const [i, row] of input.rows.entries()) {
+      assert.equal(images[i].sceneId, replay.draft.scenes[i].sceneId);
+      assert.ok(images[i].image === row.image);
+      assert.equal(replay.draft.scenes[i].text, row.text);
+    }
+  }
+  assert.equal(count(restored), 2);
+});

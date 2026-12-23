@@ -24,7 +24,7 @@
     }
   },
   "background": {
-    "service_worker": "worker.js"
+    "service_worker": "worker-0.3.10.js"
   },
   "commands": {
     "mark": {

@@ -34,8 +34,7 @@ test('CAP-02 大包上传预算与网页一致，插件与桌面保留相同分�
 test('EXT-01 换包时使用新版本后台入口，避免新面板连到上版服务进程', () => {
   const { version, background } = JSON.parse(source('../companion/manifest.json'));
   assert.equal(background.service_worker, 'worker-' + version + '.js');
-  assert.equal(
-    source('../companion/' + background.service_worker).trim(),
-    "importScripts('worker.js');",
-  );
+  const entry = source('../companion/' + background.service_worker);
+  assert.ok(entry.includes("importScripts('worker.js');"));
+  assert.ok(entry.includes('self.skipWaiting()'));
 });

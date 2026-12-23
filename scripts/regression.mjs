@@ -61,6 +61,13 @@ const suites = [
   ['主题对比度', null, 'scripts/check-contrast.mjs'],
   ['插件实包', null, 'scripts/companion-packages.mjs', '--check'],
 ];
+if (
+  process.platform === 'win32' &&
+  existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe') &&
+  existsSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
+) {
+  suites.push(['Chrome 和 Edge 插件升级', null, 'tests/installed-companion.mjs']);
+} else report.excluded.push('Windows Chrome 和 Edge 插件原位升级');
 for (const [title, folder, ...command] of suites) {
   const start = Date.now();
   const suite = { title, status: 'running', checks: [] };

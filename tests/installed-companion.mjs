@@ -113,6 +113,8 @@ for (const channel of ['chrome', 'msedge']) {
             assert.ok(reply.ok, reply.error);
             previous.batch.rows[0].seconds = 42;
             assert.deepEqual(await read(), previous.batch);
+          } else {
+            await fullscreen(browser, page, id);
           }
         }
         console.log('PASS', channel, version, 'seconds', previous.batch.rows[0].seconds);
@@ -126,4 +128,63 @@ for (const channel of ['chrome', 'msedge']) {
   } finally {
     scratch.remove();
   }
+}
+
+async function fullscreen(browser, page, id) {
+  // The manifest scopes its content scripts to this host. Serve a synthetic page
+  // directly from Playwright, all other HTTP(S) requests remain blocked.
+  const fixture = 'https://www.bilibili.com/video/BV1TEST00000/';
+  await browser.route(fixture, (r) =>
+    r.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: '<!doctype html><title>测试动画 第1集</title><video muted width="640" height="360"></video>',
+    }),
+  );
+  const player = await browser.newPage();
+  player.setDefaultTimeout(8000);
+  await player.goto(fixture);
+  await player.evaluate(async () => {
+    const canvas = document.createElement('canvas'),
+      ctx = canvas.getContext('2d'),
+      video = document.querySelector('video');
+    video.srcObject = canvas.captureStream(10);
+    ctx.fillStyle = 'orange';
+    ctx.fillRect(0, 0, 300, 150);
+    await video.play();
+    await video.requestFullscreen();
+  });
+  assert.ok(
+    await player.evaluate(() => document.fullscreenElement === document.querySelector('video')),
+  );
+  const reply = await page.evaluate(async (url) => {
+    const [tab] = await chrome.tabs.query({ url });
+    return chrome.tabs.sendMessage(tab.id, { type: 'mark', quality: 720 });
+  }, fixture);
+  assert.ok(reply.ok, reply.error);
+  const opened = player.waitForEvent('framenavigated', {
+    predicate: (f) => f.url().startsWith('chrome-extension://' + id + '/panel.html'),
+    timeout: 8000,
+  });
+  const [panel] = await Promise.all([
+    opened,
+    player.evaluate(async () => {
+      document.querySelector('video').dispatchEvent(new Event('ended'));
+      await document.exitFullscreen();
+    }),
+  ]);
+  assert.ok(panel, 'missing extension panel');
+  const field = panel.locator('[data-key="rec-text"]');
+  await field.fill('全屏片尾补写');
+  await field.press('Escape');
+  await page.waitForFunction(
+    async () =>
+      Object.values(await chrome.storage.local.get(null)).some(
+        (b) =>
+          b?.rows?.[0]?.text === '全屏片尾补写' &&
+          b.rows[0].image?.startsWith('data:image/jpeg;base64,'),
+      ),
+    null,
+    { timeout: 6000 },
+  );
+  console.log('PASS fullscreen, cross-origin panel, JPEG and text');
 }

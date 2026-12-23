@@ -26,6 +26,15 @@ RISK-17 使用两个独立的本地邀请制服务和普通测试账号，实际
 
 Node 用例失败时在报告中保留错误码、测试起始行和最多四个调用位置，不复制断言值、截图或浏览器日志。完整流程失败会额外写入 artifacts/regression/failed-*.json，CI 同时归档。排查仍需保留本地完整终端输出，分享前检查敏感内容。
 
+## 陪看实装与长时回归
+
+Windows 同时安装默认路径 Chrome、Edge 时，日常验证额外执行 `node tests/installed-companion.mjs`。用独立无头配置依次加载 0.3.9 和当前 ZIP，修正旧批次，重启核图文，再用离线播放页验全屏、片尾和扩展浮窗。需要 Windows 自带 tar。每次版本变动同步更新 manifest 的带版本号后台入口。其他环境的报告列明未覆盖项。
+
+日常还覆盖 25 张满批后的第 26 张、两批重载与重试、整库加密轮换、丢失原盘后恢复测试授权。合成备份不读本机正式任务或密钥，实机部署另见[运维说明](../scripts/OFFSITE.md)。
+
+- `node tests/slow-companion.mjs` 用时约 5 分钟。两个本地 HTTP 入口各传 25 个限速的大附件，另一路停到真实超时再重试，不测公网代理。
+- `pwsh -NoProfile -File tests/Windows-Companion.ps1` 需仓库历史 2d22562、WebView2 本地 SDK、PotPlayer 和 ffmpeg。关闭日常播放器和客户端后运行。用合成无声视频、隔离用户目录和旧版源码构建测试版，复用旧稿升级，验证截图解码、主动保存、迷你条、模拟回执和清理。快捷键由宿主内部触发，目录请求隔离到无服务的回环端口。遇到目录 503 属于预期。测试不安装正式 EXE。
+
 ## 扩展测试
 
 网页测试放 src，Node 测试放 server、desktop 或 tests。脚本从 Git 跟踪和未忽略文件发现 *.test.*、*.spec.*，比对实际执行结果和 inventory.json 中的逐文件最低项数。漏文件、零项、跳过、待办、用例数减少或某组进程失败都会阻断。新增目录要同步注册运行器。新增用例后执行 `node scripts/regression.mjs --record-inventory` 并复核基线差异，只有全部通过才写入。替换用例或减少数量须说明哪条新断言继承原行为，不能靠重录消除失败。

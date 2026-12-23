@@ -55,12 +55,14 @@ export function isUnavailable(error: unknown) {
 export function ImpressionReplies({
   noteId,
   noteAuthorId,
+  onReport,
   includeSpoilers,
   onChanged,
   onUnavailable,
 }: {
   noteId: string;
   noteAuthorId?: string;
+  onReport?: (replyId:string)=>void;
   /** 读者已主动展开这条剧透感想。 */
   includeSpoilers: boolean;
   /** 发表或删除成功后刷新卡片上的回复数。 */
@@ -236,6 +238,8 @@ export function ImpressionReplies({
                       </a>
                       {reply.authorId === noteAuthorId && <span className="reply-op">作者</span>}
                       <time dateTime={reply.createdAt}>{formatDate(reply.createdAt)}</time>
+                      {viewerId&&onReport&&viewerId!==reply.authorId&&
+                        <button type="button" className="link-button" aria-label="举报回复" onClick={()=>onReport(reply.id)}>举报</button>}
                     </p>
                     <p className="reply-body">{reply.body}</p>
                   </div>

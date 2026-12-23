@@ -33,6 +33,7 @@ import { ErrorNotice } from './components/common';
 import { Bubbles, LiveLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
+import Privacy from './Privacy';
 import EmailConfirm from './EmailConfirm';
 import { readPendingLink, useEmailStatus } from './lib/account-email';
 import { Welcome, welcomeSeen } from './components/Welcome';
@@ -255,7 +256,7 @@ export default function App() {
   const [welcome, setWelcome] = useState(false);
   const welcomeAccount = account.canPersonal ? account.accountId : undefined;
   useEffect(() => {
-    if (path === '/desktop' || (subjectId && (linkedNote || watchBatch))) {
+    if (path === '/desktop' || path === '/privacy' || (subjectId && (linkedNote || watchBatch))) {
       setWelcome(false);
       return;
     }
@@ -276,6 +277,7 @@ export default function App() {
     (a) => a.popup && !a.read && !a.shownAt && !popupHandled.has(a.id),
   );
   const popupBlocked =
+    path === '/privacy' ||
     path === '/desktop' ||
     !!(subjectId && (linkedNote || watchBatch)) ||
     welcome ||
@@ -507,6 +509,8 @@ export default function App() {
           />
         ) : path === '/schedule' ? (
           <Schedule revision={revision} onChanged={reload} />
+        ) : path === '/privacy' ? (
+          <Privacy />
         ) : path === '/login' ? (
           <LoginPage
             key={query}
@@ -566,6 +570,7 @@ export default function App() {
             <button type="button" className="link-button" onClick={() => setWelcome(true)}>
               使用引导
             </button>
+            {' · '}<a href="#/privacy">隐私说明</a>
             {account.canPersonal && (
               <>
                 {' '}

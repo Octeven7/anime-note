@@ -68,7 +68,7 @@ function FeedbackInbox() {
       await api(`/api/me/admin/feedback/${item.id}`, {
         method: 'PUT',
         accountId: account.accountId,
-        body,
+        body: { ...body, expectedReviewVersion: item.reviewVersion },
       });
       setNonce((n) => n + 1);
     } catch (e) {
@@ -142,6 +142,31 @@ function FeedbackItem({
 }) {
   const [reply, setReply] = useState(item.reply ?? ''),
     [busy, setBusy] = useState(false);
+  const { accountId } = useAccount();
+  const [hidden, setHidden] = useState(false);
+  const [moderationError, setModerationError] = useState('');
+  async function hide() {
+    if (!item.target || busy) return;
+    const { kind, id, actor } = item.target;
+    if (
+      !window.confirm(kind === '评论' ? '确认隐藏这条公开评论？' : '确认将这篇公开笔记转为私密？')
+    )
+      return;
+    setBusy(true);
+    setModerationError('');
+    try {
+      await api('/api/me/admin/dashboard', {
+        method: 'POST',
+        accountId,
+        body: { kind, id, actor },
+      });
+      setHidden(true);
+    } catch (e) {
+      setModerationError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const run = async (body: { status?: 'open' | 'done'; reply?: string }) => {
     setBusy(true);
     await onUpdate(body);
@@ -164,6 +189,27 @@ function FeedbackItem({
         {item.appVersion && <span>{item.appVersion}</span>}
       </div>
       <p>{item.body}</p>
+      {item.kind === 'report' &&
+        (item.target && !hidden ? (
+          <div>
+            <b>被举报的公开{item.target.kind}</b>
+            {item.target.title && <p>{item.target.title}</p>}
+            <p>{item.target.body}</p>
+            {item.target.scenes?.map((scene, i) => (
+              <p key={i}>
+                {scene.time} {scene.text}
+              </p>
+            ))}
+            <Button variant="outline" disabled={busy} onClick={() => void hide()}>
+              {item.target.kind === '评论' ? '隐藏这条评论' : '将这篇笔记转为私密'}
+            </Button>
+            {moderationError && <p role="alert">{moderationError}</p>}
+          </div>
+        ) : (
+          <p role="status">
+            {hidden ? '已隐藏，可以回复举报人。' : '原内容已不可见或版本已变更。'}
+          </p>
+        ))}
       {(item.page || item.userAgent) && (
         <small>
           {item.page && (

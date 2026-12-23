@@ -1425,8 +1425,14 @@ test(
       communityEnabled: true,
     });
     await client.goto(origin + '/#/login');
-    await client.getByRole('link', { name: '隐私说明' }).first().click();
+    await client.locator('.login-brand').getByRole('link', { name: '隐私说明' }).waitFor();
+    await client.locator('.site-footer').getByRole('link', { name: '隐私说明' }).click();
     await client.getByRole('heading', { name: '隐私说明' }).waitFor();
+    await client.setViewportSize({ width: 375, height: 812 });
+    assert.equal(
+      await client.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
     for (const word of ['草稿', '截图', '备份', 'Bangumi', '举报', '邮箱'])
       assert.ok((await client.locator('main').innerText()).includes(word), word);
     const { publishNote } = await import('../server/personal.mjs');
@@ -1462,6 +1468,7 @@ test(
       await dialog.getByRole('button', { name: '关闭', exact: true }).click();
     }
     await signIn('review_admin');
+    await client.setViewportSize({ width: 1280, height: 800 });
     await client.goto(origin + '/?admin#/admin/messages');
     await client.getByRole('button', { name: '跳过引导' }).click();
     const card = client.locator('.admin-feedback').filter({ hasText: '回复处理测试' });
@@ -1472,6 +1479,11 @@ test(
     await card.getByRole('button', { name: '回复并标为已处理' }).click();
     await card.waitFor({ state: 'hidden' });
     assert.equal(db.prepare('SELECT count(*) n FROM hidden_replies').get().n, 1);
+    await signIn('audit_reader');
+    await client.goto(origin + '/?history#/catalog');
+    await client.locator('.site-footer').getByRole('button', { name: '反馈', exact: true }).click();
+    await client.getByText('我的反馈', { exact: true }).click();
+    await client.getByText('已核实并隐藏', { exact: false }).waitFor();
     assert.deepEqual(errors, []);
   },
 );

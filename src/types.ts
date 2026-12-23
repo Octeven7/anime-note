@@ -110,6 +110,7 @@ export interface Ratings {
   bangumiSync?: WriteSync;
 }
 export interface Impression {
+  visibility?: 'public' | 'followers';
   title?: string;
   noteId: string;
   scope: string;

@@ -16,7 +16,8 @@ export interface AnnouncementList {
   items: Announcement[];
   unreadCount: number;
 }
-export type FeedbackKind = 'bug' | 'idea' | 'other';
+export type FeedbackKind = 'bug' | 'idea' | 'other' | 'report';
+export type ReportTarget = { noteId: string; version: number; replyId?: string };
 export interface Feedback {
   id: string;
   kind: FeedbackKind;
@@ -30,6 +31,15 @@ export interface Feedback {
   handledAt: string | null;
 }
 export interface AdminFeedback extends Feedback {
+  reviewVersion?: number;
+  target?: {
+    kind: '笔记' | '评论';
+    id: string;
+    actor: string;
+    title?: string;
+    body: string;
+    scenes?: { time: string; text: string }[];
+  } | null;
   userAgent: string | null;
   user: { id: string; displayName: string; username: string | null };
 }
@@ -58,7 +68,7 @@ export const FEEDBACK_KINDS: { value: FeedbackKind; label: string }[] = [
   { value: 'other', label: '其他' },
 ];
 export const feedbackKindLabel = (kind: FeedbackKind) =>
-  FEEDBACK_KINDS.find((k) => k.value === kind)?.label ?? kind;
+  kind === 'report' ? '内容举报' : (FEEDBACK_KINDS.find((k) => k.value === kind)?.label ?? kind);
 
 export function markAnnouncements(
   accountId: string | null,

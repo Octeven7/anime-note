@@ -135,6 +135,7 @@ export default function LoginPage({
         {!email.loading && !email.error && (open ? '公开测试 · ' : '邀请制内测 · ')}
         番剧资料可以直接浏览，个人记录需要登录
       </p>
+      <a className="link-button" href="#/privacy" target="_blank" rel="noopener noreferrer">隐私说明</a>
       {email.error && <ErrorNotice message="无法读取邮箱服务状态。" retry={email.retry} />}
     </div>
   );

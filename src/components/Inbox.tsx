@@ -25,6 +25,7 @@ import {
   type Announcement,
   type Feedback,
   type FeedbackKind,
+  type ReportTarget,
 } from '../lib/messages';
 import { useAccount, usePersonalScope } from './Account';
 import '../inbox.css';
@@ -260,7 +261,13 @@ export function BellMenu({
 }
 
 /** 低成本反馈：选类型、写几句，默认附带页面和版本，直接进管理员后台。 */
-export function FeedbackDialog({ onClose }: { onClose: () => void }) {
+export function FeedbackDialog({
+  onClose,
+  target,
+}: {
+  onClose: () => void;
+  target?: ReportTarget;
+}) {
   const account = useAccount();
   const [kind, setKind] = useState<FeedbackKind>('bug'),
     [body, setBody] = useState(''),
@@ -277,6 +284,7 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
   );
   const textId = useId();
   async function submit() {
+    if (busy || sent) return;
     if (!body.trim()) {
       setError('写一两句就好');
       return;
@@ -287,7 +295,9 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
       await api('/api/me/feedback', {
         method: 'POST',
         accountId: account.accountId,
-        body: feedbackPayload(kind, body, context, page, APP_VERSION),
+        body: target
+          ? { kind: 'report', body, target }
+          : feedbackPayload(kind, body, context, page, APP_VERSION),
       });
       setSent(true);
       setBody('');
@@ -310,7 +320,9 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
               <span className="welcome-kicker">
                 {account.mode === 'local' ? '本机模式' : '直接送到管理员后台'}
               </span>
-              <DialogTitle className="welcome-title font-display">反馈问题</DialogTitle>
+              <DialogTitle className="welcome-title font-display">
+                {target ? (target.replyId ? '举报回复' : '举报感想') : '反馈问题'}
+              </DialogTitle>
             </div>
             <DialogClose asChild>
               <button type="button" className="icon-button" aria-label="关闭">
@@ -341,9 +353,11 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
                   收到了，谢谢！处理后会在「我的反馈」里看到状态和回复。
                 </DialogDescription>
                 <div className="welcome-actions-inline">
-                  <Button type="button" variant="outline" onClick={() => setSent(false)}>
-                    再写一条
-                  </Button>
+                  {!target && (
+                    <Button type="button" variant="outline" onClick={() => setSent(false)}>
+                      再写一条
+                    </Button>
+                  )}
                   <button type="button" className="link-button" onClick={() => setHistory(true)}>
                     查看我的反馈
                   </button>
@@ -351,23 +365,30 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
               </div>
             ) : (
               <>
-                <DialogDescription id="feedback-lead" className="sr-only">
-                  选择类型，写下遇到的问题或想法后发送。
+                <DialogDescription
+                  id="feedback-lead"
+                  className={target ? 'welcome-lead' : 'sr-only'}
+                >
+                  {target
+                    ? '请说明这条内容有什么问题。管理员会看到你的账号、理由和仍公开的对应内容。举报不会公开。'
+                    : '选择类型，写下遇到的问题或想法后发送。'}
                 </DialogDescription>
-                <div className="choice-row feedback-kinds" role="group" aria-label="反馈类型">
-                  {FEEDBACK_KINDS.map((k) => (
-                    <button
-                      key={k.value}
-                      type="button"
-                      aria-pressed={kind === k.value}
-                      onClick={() => setKind(k.value)}
-                    >
-                      {k.label}
-                    </button>
-                  ))}
-                </div>
+                {!target && (
+                  <div className="choice-row feedback-kinds" role="group" aria-label="反馈类型">
+                    {FEEDBACK_KINDS.map((k) => (
+                      <button
+                        key={k.value}
+                        type="button"
+                        aria-pressed={kind === k.value}
+                        onClick={() => setKind(k.value)}
+                      >
+                        {k.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <label htmlFor={textId} className="sr-only">
-                  反馈内容
+                  {target ? '举报理由' : '反馈内容'}
                 </label>
                 <textarea
                   id={textId}
@@ -378,31 +399,35 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
                   value={body}
                   aria-invalid={!!error || undefined}
                   placeholder={
-                    kind === 'bug'
-                      ? '在哪个页面、做了什么、看到了什么？'
-                      : kind === 'idea'
-                        ? '希望团子手记多做点什么？'
-                        : '想说的都可以写在这里'
+                    target
+                      ? '例如，泄露个人信息、骚扰或广告'
+                      : kind === 'bug'
+                        ? '在哪个页面、做了什么、看到了什么？'
+                        : kind === 'idea'
+                          ? '希望团子手记多做点什么？'
+                          : '想说的都可以写在这里'
                   }
                   onChange={(e) => setBody(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit();
                   }}
                 />
-                <label className="feedback-context">
-                  <input
-                    type="checkbox"
-                    checked={context}
-                    onChange={(e) => setContext(e.target.checked)}
-                  />
-                  <span>
-                    附带当前页面、版本和浏览器信息
-                    <small>
-                      {page}
-                      {APP_VERSION && ` · ${APP_VERSION}`}
-                    </small>
-                  </span>
-                </label>
+                {!target && (
+                  <label className="feedback-context">
+                    <input
+                      type="checkbox"
+                      checked={context}
+                      onChange={(e) => setContext(e.target.checked)}
+                    />
+                    <span>
+                      附带当前页面、版本和浏览器信息
+                      <small>
+                        {page}
+                        {APP_VERSION && ` · ${APP_VERSION}`}
+                      </small>
+                    </span>
+                  </label>
+                )}
                 {error && (
                   <p className="filter-error" role="alert">
                     {error}
@@ -460,7 +485,7 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
                 disabled={busy}
                 onClick={() => void submit()}
               >
-                {busy ? '发送中…' : '发送'}
+                {busy ? '发送中…' : target ? '提交举报' : '发送'}
               </Button>
             </footer>
           )}

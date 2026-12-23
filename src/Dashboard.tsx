@@ -37,6 +37,7 @@ type Snapshot = {
   openFeedback: number;
   brokenTerms?: number;
   companion: { today: number; month: number; records: number; users: number };
+  companionSources?:Record<'web'|'desktop',{batches:number;records:number}>;
   catalogErrors: { subject: number; attempts: number; retry: number; reason: string }[];
   stalledAttempts: number | null;
   now: number;
@@ -309,7 +310,8 @@ export function Dashboard() {
           ))}
         </div>
         <p className="side-sub">
-          从启用统计起，主站成功接收一批陪看记录计一次。重复提交、备份恢复和仅打开插件不计入。
+          {data.companionSources&&<>今日网页接收 {data.companionSources.web.batches} 批、{data.companionSources.web.records} 条，桌面直传 {data.companionSources.desktop.batches} 批、{data.companionSources.desktop.records} 条。</>}
+          按北京时间统计。首次成功接收计一次，重试、备份恢复和仅打开插件不计入。旧版本漏记的批次未补算。
         </p>
       </article>
       <article className="card">

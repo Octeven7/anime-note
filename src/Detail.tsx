@@ -36,6 +36,8 @@ import { flyToShelf } from './motion/extras';
 import { Roll } from './motion/hooks';
 import { logoMood, shake, stampOn } from './motion/moods';
 import { ImpressionReplies } from './components/ImpressionReplies';
+import { FeedbackDialog } from './components/Inbox';
+import type {ReportTarget} from './lib/messages';
 import { useAccount, usePersonalScope } from './components/Account';
 import { useBangumiConnection } from './components/BangumiConnection';
 import { StatusMenu } from './components/Dropdown';
@@ -808,6 +810,7 @@ function Discussion({
   revision: number;
 }) {
   const account = useAccount();
+  const [report,setReport]=useState<ReportTarget>();
   const [page, setPage] = useState(1),
     [filter, setFilter] = useState<'all' | 'overall' | 'episode' | 'following'>('all'),
     [revealed, setRevealed] = useState<Record<string, Impression>>({}),
@@ -880,6 +883,7 @@ function Discussion({
   if ((remote.data as { disabled?: boolean } | null)?.disabled) return null;
   return (
     <section className="discussion">
+      {report&&<FeedbackDialog target={report} onClose={()=>setReport(undefined)}/>}
       <div className="section-top">
         <h2 className="section-heading">作品感想区</h2>
         <span className="choice-row compact">
@@ -998,6 +1002,8 @@ function Discussion({
                       <MessageCircle size={16} aria-hidden="true" />
                       {row.replyCount || 0}
                     </button>
+                    {account.user&&row.visibility==='public'&&row.authorId!==account.user.id&&
+                      <button type="button" aria-label="举报感想" onClick={()=>setReport({noteId:row.noteId,version:row.version})}>举报</button>}
                   </footer>
                 )}
                 {community && openReplies[row.noteId] && (
@@ -1005,6 +1011,7 @@ function Discussion({
                     key={`${row.noteId}:${row.version}:${row.hidden ? 'covered' : 'open'}`}
                     noteId={row.noteId}
                     noteAuthorId={row.authorId}
+                    onReport={row.visibility==='public'?(replyId)=>setReport({noteId:row.noteId,version:row.version,replyId}):undefined}
                     includeSpoilers={!!row.spoiler && !row.hidden}
                     onChanged={remote.reload}
                     onUnavailable={(message) => closeReplies(row.noteId, message)}

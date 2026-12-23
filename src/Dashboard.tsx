@@ -35,6 +35,7 @@ type Snapshot = {
   syncQueues?: { collections: number; writes: number; progress: number };
   failuresToday: number;
   openFeedback: number;
+  brokenTerms?: number;
   companion: { today: number; month: number; records: number; users: number };
   catalogErrors: { subject: number; attempts: number; retry: number; reason: string }[];
   stalledAttempts: number | null;
@@ -245,12 +246,24 @@ export function Dashboard() {
   return (
     <section className="ops">
       <header className="ops-bar">
-        <h1 className="font-display">管理后台</h1>
+        <h1 className="page-title">管理后台</h1>
         <span>每 5 秒更新 · 北京时间 {date(data.now)}</span>
-        <a href="#/admin/messages">反馈与公告 · 待处理 {data.openFeedback ?? '—'} 条 ↗</a>
-        <a href="#/admin/series">系列维护与系列反馈 ↗</a>
-        <a href="#/admin/invites">管理邀请码 ↗</a>
       </header>
+      <nav className="ops-nav" aria-label="管理功能">
+        {(
+          [
+            ['messages', '反馈与公告', data.openFeedback, '条待处理', '没有待处理'],
+            ['search-terms', '搜索词', data.brokenTerms, '个搜不到', '一切正常'],
+            ['series', '系列维护', 0, '', '补番路线与系列反馈'],
+            ['invites', '邀请码', 0, '', '生成与撤销'],
+          ] as const
+        ).map(([page, name, count, problem, calm]) => (
+          <a key={page} href={'#/admin/' + page} className={count ? 'is-alert' : ''}>
+            <b>{name}</b>
+            <span>{count ? `${count} ${problem}` : calm}</span>
+          </a>
+        ))}
+      </nav>
       <div className="ops-grid">
         {[
           ['普通账号', data.users],

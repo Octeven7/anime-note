@@ -20,6 +20,7 @@ import { AdminInvites } from './AdminInvites';
 import { AdminMessages } from './AdminMessages';
 import { AdminSeries } from './AdminSeries';
 import { AdminHandbooks } from './AdminHandbooks';
+import { AdminSearchTerms } from './AdminSearchTerms';
 import { AnnouncementDialog, BellMenu, FeedbackDialog } from './components/Inbox';
 import { markAnnouncements, type Announcement, type AnnouncementList } from './lib/messages';
 import Recorder from './Recorder';
@@ -466,6 +467,7 @@ export default function App() {
           '/admin/messages',
           '/admin/series',
           '/admin/handbooks',
+          '/admin/search-terms',
         ].includes(path) ? (
           account.status === 'error' ? (
             <ErrorNotice message={account.error} retry={account.refresh} />
@@ -544,6 +546,8 @@ export default function App() {
           <AdminHandbooks key={account.generation} />
         ) : path === '/admin/series' ? (
           <AdminSeries key={account.generation} />
+        ) : path === '/admin/search-terms' ? (
+          <AdminSearchTerms key={account.generation} />
         ) : path === '/admin/messages' ? (
           <AdminMessages key={account.generation} />
         ) : path === '/settings' || path.startsWith('/settings/') ? (

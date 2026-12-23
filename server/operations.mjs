@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statfsSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { transaction } from './database.mjs';
+import { brokenTerms } from './search-terms.mjs';
 
 // Only accept fixed-size RGB pixels. No user-controlled file headers or metadata.
 export function avatarPng(rgb) {
@@ -114,6 +115,8 @@ const routes = [
   '/api/me/account/:action',
   '/api/me/import/bangumi/preview',
   '/api/me/import/bangumi/apply',
+  '/api/me/admin/search-terms',
+  '/api/me/admin/search-terms/:term',
   '/api/me/admin/series/:subject',
   '/api/me/admin/series/:subject/:target',
   '/api/catalog/:subject/series',
@@ -125,6 +128,7 @@ const actions = [
   [/\/catalog\//, '番剧资料'],
   [/\/users\//, '用户主页'],
   [/\/admin\/dashboard$/, '转为私密'],
+  [/\/admin\/search-terms/, '搜索词维护'],
   [/\/avatar$/, '头像'],
   [/\/backup\/restore$/, '备份预检或恢复'],
   [/\/import\/bangumi\/preview$/, '收藏导入预览'],
@@ -297,6 +301,7 @@ export function monitor(db) {
       rates: structuredClone(counters(now)),
       companion,
       openFeedback: db.prepare("SELECT count(*) n FROM feedback WHERE status='open'").get().n,
+      brokenTerms: brokenTerms(db),
       catalogErrors: db
         .prepare(
           `SELECT bangumi_id subject,attempts,retry_at retry,CASE WHEN reason LIKE 'Bangumi 请求失败（404）%' THEN '上游条目不可用（404）' WHEN reason LIKE '无法连接%' THEN '连接失败' ELSE '目录更新失败' END reason FROM detail_failures ORDER BY retry_at LIMIT 5`,

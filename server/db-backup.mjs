@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 34;
+export const SUPPORTED_SCHEMA_VERSION = 35;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -246,6 +246,8 @@ function inspectAppDatabase(db, { exitCode, label }) {
   const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
   if (version >= 33 && !tables.has('handbook_versions')) missing.push('handbook_versions');
   if (version >= 34 && !tables.has('desktop_grants')) missing.push('desktop_grants');
+  if (version >= 35)
+    for (const t of ['search_terms', 'search_term_works']) if (!tables.has(t)) missing.push(t);
   if (version >= 32)
     for (const t of ['viewing_guides', 'viewing_steps', 'series_feedback'])
       if (!tables.has(t)) missing.push(t);

@@ -60,6 +60,7 @@ import { monitor, avatarPng, restrict } from './operations.mjs';
 import { series, overrideSeries } from './series.mjs';
 import * as seriesAdmin from './series-admin.mjs';
 import * as handbooks from './handbooks.mjs';
+import * as searchTerms from './search-terms.mjs';
 import * as messages from './messages.mjs';
 const MAX_BODY = 4096;
 const AUTH_BODY = 16 * 1024;
@@ -613,6 +614,26 @@ export function createApp({
             const body = await readPersonalJson(req, me, 256 * 1024);
             revalidateAdmin(req);
             send(res, 200, handbooks.saveBook(db, key, body));
+          } else send(res, 405, { error: '请求方法不允许' });
+          return;
+        }
+        const searchTerm = url.pathname.match(
+          /^\/api\/me\/admin\/search-terms(?:\/(preview|[1-9]\d{0,9}))?$/,
+        );
+        if (searchTerm) {
+          if (!requireAdmin(req, res)) return;
+          const target = searchTerm[1];
+          if (req.method === 'GET' && !target) send(res, 200, searchTerms.listTerms(db));
+          else if (req.method === 'GET' && target === 'preview')
+            send(res, 200, searchTerms.previewTerm(db, url.searchParams));
+          else if (req.method === 'PUT' && !target) {
+            const body = await readPersonalJson(req, me, 16 * 1024);
+            revalidateAdmin(req);
+            send(res, 200, searchTerms.saveTerm(db, body));
+          } else if (req.method === 'DELETE' && target && target !== 'preview') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            send(res, 200, searchTerms.deleteTerm(db, Number(target), body));
           } else send(res, 405, { error: '请求方法不允许' });
           return;
         }

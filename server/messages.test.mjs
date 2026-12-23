@@ -15,7 +15,7 @@ test('v29 升级后删除版本公告，重启不重发，保留其他公告的�
     rmSync(dir, { recursive: true, force: true });
   });
   db.exec(
-    'DROP TABLE desktop_grants; DROP TABLE handbook_versions; DROP TABLE series_feedback; DROP TABLE viewing_steps; DROP TABLE viewing_guides; DROP TRIGGER remember_removed_release; DROP VIEW archive_series; DROP TABLE series_overrides; DROP TABLE series_links; DROP TABLE removed_releases; DELETE FROM schema_migrations WHERE version>=30',
+    'DROP TABLE search_term_works; DROP TABLE search_terms; DROP TABLE desktop_grants; DROP TABLE handbook_versions; DROP TABLE series_feedback; DROP TABLE viewing_steps; DROP TABLE viewing_guides; DROP TRIGGER remember_removed_release; DROP VIEW archive_series; DROP TABLE series_overrides; DROP TABLE series_links; DROP TABLE removed_releases; DELETE FROM schema_migrations WHERE version>=30',
   );
   db.prepare("INSERT INTO users(id,display_name,created_at,role) VALUES(?,?,?,'member')").run(
     'reader',

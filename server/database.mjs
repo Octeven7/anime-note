@@ -82,8 +82,6 @@ export function openDatabase(
           ),
         );
         backfillTitleKeys(db);
-        const keys = customTitleKeys(db);
-        if (keys) refreshCustomTitleKeys(db, keys);
         return 20;
       });
     } catch (error) {
@@ -180,7 +178,21 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 34) {
+  if (version === 34) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 34)
+          db.exec(
+            readFileSync(new URL('./migrations/035_search_terms.sql', import.meta.url), 'utf8'),
+          );
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version !== 35) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

@@ -141,6 +141,7 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 
 ## 团子陪看
 
+- `GET /api/me/admin/search-terms`、`PUT /api/me/admin/search-terms`、`DELETE /api/me/admin/search-terms/:id` 供管理员维护关联搜索词。`PUT` 提交 `{id, revision, term, note, enabled, works:[{bgm, position}]}`，新建时 `id` 与 `revision` 为 null，整组覆盖。版本不符或词已存在返回 409。`GET …/preview?q=…&works=bgm:名次,bgm&limit=100` 按正式排序返回未保存的效果，不写入。
 - `GET /api/catalog/companion?q=…` 用现有公开目录返回番剧候选。完整标题或别名没有结果时，长标题可按重合的字词片段匹配。候选由用户确认，之后才绑定对应章节。
 
 扩展在用户授权的播放页记录，观看结束后打开绑定的团子手记页面。网页沿用现有会话、来源检查和当前账号头提交私密草稿。首次或不确定的分集交给用户确认。草稿和截图通过本次观看的批次 ID 幂等保存。

@@ -390,22 +390,55 @@ test('WIN-03 迷你条慢写中连截，上一帧只写一次且保留新一帧'
   assert.deepEqual(errors, []);
 });
 
-async function inlineEditor(lab) {
+async function inlineEditor(lab, fullscreen = false) {
   const { client, extension } = lab;
   await extension();
-  await client.evaluate(() => {
+  await client.evaluate(async (fullscreen) => {
     // A player with no dock falls back to the standalone closed shadow editor.
     delete window.dangoDock;
     const attach = Element.prototype.attachShadow;
     Element.prototype.attachShadow = function (options) {
       return attach.call(this, { ...options, mode: 'open' });
     };
-    return window.shoot(11, 'red');
-  });
+    const video = document.querySelector('video');
+    if (fullscreen)
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: video });
+    await window.shoot(11, 'red');
+    if (fullscreen) {
+      video.dispatchEvent(new Event('ended'));
+      delete document.fullscreenElement;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    }
+  }, fullscreen);
   const input = client.getByPlaceholder('记下此刻的想法');
   await input.waitFor();
   return input;
 }
+test('EXT-05 备用编辑框原生全屏片尾延后编辑，慢写时继续输入不能漏同步', async (t) => {
+  const lab = await laboratory(t, browser, bundle);
+  const { client, errors } = lab;
+  const input = await inlineEditor(lab, true);
+  await input.fill('退出全屏后补写');
+  await client.evaluate(() => {
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async (msg) => {
+      if (msg.type !== 'edit') return send(msg);
+      chrome.runtime.sendMessage = send;
+      await new Promise((resolve) => (window.resumeEdit = resolve));
+      return send(msg);
+    };
+  });
+  await input.press('Escape');
+  await client.waitForFunction(() => !!window.resumeEdit);
+  await input.fill('最后补上的一句');
+  assert.equal(await client.evaluate(() => window.opened.length), 0);
+  await client.evaluate(() => window.resumeEdit());
+  await input.waitFor({ state: 'hidden' });
+  await client.waitForFunction(() => window.opened.length === 1);
+  assert.equal((await client.evaluate(() => window.batches()))[0].rows[0].text, '最后补上的一句');
+  assert.deepEqual(errors, []);
+});
+
 for (const action of ['Escape', '关闭']) {
   test('EXT-05 备用编辑框片尾' + action + '先存时间与描述，再打开网页', async (t) => {
     const lab = await laboratory(t, browser, bundle);
@@ -460,12 +493,10 @@ test('EXT-05 备用编辑框连截时写失败保留两帧，补写重试再片�
   await client.evaluate(() => document.querySelector('video').dispatchEvent(new Event('ended')));
   await input.fill('第一帧重试');
   await client.getByRole('button', { name: '保存修改' }).click();
-  await client.waitForFunction(
-    () =>
-      document.querySelector('input[type=number]')?.value === '22' ||
-      [...document.querySelectorAll('div')].some(
-        (el) => el.shadowRoot?.querySelector('input')?.value === '22',
-      ),
+  await client.waitForFunction(() =>
+    [...document.querySelectorAll('div')].some(
+      (el) => el.shadowRoot?.querySelector('input[type=number]')?.value === '22',
+    ),
   );
   assert.equal(await client.evaluate(() => window.opened.length), 0);
   await input.fill('第二帧');
@@ -478,6 +509,36 @@ test('EXT-05 备用编辑框连截时写失败保留两帧，补写重试再片�
   assert.deepEqual(errors, []);
 });
 
+test('NOTE-01 纯图草稿直接关窗再打开，保留原截图、待同步回执，不误报已看', async (t) => {
+  const { client, extension, site, db, uploads, errors } = await laboratory(t, browser, bundle);
+  await extension();
+  const input = await shot(client, 0, true);
+  await input.press('Escape');
+  await client.getByRole('button', { name: /看完了，同步|同步到手记/ }).click();
+  const page = await site(true);
+  const field = page.locator('.scene-editor input[aria-label$="描述"]').first();
+  await field.waitFor();
+  await waitStored(client, async () => !!(await window.batches())[0]?.receipt, '纯图手记没有回执');
+  const [batch] = await client.evaluate(() => window.batches());
+  const id = batch.receipt.noteId;
+  const deletes = [];
+  page.on('request', (r) => {
+    if (r.method() === 'DELETE') deletes.push(r.url());
+  });
+  await page.getByRole('button', { name: '关闭记录页' }).click();
+  await field.waitFor({ state: 'hidden' });
+  const reopened = await site(false, { id, subjectId: batch.binding.subjectId });
+  const second = reopened.locator('.scene-editor input[aria-label$="描述"]').first();
+  await second.waitFor();
+  assert.equal(await second.inputValue(), '');
+  assert.deepEqual(deletes, []);
+  assert.equal(db.prepare('SELECT deleted_at FROM notes WHERE id=?').get(id).deleted_at, null);
+  assert.equal(db.prepare('SELECT count(*) n FROM episode_progress').get().n, 0);
+  assert.equal(companionImages(db, LOCAL_USER_ID, id)[0].image, batch.rows[0].image);
+  assert.deepEqual(await client.evaluate(() => window.batches()), [batch]);
+  assert.equal(uploads.length, 1);
+  assert.deepEqual(errors, []);
+});
 async function shot(client, index, plugin) {
   await client.evaluate(
     ([i, color]) => window.shoot(i * 11, color),

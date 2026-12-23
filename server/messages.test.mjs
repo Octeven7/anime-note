@@ -15,7 +15,7 @@ test('v29 升级后删除版本公告，重启不重发，保留其他公告的�
     rmSync(dir, { recursive: true, force: true });
   });
   db.exec(
-    'DROP TABLE search_term_works; DROP TABLE search_terms; DROP TABLE desktop_grants; DROP TABLE handbook_versions; DROP TABLE series_feedback; DROP TABLE viewing_steps; DROP TABLE viewing_guides; DROP TRIGGER remember_removed_release; DROP VIEW archive_series; DROP TABLE series_overrides; DROP TABLE series_links; DROP TABLE removed_releases; DELETE FROM schema_migrations WHERE version>=30',
+    'DROP TABLE IF EXISTS feedback_reports; DROP TABLE search_term_works; DROP TABLE search_terms; DROP TABLE desktop_grants; DROP TABLE handbook_versions; DROP TABLE series_feedback; DROP TABLE viewing_steps; DROP TABLE viewing_guides; DROP TRIGGER remember_removed_release; DROP VIEW archive_series; DROP TABLE series_overrides; DROP TABLE series_links; DROP TABLE removed_releases; DELETE FROM schema_migrations WHERE version>=30',
   );
   db.prepare("INSERT INTO users(id,display_name,created_at,role) VALUES(?,?,?,'member')").run(
     'reader',
@@ -140,5 +140,34 @@ test('feedback is validated, rate limited and handled by admins', () => {
   assert.throws(
     () => messages.submitFeedback(db, 'user_old', { kind: 'other', body: 'over' }),
     (e) => e.status === 429,
+  );
+});
+
+test('RISK-14 v35 升级不改既有反馈，举报关联写失败不产生孤立反馈', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'feedback-upgrade-')),
+    file = join(dir, 'db.sqlite');
+  let db = openDatabase(file);
+  t.after(() => {
+    if (db.isOpen) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  db.exec('DROP TABLE IF EXISTS feedback_reports;DELETE FROM schema_migrations WHERE version=36');
+  db.prepare("INSERT INTO users(id,display_name,created_at,role) VALUES(?,?,?,'member')").run(
+    'reader',
+    '测试',
+    '2020-01-01',
+  );
+  db.exec(
+    "INSERT INTO feedback(id,user_id,kind,body,created_at) VALUES('old','reader','other','旧反馈','2020-01-01')",
+  );
+  db.close();
+  db = openDatabase(file);
+  assert.equal(db.prepare('SELECT MAX(version) v FROM schema_migrations').get().v, 36);
+  assert.equal(messages.myFeedback(db, 'reader').items[0].kind, 'other');
+  assert.equal(db.prepare('select count(*) n from feedback_reports').get().n, 0);
+  assert.throws(
+    () =>
+      db.exec("insert into feedback_reports(feedback_id,revision_id) values('missing','missing')"),
+    /FOREIGN KEY/,
   );
 });

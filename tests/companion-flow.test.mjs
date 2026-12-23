@@ -1415,3 +1415,63 @@ for (const plugin of [true, false])
       assert.deepEqual(errors, []);
     },
   );
+
+test(
+  'RISK-14 访客注册前可读隐私说明，举报公开感想和回复不上传浏览器信息，管理员复核并回信',
+  { timeout: 45000 },
+  async (t) => {
+    const { client, origin, db, choice, signIn, errors } = await laboratory(t, browser, bundle, {
+      invite: true,
+      communityEnabled: true,
+    });
+    await client.goto(origin + '/#/login');
+    await client.getByRole('link', { name: '隐私说明' }).first().click();
+    await client.getByRole('heading', { name: '隐私说明' }).waitFor();
+    for (const word of ['草稿', '截图', '备份', 'Bangumi', '举报', '邮箱'])
+      assert.ok((await client.locator('main').innerText()).includes(word), word);
+    const { publishNote } = await import('../server/personal.mjs');
+    const { addReply } = await import('../server/community.mjs');
+    const admin = await signIn('review_admin');
+    db.prepare("update users set role='admin' where id=?").run(admin);
+    const a = await signIn('audit_owner');
+    const n = createNote(db, a, {
+      subjectId: choice.subjectId,
+      scope: 'overall',
+      visibility: 'public',
+      body: '公开演练原文',
+    });
+    publishNote(db, a, n.id, { expectedVersion: n.version, score: 8, spoiler: false });
+    addReply(db, a, n.id, { body: '公开演练回复' });
+    await signIn('audit_reader');
+    await client.goto(origin + '/?reader#/subject/' + choice.subjectId);
+    await client.getByRole('button', { name: '跳过引导' }).click();
+    await client.getByRole('button', { name: /查看回复，共 1/ }).click();
+    for (const type of ['感想', '回复']) {
+      await client.getByRole('button', { name: '举报' + type, exact: true }).click();
+      const dialog = client.getByRole('dialog');
+      assert.equal(await dialog.getByRole('checkbox').count(), 0);
+      await dialog.getByRole('textbox').fill(type + '处理测试');
+      const sent = client.waitForRequest(
+        (r) => r.method() === 'POST' && r.url().endsWith('/api/me/feedback'),
+      );
+      await dialog.getByRole('button', { name: '提交举报' }).click();
+      const body = (await sent).postDataJSON();
+      assert.equal(body.kind, 'report');
+      assert.doesNotMatch(JSON.stringify(body), /公开演练|appVersion|page|userAgent/);
+      await dialog.getByText(/收到了/).waitFor();
+      await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    }
+    await signIn('review_admin');
+    await client.goto(origin + '/?admin#/admin/messages');
+    await client.getByRole('button', { name: '跳过引导' }).click();
+    const card = client.locator('.admin-feedback').filter({ hasText: '回复处理测试' });
+    await card.getByText('公开演练回复', { exact: true }).waitFor();
+    await card.getByRole('button', { name: '隐藏这条评论' }).click();
+    await card.getByText(/已不可见|已隐藏/).waitFor();
+    await card.getByRole('textbox').fill('已核实并隐藏');
+    await card.getByRole('button', { name: '回复并标为已处理' }).click();
+    await card.waitFor({ state: 'hidden' });
+    assert.equal(db.prepare('SELECT count(*) n FROM hidden_replies').get().n, 1);
+    assert.deepEqual(errors, []);
+  },
+);

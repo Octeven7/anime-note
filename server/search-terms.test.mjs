@@ -161,7 +161,7 @@ test('重启和资料更新后词仍保留，v34 旧库可升级', (t) => {
   put(db, 112146, 'OVERLORD');
   put(db, 7, '某作品');
   db.exec(
-    'DROP TABLE search_term_works; DROP TABLE search_terms; DELETE FROM schema_migrations WHERE version=35',
+    'DROP TABLE IF EXISTS feedback_reports; DROP TABLE search_term_works; DROP TABLE search_terms; DELETE FROM schema_migrations WHERE version>=35',
   );
   db.close();
   db = openDatabase(file);

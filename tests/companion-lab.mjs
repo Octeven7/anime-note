@@ -40,7 +40,12 @@ export async function webBundle() {
   );
 }
 
-export async function laboratory(t, browser, bundle, { invite = false } = {}) {
+export async function laboratory(
+  t,
+  browser,
+  bundle,
+  { invite = false, communityEnabled = false } = {},
+) {
   const db = openDatabase(':memory:');
   const subjectId = storeBundle(db, {
     subject: { id: 101, type: 2, name: '测试动画', eps: 1 },
@@ -59,7 +64,12 @@ export async function laboratory(t, browser, bundle, { invite = false } = {}) {
     await new Promise((resolve) => reservation.close(resolve));
   }
   const config = invite
-    ? { mode: 'invite', appOrigin: 'http://127.0.0.1:' + port, allowInsecureLoopback: true }
+    ? {
+        mode: 'invite',
+        appOrigin: 'http://127.0.0.1:' + port,
+        allowInsecureLoopback: true,
+        communityEnabled,
+      }
     : undefined;
   const api = createApp({ db, client: {}, releaseNotes: [], config });
   api.listen(port, '127.0.0.1');

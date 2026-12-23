@@ -1917,3 +1917,183 @@ test('announcements and feedback reach admins only through the admin routes', as
     await close();
   }
 });
+
+async function auditSession(lab, username = 'root_admin') {
+  const isAdmin = username === 'root_admin';
+  const login = await lab.request('/api/auth/' + (isAdmin ? 'login' : 'redeem'), {
+    method: 'POST',
+    headers: { Origin: ADMIN_ORIGIN },
+    body: {
+      username,
+      password: PASSWORD,
+      ...(isAdmin
+        ? {}
+        : {
+            displayName: username,
+            inviteCode: issueInvite(lab.db).code,
+            confirmPassword: PASSWORD,
+          }),
+    },
+  });
+  assert.ok([200, 201].includes(login.status));
+  const id = login.body.user.id;
+  return {
+    id,
+    call: (path, method = 'GET', body) =>
+      lab.request('/api/me/' + path, {
+        method,
+        body,
+        headers: {
+          Origin: ADMIN_ORIGIN,
+          Cookie: lab.cookie(login),
+          'X-Expected-User-Id': id,
+          'User-Agent': 'private-browser-test',
+        },
+      }),
+  };
+}
+
+test('ADM-01 同一账号网页和设备各成功一批，重试、失败及恢复不多计，后台分来源可对账', async (t) => {
+  const lab = await setup();
+  t.after(lab.close);
+  const admin = await auditSession(lab),
+    user = await auditSession(lab, 'capture_audit');
+  const device = (action, body) =>
+    lab.request('/api/desktop/' + action, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + 'a'.repeat(64), Origin: ADMIN_ORIGIN },
+      body,
+    });
+  const start = await device('start', {});
+  assert.equal((await user.call('desktop/approve', 'POST', start.body)).status, 200);
+  const web = {
+    subjectId: lab.sid,
+    episodeId: 'bgm-episode-10',
+    id: crypto.randomUUID(),
+    rows: [{ seconds: 1, text: '网页' }],
+  };
+  const native = {
+    account: user.id,
+    batch: { ...web, id: crypto.randomUUID(), rows: [...web.rows, { seconds: 2, text: '设备' }] },
+  };
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await user.call('companion', 'POST', web)).status, 201);
+    assert.equal((await device('upload', native)).status, 200);
+  }
+  assert.equal((await device('upload', { ...native, account: 'another' })).status, 409);
+  const { exportPersonal, restorePersonal } = await import('./backup.mjs');
+  const copy = exportPersonal(lab.db, user.id);
+  restorePersonal(lab.db, copy, { userId: user.id });
+  assert.equal((await user.call('companion', 'POST', web)).status, 201);
+  const dashboard = await admin.call('admin/dashboard');
+  assert.equal(dashboard.status, 200);
+  assert.deepEqual(dashboard.body.companion, { today: 2, users: 1, records: 3, month: 2 });
+  assert.deepEqual(dashboard.body.companionSources, {
+    web: { batches: 1, records: 1 },
+    desktop: { batches: 1, records: 2 },
+  });
+  assert.equal((await user.call('admin/dashboard')).status, 403);
+});
+
+test('RISK-14 举报绑定公开版本和回复，区分已撤回内容，不采集上下文，处理结果仅举报人能看', async (t) => {
+  const lab = await setup({ communityEnabled: true });
+  t.after(lab.close);
+  const admin = await auditSession(lab),
+    a = await auditSession(lab, 'author_alpha'),
+    b = await auditSession(lab, 'reader_beta');
+  const { createNote, publishNote, saveDraft } = await import('./personal.mjs');
+  function make(visibility) {
+    const n = createNote(lab.db, a.id, {
+      scope: 'overall',
+      subjectId: lab.sid,
+      body: visibility + '原版内容',
+      visibility,
+    });
+    return publishNote(
+      lab.db,
+      a.id,
+      n.id,
+      { expectedVersion: n.version, spoiler: false, score: 8 },
+      { allowFollowers: true },
+    );
+  }
+  const pub = make('public');
+  const reply = await a.call('impressions/' + pub.id + '/replies', 'POST', { body: '原版回复' });
+  assert.equal(reply.status, 201);
+  const report = (n, extra = {}) =>
+    b.call('feedback', 'POST', {
+      kind: 'report',
+      body: '举报测试',
+      target: { noteId: n.id, version: n.version, ...extra },
+    });
+  for (const n of [make('private'), make('followers'), { ...pub, version: pub.version + 1 }]) {
+    assert.equal((await report(n)).status, 404);
+  }
+  assert.equal((await report(pub, { replyId: crypto.randomUUID() })).status, 404);
+  const first = await report(pub);
+  assert.equal(first.status, 201);
+  const second = await report(pub, { replyId: reply.body.id });
+  assert.equal(second.status, 201);
+  assert.equal((await b.call('admin/feedback')).status, 403);
+  assert.equal((await a.call('feedback')).body.items.length, 0);
+  const mine = await b.call('feedback');
+  assert.equal(mine.body.items[0].kind, 'report');
+  assert.doesNotMatch(mine.text, /原版|private-browser-test|private|followers|revision_/);
+  const queue = async () => (await admin.call('admin/feedback')).body.items;
+  const items = await queue();
+  assert.equal(items.length, 2);
+  assert.ok(items.every((f) => !f.page && !f.userAgent && !f.appVersion));
+  const item = items.find((f) => f.id === second.body.id);
+  assert.equal(item.target.body, '原版回复');
+  const { kind, id, actor } = item.target;
+  assert.equal((await admin.call('admin/dashboard', 'POST', { kind, id, actor })).status, 200);
+  assert.equal((await admin.call('admin/dashboard', 'POST', { kind, id, actor })).status, 409);
+  assert.equal((await report(pub, { replyId: id })).status, 404);
+  const draft = saveDraft(lab.db, a.id, pub.id, {
+    expectedVersion: pub.version,
+    visibility: 'public',
+    body: '新版内容',
+  });
+  publishNote(lab.db, a.id, pub.id, { expectedVersion: draft.version, spoiler: false, score: 8 });
+  assert.ok((await queue()).every((f) => f.target === null));
+  const old = items.find((f) => f.id === first.body.id).target;
+  assert.equal(
+    (await admin.call('admin/dashboard', 'POST', { kind: old.kind, id: old.id, actor: old.actor }))
+      .status,
+    409,
+  );
+  assert.equal(
+    (
+      await admin.call('admin/feedback/' + first.body.id, 'PUT', {
+        status: 'done',
+        reply: '管理员回复',
+      })
+    ).status,
+    200,
+  );
+  assert.match((await b.call('feedback')).text, /管理员回复/);
+  assert.doesNotMatch((await a.call('feedback')).text, /管理员回复/);
+});
+test('RISK-14 社区关闭仍可反馈，拒绝举报，不接受伪造的目标', async (t) => {
+  const lab = await setup();
+  t.after(lab.close);
+  const user = await auditSession(lab);
+  assert.equal(
+    (
+      await user.call('feedback', 'POST', {
+        kind: 'report',
+        body: '测试',
+        target: { noteId: 'missing', version: 1 },
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await user.call('feedback', 'POST', { kind: 'bug', body: '测试', target: {} })).status,
+    400,
+  );
+  assert.equal(
+    (await user.call('feedback', 'POST', { kind: 'bug', body: '正常测试' })).status,
+    201,
+  );
+});

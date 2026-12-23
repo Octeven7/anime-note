@@ -1,5 +1,6 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { laboratory, launch, webBundle } from './companion-lab.mjs';
 import { LOCAL_USER_ID, getNote, createNote } from '../server/personal.mjs';
 import { companionImages, importCompanion } from '../server/companion.mjs';
@@ -17,6 +18,17 @@ after(async () => {
 
 const texts = ['第一张 · 流星', '第二张 · 音乐响起', '第三张 · 片尾 🎞'];
 const times = ['00:11', '00:22', '00:33'];
+
+// waitForFunction inspects the returned Promise itself before it resolves.
+// Poll the resolved storage predicate and require an actual boolean true.
+async function waitStored(client, predicate, message, arg, timeout = 8000) {
+  const until = performance.now() + timeout;
+  do {
+    if ((await client.evaluate(predicate, arg)) === true) return;
+    await delay(25);
+  } while (performance.now() < until);
+  assert.fail(message);
+}
 
 test(
   'NOTE-01 只有截图和时间点，切到同集另一篇手记也不能进回收站',
@@ -79,7 +91,11 @@ for (const plugin of [true, false])
       await client.evaluate(() => window.shoot(22, 'blue'));
       await client.evaluate(() => window.resumeEdit());
       await client.waitForFunction(() => !ui.busy && data.batches[0].rows.length === 2);
-      await client.waitForFunction(async () => (await window.batches())[0].rows[0].text === '新句');
+      await waitStored(
+        client,
+        async () => (await window.batches())[0].rows[0].text === '新句',
+        '慢写后本机没有保留新句',
+      );
       await client.waitForFunction(
         (p) => (p ? ui.record?.row : ui.sel) === data.batches[0].rows[1]?.id,
         plugin,
@@ -95,8 +111,10 @@ test('CAP-03 桌面授权失效，自动同步不得上传或删除，重启后�
   const input = await shot(client, 0, false);
   await input.fill('断开前');
   await client.locator('.editor .primary').click();
-  await client.waitForFunction(
+  await waitStored(
+    client,
     async () => !ui.busy && (await window.batches())[0].rows[0].text === '断开前',
+    '断开授权前未持久化',
   );
   const [batch] = await client.evaluate(() => window.batches());
   db.exec('DELETE FROM desktop_grants');
@@ -137,8 +155,10 @@ async function shot(client, index, plugin) {
     ([i, color]) => window.shoot(i * 11, color),
     [index + 1, ['red', 'green', 'blue'][index]],
   );
-  await client.waitForFunction(
+  await waitStored(
+    client,
     async (n) => (await window.batches())[0]?.rows.length === n,
+    '截图未落盘',
     index + 1,
   );
   await client
@@ -172,9 +192,13 @@ for (const plugin of [false, true]) {
 for (const [fault, reason] of [
   ['旧值覆盖', /主动保存或直接切图后原句丢失/],
   ['误写正文', /名场面描述写入了标题或正文/],
+  ['清理未生效', /保存后本机副本仍未清理/],
 ]) {
   test('负对照 · ' + fault + ' 必须被跨端断言拦住', async (t) => {
-    await assert.rejects(journey(t, false, fault), { code: 'ERR_ASSERTION', message: reason });
+    await assert.rejects(journey(t, fault === '清理未生效', fault), {
+      code: 'ERR_ASSERTION',
+      message: reason,
+    });
   });
 }
 test('CAP-03 插件预选账号不符，网页明确提示并保留原批，重试不上传', async (t) => {
@@ -209,6 +233,208 @@ test('CAP-03 插件预选账号不符，网页明确提示并保留原批，重�
   assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 0);
   assert.deepEqual(errors, []);
 });
+test('CAP-03 旧版回执是唯一账号凭据，手记失效后换号仍不能导入，切回原账号可重试', async (t) => {
+  const { client, extension, site, uploads, db, choice, errors, signIn } = await laboratory(
+    t,
+    browser,
+    bundle,
+    { invite: true },
+  );
+  const owner = await signIn('reader_a');
+  await extension();
+  const input = await shot(client, 0, true);
+  await input.fill('原账号的截图');
+  await client.locator('.record .btn-yellow').click();
+  await client.getByRole('button', { name: /看完了，同步|同步到手记/ }).click();
+  await client.waitForFunction(() => window.opened.length);
+  // Before account binding, the extension only recorded the user in the receipt.
+  await client.evaluate(
+    async ({ owner, subjectId }) => {
+      const [batch] = await window.batches();
+      delete batch.binding.account;
+      batch.receipt = { noteId: 'note_aaa', subjectId, account: owner };
+      await chrome.storage.local.set({ ['batch:' + batch.id]: batch });
+    },
+    { owner, subjectId: choice.subjectId },
+  );
+  const missing = await site(true, { id: 'note_aaa', subjectId: choice.subjectId });
+  await waitStored(client, async () => !(await window.batches())[0].receipt, '未清除失效回执');
+  await missing.close();
+  const other = await signIn('reader_b');
+  assert.notEqual(other, owner);
+  const wrong = await site(true);
+  await wrong
+    .getByText(/切回.*账号/)
+    .or(wrong.locator('.scene-editor').first())
+    .first()
+    .waitFor();
+  assert.equal(uploads.length, 0, '失效回执丢了原账号，记录被重传给另一人');
+  assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 0);
+  await wrong
+    .getByRole('status')
+    .filter({ hasText: /切回.*账号/ })
+    .waitFor();
+  await wrong.close();
+  assert.equal(await signIn('reader_a'), owner);
+  const original = await site(true);
+  await original.locator('.scene-editor input').first().waitFor();
+  await waitStored(
+    client,
+    async () => !!(await window.batches())[0].receipt,
+    '切回原账号后回执未落盘',
+  );
+  const [batch] = await client.evaluate(() => window.batches());
+  assert.equal(batch.receipt.account, owner);
+  assert.equal(uploads.length, 1);
+  assert.equal(getNote(db, owner, batch.receipt.noteId).draft.scenes[0].text, '原账号的截图');
+  assert.throws(() => getNote(db, other, batch.receipt.noteId), { status: 404 });
+  assert.deepEqual(errors, []);
+});
+test('CAP-03 旧版未选集入口未登录不读批次，登录后只允许原账号整理', async (t) => {
+  const { client, extension, site, uploads, errors, signIn, origin } = await laboratory(
+    t,
+    browser,
+    bundle,
+    { invite: true },
+  );
+  await extension();
+  await shot(client, 0, true);
+  await client.evaluate(async (origin) => {
+    const [batch] = await window.batches();
+    delete batch.binding;
+    batch.meta = { title: '未选集片名', raw: '未选集片名', key: '' };
+    await chrome.storage.local.set({ ['batch:' + batch.id]: batch });
+    window.opened.push(origin + '/#/companion?' + batch.id);
+  }, origin);
+  const guest = await site(true);
+  await guest.locator('.companion-page a[href="#/login"]').waitFor();
+  assert.doesNotMatch(await guest.locator('.companion-page').innerText(), /未选集片名/);
+  await guest.close();
+  await signIn('reader_a');
+  const first = await site(true);
+  await first
+    .getByText(/未选集片名/)
+    .first()
+    .waitFor();
+  await first.close();
+  await signIn('reader_b');
+  const second = await site(true);
+  await second
+    .locator('.companion-page')
+    .getByText(/切回.*账号|未选集片名/)
+    .first()
+    .waitFor();
+  assert.doesNotMatch(await second.locator('.companion-page').innerText(), /未选集片名/);
+  assert.equal(uploads.length, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('CAP-04 回执冲突或缺失账号不能替另一人清理本机记录', async (t) => {
+  const { client, extension, errors } = await laboratory(t, browser, bundle);
+  await extension();
+  await shot(client, 0, true);
+  const results = await client.evaluate(async () => {
+    const [batch] = await window.batches();
+    const key = 'batch:' + batch.id;
+    const sender = {
+      tab: { id: 2 },
+      frameId: 0,
+      url: location.origin + '/#/subject/' + batch.binding.subjectId + '?watchBatch=' + batch.id,
+    };
+    const ack = { type: 'ack', id: batch.id, noteId: 'note_abc', saved: true };
+    const outcomes = [];
+    for (const msg of [
+      ack,
+      { ...ack, account: 'other' },
+      { type: 'noteSaved', account: 'other', noteId: ack.noteId },
+      { type: 'noteMissing', account: 'other', noteId: ack.noteId },
+      { type: 'read', id: batch.id, account: 'other' },
+    ]) {
+      const original = structuredClone(batch);
+      original.sealed = true;
+      if (msg.account) {
+        original.binding.account = 'owner';
+        original.receipt = { account: 'other', noteId: ack.noteId };
+      }
+      await chrome.storage.local.set({ [key]: original });
+      const reply = await window.dispatchToWorker(msg, sender);
+      const [remaining] = await window.batches();
+      outcomes.push({
+        unchanged: JSON.stringify(remaining) === JSON.stringify(original),
+        returned: !!reply.batch,
+      });
+    }
+    return outcomes;
+  });
+  for (const result of results) assert.deepEqual(result, { unchanged: true, returned: false });
+  assert.deepEqual(errors, []);
+});
+
+test('CAP-03 片尾自动同步展示去向，丢回执后换号零上传，原账号重试只有一篇', async (t) => {
+  const { client, extension, site, uploads, db, errors, signIn } = await laboratory(
+    t,
+    browser,
+    bundle,
+    { invite: true },
+  );
+  const owner = await signIn('reader_a');
+  await extension();
+  const input = await shot(client, 0, true);
+  await input.fill('片尾未收回执');
+  await client.locator('.record .btn-yellow').click();
+  await waitStored(
+    client,
+    async () => (await window.batches())[0]?.rows[0].text === '片尾未收回执',
+    '片尾前未落盘',
+  );
+  await client.evaluate(async () =>
+    chrome.runtime.sendMessage({ type: 'finish', id: (await window.batches())[0].id }),
+  );
+  await client.context().route(
+    '**/api/me/companion',
+    async (route) => {
+      const res = await route.fetch({ maxRedirects: 0 });
+      await route.fulfill({
+        status: 503,
+        json: { error: res.status() === 201 ? '测试丢回执' : '测试未能建立草稿' },
+      });
+    },
+    { times: 1 },
+  );
+  const first = await site(true);
+  await first
+    .getByText(/测试丢回执/)
+    .first()
+    .waitFor();
+  const note = db.prepare('SELECT id,user_id FROM notes').get();
+  assert.equal(note.user_id, owner);
+  assert.match(await first.locator('.companion-upload').innerText(), /reader_a/);
+  assert.equal((await client.evaluate(() => window.batches()))[0].receipt, undefined);
+  await first.close();
+  await signIn('reader_b');
+  const wrong = await site(true);
+  await wrong
+    .getByRole('status')
+    .filter({ hasText: /切回.*账号/ })
+    .waitFor();
+  assert.equal(await wrong.locator('.companion-upload a[href="#/settings/account"]').count(), 1);
+  assert.equal(uploads.length, 0);
+  assert.equal(await wrong.locator('.companion-upload img').count(), 0);
+  await wrong.close();
+  await signIn('reader_a');
+  const retry = await site(true);
+  await retry.locator('.scene-editor input').first().waitFor();
+  await waitStored(
+    client,
+    async (id) => (await window.batches())[0]?.receipt?.noteId === id,
+    '原账号未取得同一篇手记的回执',
+    note.id,
+  );
+  assert.equal(uploads.length, 1);
+  assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 1);
+  assert.equal(getNote(db, owner, note.id).draft.scenes[0].text, '片尾未收回执');
+  assert.deepEqual(errors, []);
+});
 async function journey(t, plugin, fault) {
   const { client, desktop, extension, site, uploads, db, errors, choice } = await laboratory(
     t,
@@ -230,8 +456,10 @@ async function journey(t, plugin, fault) {
     if (i !== 1) {
       await save.click();
       await client.waitForFunction(() => !ui.busy);
-      await client.waitForFunction(
+      await waitStored(
+        client,
         async ([i, text]) => (await window.batches())[0]?.rows[i]?.text === text,
+        '主动保存后原文未写入本机',
         [i, texts[i]],
       );
     }
@@ -278,7 +506,7 @@ async function journey(t, plugin, fault) {
   const page = await site(plugin);
   const fields = page.locator('.scene-editor input[aria-label$="描述"]');
   await fields.first().waitFor();
-  await client.waitForFunction(async () => !!(await window.batches())[0]?.receipt);
+  await waitStored(client, async () => !!(await window.batches())[0]?.receipt, '没有收到导入回执');
   const noteId = await client.evaluate(async () => (await window.batches())[0].receipt.noteId);
   if (plugin)
     assert.equal(
@@ -342,10 +570,23 @@ async function journey(t, plugin, fault) {
   assert.equal(await client.evaluate(async () => (await window.batches()).length), 1);
   assert.equal(db.prepare('SELECT count(*) n FROM episode_progress').get().n, 0);
   const saved = page.waitForResponse((r) => r.url().endsWith('/publish'));
+  if (fault === '清理未生效')
+    await client.evaluate(() => {
+      chrome.storage.local.remove = async () => {
+        window.removalAttempted = true;
+      };
+    });
   await page.getByRole('button', { name: '没保存上，重试', exact: true }).click();
   assert.ok((await saved).ok());
   if (!plugin) await client.evaluate(() => reconcile());
-  await client.waitForFunction(async () => !(await window.batches()).length);
+  if (fault === '清理未生效') await client.waitForFunction(() => window.removalAttempted);
+  await waitStored(
+    client,
+    async () => !(await window.batches()).length,
+    '保存后本机副本仍未清理',
+    undefined,
+    fault === '清理未生效' ? 200 : 8000,
+  );
   assert.deepEqual(
     read().published.scenes.map((s) => s.text),
     changed,

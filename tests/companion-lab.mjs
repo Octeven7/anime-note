@@ -1,11 +1,13 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { build } from 'vite';
 import { openDatabase } from '../server/database.mjs';
 import { storeBundle } from '../server/catalog.mjs';
 import { createApp } from '../server/app.mjs';
+import { issueInvite } from '../server/auth.mjs';
 
 const read = (path) => readFileSync(path, 'utf8');
 export async function launch() {
@@ -38,7 +40,7 @@ export async function webBundle() {
   );
 }
 
-export async function laboratory(t, browser, bundle) {
+export async function laboratory(t, browser, bundle, { invite = false } = {}) {
   const db = openDatabase(':memory:');
   const subjectId = storeBundle(db, {
     subject: { id: 101, type: 2, name: '测试动画', eps: 1 },
@@ -47,8 +49,20 @@ export async function laboratory(t, browser, bundle) {
     persons: [],
   });
   const choice = { subjectId, episodeId: 'bgm-episode-102', label: '测试动画 · 第 1 话' };
-  const api = createApp({ db, client: {}, releaseNotes: [] });
-  api.listen(0, '127.0.0.1');
+  // Invite mode requires the exact browser origin before the HTTP server is constructed.
+  let port = 0;
+  if (invite) {
+    const reservation = createServer();
+    reservation.listen(0, '127.0.0.1');
+    await once(reservation, 'listening');
+    port = reservation.address().port;
+    await new Promise((resolve) => reservation.close(resolve));
+  }
+  const config = invite
+    ? { mode: 'invite', appOrigin: 'http://127.0.0.1:' + port, allowInsecureLoopback: true }
+    : undefined;
+  const api = createApp({ db, client: {}, releaseNotes: [], config });
+  api.listen(port, '127.0.0.1');
   await once(api, 'listening');
   const origin = 'http://127.0.0.1:' + api.address().port;
   const context = await browser.newContext({ serviceWorkers: 'block', reducedMotion: 'reduce' });
@@ -242,7 +256,33 @@ export async function laboratory(t, browser, bundle) {
     await page.goto(url);
     return page;
   }
-  return { client, desktop, extension, site, uploads, db, choice, errors };
+  // Same browser cookie jar as the site, different real sessions in the in-memory database.
+  const accounts = new Set();
+  const password = randomBytes(16).toString('hex');
+  async function signIn(username) {
+    const first = !accounts.has(username);
+    const data = first
+      ? {
+          username,
+          password,
+          confirmPassword: password,
+          displayName: username,
+          inviteCode: issueInvite(db).code,
+        }
+      : { username, password };
+    const result = await context.request.post(
+      origin + '/api/auth/' + (first ? 'redeem' : 'login'),
+      {
+        headers: { Origin: origin },
+        data,
+        maxRedirects: 0,
+      },
+    );
+    if (!result.ok()) throw Error('隔离测试登录失败 ' + result.status());
+    accounts.add(username);
+    return (await result.json()).user.id;
+  }
+  return { client, desktop, extension, site, uploads, db, choice, errors, signIn, origin };
 }
 
 // Simulate the extension APIs, not the worker, popup, video encoder or web bridge.

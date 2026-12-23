@@ -319,6 +319,165 @@ test('EXT-05 片尾浮窗上一帧的迟到关闭通知不影响新一帧', asyn
   );
   assert.deepEqual(errors, []);
 });
+async function miniEditor(lab) {
+  const { client, desktop } = lab;
+  await desktop();
+  await client.getByRole('button', { name: '收成迷你条' }).click();
+  await client.evaluate(() => window.shoot(11, 'red'));
+  const input = client.locator('[data-key="strip"]');
+  await input.waitFor();
+  return input;
+}
+for (const action of ['Enter', '失焦']) {
+  test('WIN-03 迷你条' + action + '写入失败必须提示、保留原文，重试后片尾只上传一次', async (t) => {
+    const lab = await laboratory(t, browser, bundle);
+    const { client, uploads, errors } = lab;
+    const input = await miniEditor(lab);
+    await input.fill('第一稿');
+    await client.evaluate(() => {
+      window.emit({ type: 'ended', previous: 'fixture' });
+      const edit = DangoSource.editRow;
+      DangoSource.editRow = async () => {
+        window.rejected = true;
+        DangoSource.editRow = edit;
+        throw Error('本机存储失败');
+      };
+    });
+    if (action === 'Enter') await input.press('Enter');
+    else await input.blur();
+    await client.waitForFunction(() => window.rejected);
+    assert.equal(await client.getByRole('alert').count(), 1, '迷你条静默吞掉了保存失败');
+    assert.equal(await input.inputValue(), '第一稿');
+    assert.equal((await client.evaluate(() => window.batches()))[0].rows[0].text, '');
+    assert.deepEqual(uploads, []);
+    await input.fill('重试时补写的名场面');
+    await input.press('Enter');
+    await client.waitForFunction(() => window.opened.length === 1);
+    assert.equal(uploads.length, 1);
+    assert.equal(uploads[0].rows[0].text, '重试时补写的名场面');
+    assert.deepEqual(errors, []);
+  });
+}
+test('WIN-03 迷你条慢写中连截，上一帧只写一次且保留新一帧', async (t) => {
+  const lab = await laboratory(t, browser, bundle);
+  const { client, errors } = lab;
+  const input = await miniEditor(lab);
+  await input.fill('第一帧');
+  await client.evaluate(() => {
+    const edit = DangoSource.editRow;
+    window.editCalls = 0;
+    const slow = new Promise((resolve) => (window.releaseEdit = resolve));
+    DangoSource.editRow = async (...args) => {
+      window.editCalls++;
+      await slow;
+      return edit(...args);
+    };
+  });
+  await input.press('Enter');
+  await client.waitForFunction(() => window.editCalls > 0);
+  await client.evaluate(() => window.shoot(22, 'blue'));
+  await client.waitForFunction(() => data.batches[0]?.rows.length === 2);
+  await client.evaluate(() => window.releaseEdit());
+  await client.waitForFunction(() => ui.strip?.row === data.batches[0].rows[1].id);
+  assert.equal(await client.evaluate(() => window.editCalls), 1, '慢写和连截重复提交了第一帧');
+  await input.fill('第二帧');
+  await input.press('Escape');
+  await input.waitFor({ state: 'hidden' });
+  assert.deepEqual(
+    (await client.evaluate(() => window.batches()))[0].rows.map((r) => r.text),
+    ['第一帧', '第二帧'],
+  );
+  assert.deepEqual(errors, []);
+});
+
+async function inlineEditor(lab) {
+  const { client, extension } = lab;
+  await extension();
+  await client.evaluate(() => {
+    // A player with no dock falls back to the standalone closed shadow editor.
+    delete window.dangoDock;
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (options) {
+      return attach.call(this, { ...options, mode: 'open' });
+    };
+    return window.shoot(11, 'red');
+  });
+  const input = client.getByPlaceholder('记下此刻的想法');
+  await input.waitFor();
+  return input;
+}
+for (const action of ['Escape', '关闭']) {
+  test('EXT-05 备用编辑框片尾' + action + '先存时间与描述，再打开网页', async (t) => {
+    const lab = await laboratory(t, browser, bundle);
+    const { client, site, uploads, errors } = lab;
+    const input = await inlineEditor(lab);
+    await client.getByRole('spinbutton').fill('83');
+    await input.fill('备用框的名场面');
+    await client.evaluate(() => document.querySelector('video').dispatchEvent(new Event('ended')));
+    if (action === 'Escape') await input.press('Escape');
+    else await client.getByRole('button', { name: '关闭', exact: true }).click();
+    await client.waitForFunction(() => window.opened.length === 1);
+    const [batch] = await client.evaluate(() => window.batches());
+    assert.equal(batch.rows[0].text, '备用框的名场面');
+    assert.equal(batch.rows[0].seconds, 83);
+    const page = await site(true);
+    const field = page.locator('.scene-editor input[aria-label$="描述"]').first();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), '备用框的名场面');
+    assert.equal(uploads.length, 1);
+    assert.deepEqual(errors, []);
+  });
+}
+test('EXT-05 备用编辑框取消中文候选、非法时间都不能丢字', async (t) => {
+  const lab = await laboratory(t, browser, bundle);
+  const { client, errors } = lab;
+  const input = await inlineEditor(lab);
+  await input.fill('中文候选');
+  await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true });
+  assert.ok(await input.isVisible(), '输入法取消选词却关闭了备用框');
+  await client.getByRole('spinbutton').fill('360000');
+  await input.press('Escape');
+  assert.equal(await input.inputValue(), '中文候选');
+  assert.equal((await client.evaluate(() => window.batches()))[0].rows[0].seconds, 11);
+  assert.deepEqual(errors, []);
+});
+test('EXT-05 备用编辑框连截时写失败保留两帧，补写重试再片尾同步', async (t) => {
+  const lab = await laboratory(t, browser, bundle);
+  const { client, errors } = lab;
+  const input = await inlineEditor(lab);
+  await input.fill('第一帧未完成');
+  await client.evaluate(() => {
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async (msg) => {
+      if (msg.type !== 'edit') return send(msg);
+      chrome.runtime.sendMessage = send;
+      return { error: '本机存储失败' };
+    };
+    return window.shoot(22, 'blue');
+  });
+  assert.equal(await input.inputValue(), '第一帧未完成');
+  assert.equal((await client.evaluate(() => window.batches()))[0].rows.length, 2);
+  await client.evaluate(() => document.querySelector('video').dispatchEvent(new Event('ended')));
+  await input.fill('第一帧重试');
+  await client.getByRole('button', { name: '保存修改' }).click();
+  await client.waitForFunction(
+    () =>
+      document.querySelector('input[type=number]')?.value === '22' ||
+      [...document.querySelectorAll('div')].some(
+        (el) => el.shadowRoot?.querySelector('input')?.value === '22',
+      ),
+  );
+  assert.equal(await client.evaluate(() => window.opened.length), 0);
+  await input.fill('第二帧');
+  await input.press('Escape');
+  await client.waitForFunction(() => window.opened.length === 1);
+  assert.deepEqual(
+    (await client.evaluate(() => window.batches()))[0].rows.map((r) => r.text),
+    ['第一帧重试', '第二帧'],
+  );
+  assert.deepEqual(errors, []);
+});
+
 async function shot(client, index, plugin) {
   await client.evaluate(
     ([i, color]) => window.shoot(i * 11, color),

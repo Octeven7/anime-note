@@ -380,7 +380,14 @@ test('陪看选择跟随当前播放，回首页保留批次，失效手记链�
     subjectId: 'subject_def',
     account: 'owner',
   };
+  await run({ type: 'open', id: priorId }, popup);
+  const readBatch = { type: 'read', id: priorId, account: 'owner' };
+  assert.equal((await run(readBatch, importer)).batch.binding.account, 'owner');
+  await assert.rejects(run({ ...readBatch, account: 'other' }, importer), /账号/);
+  await assert.rejects(run({ ...ack, account: 'other', saved: true }, importer), /账号/);
+  assert.ok((await local.get(key))[key]);
   await run(ack, importer);
+  await assert.rejects(run({ ...ack, noteId: 'note_456', saved: true }, importer), /手记/);
   assert.equal((await local.get(key))[key].rows.length, 1);
   await run({ type: 'open', id: priorId }, popup);
   assert.equal(opened.at(-1), site + '/#/subject/subject_def?note=note_123');

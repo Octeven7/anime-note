@@ -1,0 +1,140 @@
+// One command for local runs and CI. No AI, external accounts or live services required.
+import { spawnSync, execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+process.chdir(fileURLToPath(new URL('../', import.meta.url)));
+const dir = 'artifacts/regression';
+mkdirSync(dir, { recursive: true });
+const file = dir + '/latest.json';
+const root = process.cwd();
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const head = git('rev-parse', 'HEAD');
+const dirty = !!git('status', '--porcelain');
+const report = {
+  head,
+  dirty,
+  started: new Date().toISOString(),
+  node: process.version,
+  status: 'running',
+  suites: [],
+  problems: [],
+  excluded: [
+    'Windows 原生播放器、安装升级',
+    '真实扩展权限与浮窗宿主',
+    '真实账号、外部服务、生产环境与长时观察',
+  ],
+};
+const save = () => writeFileSync(file, JSON.stringify(report, null, 2) + '\n');
+save();
+const snapshot = 'tests/inventory.json';
+const baseline = existsSync(snapshot) ? JSON.parse(readFileSync(snapshot, 'utf8')) : {};
+const tracked = git('ls-files', '-co', '-z', '--exclude-standard').split('\0');
+const candidate = (p) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(p);
+const files = tracked.filter(candidate);
+const inventory = {};
+const relativeFile = (p) => relative(root, p).replaceAll('\\', '/');
+const problem = (msg) => {
+  report.problems.push(msg);
+  console.error('FAIL', msg);
+};
+const suites = [
+  ['网页', 'src'],
+  ['服务端', 'server'],
+  ['桌面', 'desktop'],
+  ['跨端浏览器', 'tests'],
+  ['主题对比度', null, 'scripts/check-contrast.mjs'],
+  ['插件实包', null, 'scripts/companion-packages.mjs', '--check'],
+];
+for (const [title, folder, ...command] of suites) {
+  const start = Date.now();
+  const suite = { title, status: 'running', checks: [] };
+  report.suites.push(suite);
+  const planned = folder ? files.filter((p) => p.startsWith(folder + '/')) : [];
+  const results = resolve(dir, folder + '-' + process.pid + '.json');
+  const before = report.problems.length;
+  console.log('\n=== ' + title + ' ===');
+  try {
+    if (folder && !planned.length) throw Error('没有发现测试文件');
+    const args = !folder
+      ? command
+      : folder === 'src'
+        ? [
+            'node_modules/vitest/vitest.mjs',
+            'run',
+            '--allowOnly=false',
+            '--reporter=default',
+            '--reporter=json',
+            '--outputFile.json=' + results,
+          ]
+        : [
+            '--test',
+            '--test-timeout=120000',
+            '--test-reporter=spec',
+            '--test-reporter-destination=stdout',
+            '--test-reporter=./scripts/node-results.mjs',
+            '--test-reporter-destination=' + results,
+            ...planned,
+          ];
+    const proc = spawnSync(process.execPath, args, {
+      stdio: 'inherit',
+      timeout: 300000,
+      env: { ...process.env, CI: 'true', VITE_SHARE_CARDS_ENABLED: 'false' },
+    });
+    if (proc.error) throw proc.error;
+    if (proc.status !== 0) problem(title + ' 进程未通过 ' + (proc.signal || proc.status));
+    if (folder) {
+      const raw = readFileSync(results, 'utf8');
+      const checks =
+        folder === 'src'
+          ? JSON.parse(raw).testResults.flatMap((f) =>
+              f.assertionResults.map((a) => ({
+                file: f.name,
+                name: a.fullName,
+                status: a.status === 'passed' ? 'pass' : a.status,
+              })),
+            )
+          : raw
+              .trim()
+              .split('\n')
+              .map((line) => JSON.parse(line));
+      for (const c of checks) {
+        const path = relativeFile(c.file);
+        if (!planned.includes(path)) throw Error('未登记测试文件 ' + path);
+        suite.checks.push({ ...c, file: path });
+        if (c.status !== 'pass') problem(path + ' ' + c.status + ' ' + c.name);
+        inventory[path] = (inventory[path] || 0) + 1;
+      }
+      for (const p of planned) if (!inventory[p]) problem(p + ' 未执行');
+    }
+  } catch (err) {
+    problem(title + ' ' + err.message);
+  } finally {
+    if (folder && existsSync(results)) unlinkSync(results);
+  }
+  suite.status = report.problems.length === before ? 'pass' : 'fail';
+  suite.ms = Date.now() - start;
+  console.log(title, suite.status, suite.checks.length || '', suite.ms + ' ms');
+  save();
+}
+for (const p of files) if (!inventory[p]) problem('未覆盖 ' + p);
+const record = process.argv.includes('--record-inventory');
+if (!record) {
+  if (!Object.keys(baseline).length) problem('缺少测试基线');
+  for (const [p, min] of Object.entries(baseline)) {
+    if (!(inventory[p] >= min)) problem(p + ' 消失或测试减少，原有 ' + min);
+  }
+}
+if (head !== git('rev-parse', 'HEAD') || (!dirty && git('status', '--porcelain')))
+  problem('测试期间目标发生变化');
+report.finished = new Date().toISOString();
+report.status = report.problems.length ? 'fail' : 'pass';
+if (record && !report.problems.length)
+  writeFileSync(
+    snapshot,
+    JSON.stringify(Object.fromEntries(Object.entries(inventory).sort()), null, 2) + '\n',
+  );
+save();
+console.log('回归结果', report.status, file, '本轮未覆盖', report.excluded.join('、'));
+if (report.problems.length) process.exitCode = 1;

@@ -54,6 +54,13 @@ test('客户端授权与登录会话绑定，重启重试不重复，保存回�
     assert.equal(first.saved, false);
     svc = desktopService(db, 'invite');
     assert.deepEqual(call('upload', { account, batch }), first);
+    const metrics = db
+      .prepare(
+        'SELECT count(*) batches, sum(items) scenes FROM operations WHERE items IS NOT NULL AND actor=?',
+      )
+      .get(account);
+    assert.equal(metrics.batches, 1, '设备首次导入计一次，重试不重复计数');
+    assert.equal(metrics.scenes, 1);
     const { noteId } = first;
     assert.equal(companionImages(db, account, noteId)[0].image, image);
     const items = [

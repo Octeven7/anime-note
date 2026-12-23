@@ -144,6 +144,11 @@ if (head !== git('rev-parse', 'HEAD') || (!dirty && git('status', '--porcelain')
   problem('测试期间目标发生变化');
 report.finished = new Date().toISOString();
 report.status = report.problems.length ? 'fail' : 'pass';
+if (report.status === 'fail') {
+  const path = dir + '/failed-' + head.slice(0, 12) + '-' + Date.now() + '.json';
+  writeFileSync(path, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+  console.error('已单独保留失败报告', path);
+}
 if (record && !report.problems.length)
   writeFileSync(
     snapshot,

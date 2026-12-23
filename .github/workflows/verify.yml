@@ -21,7 +21,9 @@ jobs:
         if: always()
         with:
           name: regression-${{ github.sha }}
-          path: artifacts/regression/latest.json
+          path: |
+            artifacts/regression/latest.json
+            artifacts/regression/failed-*.json
           if-no-files-found: error
       - name: Verify download and assemble matching web and API files
         run: |

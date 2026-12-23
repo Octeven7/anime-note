@@ -112,6 +112,7 @@ v24 将书架修改与收藏同步任务一起提交。返回的 `bangumiSync.pe
 | GET  | `/api/me/backup`         | 下载当前账号的个人 JSON 备份，包含私密内容和历史              |
 | GET  | `/api/me/backup/status`  | 本机模式返回自动备份状态；邀请模式返回 `403 FEATURE_DISABLED` |
 | POST | `/api/me/backup/restore` | 本机及登录账号预检、按选择恢复        |
+| POST | `/api/me/backup/parts` | 分批暂存或取消个人备份截图，不写入手记 |
 
 ```sh
 # 本机模式（默认 local-user）
@@ -135,7 +136,9 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 - 恢复后的所有笔记均私密，不自动激活备份中的公开发布指针；保留历史剧透声明和历史文本。
 - CLI 遇到冲突仍会回滚。网页先提交 `{backup,dryRun:true}`，再提交 `{backup,dryRun:false,token,choices}`。choices 按 conflicts 顺序编码，0 保留当前项，1 使用备份，无冲突传空字符串。文件、账号数据或绑定设置变更后需重新预检。相同内容保持原发布状态。
 - 支持 dryRun，在事务中校验后回滚，确认引用、格式和冲突都可恢复。
-- HTTP恢复最大16MiB，最多100000条记录；更大文件使用CLI（记录上限仍适用）。备份是明文JSON，包含私密笔记。
+- 网页可选最高 128 MiB 的个人 JSON 文件，最多 100000 条记录。16 MiB 以内走原流程。大文件将截图与其余数据分开发送，截图累计最多 100 MiB，去掉图片字符串后的清单最多 16 MiB。恢复后账号总附件仍受 100 MiB 限制。单个恢复请求体上限保持 17 MiB。超出网页范围请保留原件，具备本机管理权限时可用 CLI 预检。备份含私密明文，不要公开分享。
+- 分批时按文件原序向 `/api/me/backup/parts` 发送 `{start:0,batches:[{note_id,images},…]}`，每次至多 1000 个批次、请求体至多 16 MiB。返回 `{upload,next}`。后续必须携带同一个 upload，start 取上次的 next。预检与确认仍走 restore，顶层增加 upload，backup.data.companionBatches 改为同序的 `[{note_id},…]`，其余字段不变。预检后不可追加，确认绑定同一次上传。确认仍在单个事务内执行，预检回滚，不做逐批恢复。
+- 暂存仅限原账号和会话，单个服务实例在内存中最多暂存 16 份、合计预算 128 MiB（含每批 1 KiB 预留），繁忙返回 503。取消时发 `{upload,cancel:true}` 到 parts。取消、成功提交、闲置 15 分钟或进程重启即清除。上传中断、过期、数据变化或切换实例需重新预检。多实例部署需保证同一次恢复发往原实例。
 - 登录站点按当前绑定开关核对收藏、评分及已看进度。GET `/api/me/backup/sync` 返回最近批次和至多 20 条未确认原因，POST 同路径传 `{batch}` 重试未确认项。无自动短评写回。自动备份状态仅本机可用。
 - CLI 导出默认创建新文件并拒绝覆盖已有文件。自动备份仅在本机模式通过 `PERSONAL_BACKUP_DIR` 启用，使用同一种 JSON 格式。服务启动时检查，运行期间每 15 分钟检查一次。上次成功距今满 24 小时才更新单份备份，通过恢复预检并完成写入后才替换上一份。
 

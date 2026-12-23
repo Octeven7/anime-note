@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { checkCompanionQuota } from './companion.mjs';
 import { exportPersonal, restorePersonal } from './backup.mjs';
 import { ServiceError, addRating } from './personal.mjs';
 import { InputError } from './catalog.mjs';
@@ -11,12 +12,19 @@ const labels = { doing: '在看', wish: '想看', done: '看过', hold: '搁置'
 const latest =
   'SELECT * FROM overall_ratings WHERE user_id=? AND subject_id=? ORDER BY rated_at DESC,rowid DESC LIMIT 1';
 
-export function restoreUpload(db, userId, hosted, { backup, dryRun, token, choices }, connection) {
+export function restoreUpload(db, userId, hosted, payload, connection) {
+  const { backup, dryRun, token, choices, upload } = payload;
   if (typeof dryRun !== 'boolean' || !backup?.data)
     throw new InputError('请先选择本站个人备份并预检。');
-  const digest = createHmac('sha256', secret)
-    .update(JSON.stringify([userId, backup, connection, exportPersonal(db, userId).data]))
-    .digest('hex');
+  // Bind every image to the preview without serializing two full image collections at once.
+  const snapshot = JSON.stringify(
+    [userId, upload, backup, connection, exportPersonal(db, userId).data],
+    (key, value) =>
+      key === 'images' && typeof value === 'string'
+        ? createHash('sha256').update(value).digest('hex')
+        : value,
+  );
+  const digest = createHmac('sha256', secret).update(snapshot).digest('hex');
   if (!dryRun && (token !== digest || typeof choices !== 'string' || /[^01]/.test(choices)))
     invalid();
   const conflicts = [],
@@ -219,6 +227,7 @@ export function restoreUpload(db, userId, hosted, { backup, dryRun, token, choic
     return false;
   }
   function finish() {
+    if (images.size) checkCompanionQuota(db, userId);
     if (!dryRun && choices.length !== conflicts.length) invalid();
     for (const [sid, score] of ratingGroups) {
       if (!score) continue;

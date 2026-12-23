@@ -354,7 +354,8 @@ export function restorePersonal(
         '截图格式',
       );
       merge('companion_batches', batch, ['note_id']);
-      batchNotes.set(batch.note_id, images);
+      // Only legacy ID recovery needs these after validation. Release the decoded JPEG strings.
+      batchNotes.set(batch.note_id, images.map(({sceneId}) => sceneId));
     }
     const keys = data.companionKeys ?? [];
     check(Array.isArray(keys) && keys.length <= batches.length, '陪看批次标识无效');
@@ -419,11 +420,11 @@ export function restorePersonal(
     }
     const knownKeys = new Set(keys.map(({ key }) => key.toLowerCase()));
     const recovered = new Map();
-    for (const [noteId, images] of batchNotes) {
+    for (const [noteId, sceneIds] of batchNotes) {
       if (keyedNotes.has(noteId) || noteMap.get(noteId).scope !== 'episode') continue;
       const ids = sceneLists.get(noteId) ?? new Set();
-      for (const image of images) {
-        const match = /^capture-([a-f0-9-]{36})-\d+$/.exec(image.sceneId);
+      for (const sceneId of sceneIds) {
+        const match = /^capture-([a-f0-9-]{36})-\d+$/.exec(sceneId);
         if (match) ids.add(match[1]);
       }
       if (ids.size !== 1) continue;

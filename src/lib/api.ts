@@ -362,19 +362,17 @@ export function useRemote<T>(
   return { ...visible, reload };
 }
 export function download(name: string, value: unknown) {
-  const url = URL.createObjectURL(
-    new Blob([typeof value === 'string' ? value : JSON.stringify(value, null, 2)], {
-      type:
-        typeof value === 'string'
-          ? 'text/markdown;charset=utf-8'
-          : 'application/json;charset=utf-8',
-    }),
-  );
+  const blob = new Blob([typeof value === 'string' ? value : JSON.stringify(value, null, 2)], {
+    type:
+      typeof value === 'string' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = name;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return blob.size;
 }
 export function formatDate(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString('zh-CN') : '尚未提供';

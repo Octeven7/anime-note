@@ -20,7 +20,7 @@
   "server/compact.test.mjs": 1,
   "server/companion-mapping.test.mjs": 1,
   "server/companion-quality.test.mjs": 2,
-  "server/companion-volume.test.mjs": 1,
+  "server/companion-volume.test.mjs": 3,
   "server/companion.test.mjs": 7,
   "server/db-backup.test.mjs": 7,
   "server/desktop.test.mjs": 1,
@@ -69,5 +69,5 @@
   "src/lib/validation.test.ts": 8,
   "src/lib/version.test.ts": 2,
   "src/motion/motion.test.ts": 14,
-  "tests/companion-flow.test.mjs": 28
+  "tests/companion-flow.test.mjs": 29
 }

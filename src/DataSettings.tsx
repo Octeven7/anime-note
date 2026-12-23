@@ -1,4 +1,11 @@
 import { RestoreReview, RestoreSync, type Plan } from './RestoreReview';
+import {
+  downloadPersonalBackup,
+  prepareRestoreFile,
+  restoreFileLimit,
+  RestoreTransfer,
+  type RestoreFile,
+} from './lib/restoreFile';
 import { Avatar, AvatarSettings } from './Avatar';
 import { SettingsRow, SettingsSection, SwitchRow } from './components/SettingsSection';
 import { RecordTiles, SettingsStatus } from './components/SettingsOverview';
@@ -34,7 +41,6 @@ import {
   getAccountEmail,
   requestEmailBinding,
   EMAIL_SENT_HINT,
-  UPLOAD_TIMEOUT_MS,
 } from './lib/api';
 import { legacyBackup, readLegacyBrowser, validateLegacyFile } from './lib/legacy';
 import type { Page, Subject } from './types';
@@ -118,13 +124,23 @@ export default function DataSettings({
   const local = account.mode === 'local';
   const [page, setPage] = useState(1),
     [statsYear, setStatsYear] = useState(new Date().getFullYear()),
-    [backup, setBackup] = useState<unknown>(null),
+    [backup, setBackup] = useState<RestoreFile | null>(null),
     [plan, setPlan] = useState<Plan | null>(null),
     [message, setMessage] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [filename, setFilename] = useState(''),
     [sharingYear, setSharingYear] = useState<number | null>(null);
+  const transfer = useRef<RestoreTransfer | null>(null);
+  const cancelRestore = () => {
+    transfer.current?.cancel();
+    transfer.current = null;
+    setBackup(null);
+    setPlan(null);
+    setMessage('');
+    setError('');
+  };
+  useEffect(() => () => transfer.current?.cancel(), [account.accountId]);
   // 切换二级页时清掉上一页的提示。
   useEffect(() => {
     setMessage('');
@@ -196,7 +212,7 @@ export default function DataSettings({
       setBusy(false);
     }
   }
-  async function prepare(value: unknown, name: string) {
+  async function prepare(value: unknown, name: string, size: number) {
     const header = value as { format?: string; version?: number; data?: unknown } | null;
     let selected = value;
     if (header?.format === 'paper-screen-personal') {
@@ -208,7 +224,7 @@ export default function DataSettings({
       )
         throw new Error('本站备份的版本或数据格式无效。');
     } else {
-      if (!local) throw new Error('请上传本站下载的 JSON 个人备份。');
+      if (!local || size > 16 * 1024 * 1024) throw new Error('请上传本站下载的 JSON 个人备份。');
       const old = validateLegacyFile(value);
       const result = await api<{ item: Subject }>('/api/integrations/bangumi/subjects/400602', {
         method: 'POST',
@@ -217,23 +233,35 @@ export default function DataSettings({
       });
       selected = await legacyBackup(old, result.item, old.legacyDrafts);
     }
-    setBackup(selected);
+    setBackup(prepareRestoreFile(selected, size));
     setFilename(name);
     setPlan(null);
     setMessage('文件已读取。先预检，确认后再恢复；恢复内容默认为私密。');
   }
   const restore = async (dryRun: boolean, choices = '') => {
-    const result = await api<Plan>('/api/me/backup/restore', {
-      method: 'POST',
-      body: { backup, dryRun, ...(!dryRun ? { choices, token: plan?.token } : {}) },
-      timeoutMs: UPLOAD_TIMEOUT_MS,
-      ...personal,
-    }).catch((e) => {
+    if (!backup) return;
+    if (dryRun) transfer.current = new RestoreTransfer(account.accountId);
+    const current = transfer.current;
+    if (!current || (!dryRun && !plan)) return;
+    let result: Plan;
+    try {
+      result = dryRun
+        ? await current.preview<Plan>(backup, setMessage)
+        : await current.confirm<Plan>(backup, choices, plan!.token);
+    } catch (e) {
+      if (current !== transfer.current) return;
+      current.cancel();
+      transfer.current = null;
+      setMessage('');
       setPlan(null);
       throw e;
-    });
-    if (dryRun) setPlan(result);
-    else {
+    }
+    if (current !== transfer.current) return;
+    if (dryRun) {
+      setMessage('');
+      setPlan(result);
+    } else {
+      transfer.current = null;
       if (filename === '当前浏览器旧版手账')
         try {
           localStorage.setItem('paper-screen:legacy-migrated-at', new Date().toISOString());
@@ -425,7 +453,7 @@ export default function DataSettings({
           {tab === 'data' && account.canPersonal && (
             <SettingsSection
               title="备份与恢复"
-              hint="含私密正文、草稿和发布历史。恢复前先预检，再选择保留或覆盖冲突项；新增和覆盖的笔记均为私密。"
+              hint="含私密正文、草稿和发布历史。恢复前先预检，再选择保留或覆盖冲突项。新增和覆盖的笔记均为私密。网页支持最高 128 MiB 的文件，其中截图最多 100 MiB，其他内容最多 16 MiB。"
             >
               {local && automaticBackup && (
                 <div
@@ -470,11 +498,7 @@ export default function DataSettings({
                   disabled={busy}
                   onClick={() =>
                     void action(async () => {
-                      download(
-                        `团子手记-个人备份-${new Date().toISOString().slice(0, 10)}.json`,
-                        await api('/api/me/backup', personal),
-                      );
-                      setMessage('备份已生成，请妥善保管下载文件。');
+                      setMessage(await downloadPersonalBackup(account.accountId));
                     })
                   }
                 >
@@ -493,13 +517,19 @@ export default function DataSettings({
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
-                        setBackup(null);
-                        setPlan(null);
+                        cancelRestore();
                         if (file)
                           void action(async () => {
-                            if (file.size > 16 * 1024 * 1024)
-                              throw new Error('网页恢复最多 16 MiB。');
-                            await prepare(JSON.parse(await file.text()), file.name);
+                            if (file.size > restoreFileLimit)
+                              throw new Error('网页恢复最多 128 MiB。请保留原文件，不要公开分享。');
+                            const text = await file.text();
+                            let value: unknown;
+                            try {
+                              value = JSON.parse(text);
+                            } catch {
+                              throw new Error('无法读取备份，请选择完整的 JSON 备份文件。');
+                            }
+                            await prepare(value, file.name, file.size);
                           });
                       }}
                     />
@@ -522,6 +552,9 @@ export default function DataSettings({
                     ))}
                   </ol>
                   <p>待恢复：{filename}</p>
+                  {backup.groups.length > 0 && (
+                    <p>截图将分批上传，预检后请在 15 分钟内确认。超时可重新预检。</p>
+                  )}
                   {plan && (
                     <p className="plan-result">备份含 {plan.notes} 条笔记，预检通过，尚未写入。</p>
                   )}
@@ -542,7 +575,11 @@ export default function DataSettings({
                         confirm={(choices) => void action(() => restore(false, choices))}
                       />
                     )}
-                    <Button variant="ghost" disabled={busy} onClick={() => setBackup(null)}>
+                    <Button
+                      variant="ghost"
+                      disabled={busy && (!!plan || !transfer.current)}
+                      onClick={cancelRestore}
+                    >
                       取消
                     </Button>
                   </div>
@@ -571,7 +608,8 @@ export default function DataSettings({
                         result.item,
                         legacy.drafts,
                       );
-                      setBackup(converted);
+                      cancelRestore();
+                      setBackup({ backup: converted, groups: [] });
                       setFilename('当前浏览器旧版手账');
                       setPlan(null);
                       setMessage('已生成迁移方案，请在上方预检后确认恢复。');

@@ -39,6 +39,7 @@ import {
 } from './personal.mjs';
 import { exportPersonal } from './backup.mjs';
 import { restoreUpload, restoreQueue } from './restore.mjs';
+import { restoreParts } from './restore-parts.mjs';
 import { autoBackup } from './auto-backup.mjs';
 import { calendarService } from './calendar.mjs';
 import { posterService, posterTiming } from './posters.mjs';
@@ -179,6 +180,7 @@ export function createApp({
     origin: runtime.appOrigin,
   });
   const restores = restoreQueue(db, bangumiConnection);
+  const parts = restoreParts();
   const bangumiImport = bangumiImportService(db, client, bangumiConnection);
   const poster = posterService(db, posterOptions);
   try {
@@ -247,7 +249,12 @@ export function createApp({
       throw new ServiceError(400, '缺少当前用户标识', 'EXPECTED_USER_REQUIRED');
     if (expected !== session.user.id)
       throw new ServiceError(409, '账号已切换，请重新检查会话', 'ACCOUNT_CHANGED');
-    return { userId: session.user.id, mode: 'invite', token: requestSessionToken(req, runtime) };
+    return {
+      userId: session.user.id,
+      mode: 'invite',
+      token: requestSessionToken(req, runtime),
+      sessionId: session.sessionId,
+    };
   }
   function revalidatePersonal(req, context) {
     if (context.mode === 'local') return;
@@ -1302,15 +1309,22 @@ export function createApp({
           send(res, 200, restores.status(me.userId));
           return;
         }
+        if (req.method === 'POST' && url.pathname === '/api/me/backup/parts') {
+          const payload = await readPersonalJson(req, me, 16 * 1024 * 1024);
+          send(res, 200, parts.receive(me, payload));
+          return;
+        }
         if (req.method === 'POST' && url.pathname === '/api/me/backup/restore') {
           const payload = await readPersonalJson(req, me, 17 * 1024 * 1024);
-          object(payload, ['backup', 'dryRun', 'choices', 'token']);
-          const result = restoreUpload(
-            db,
-            me.userId,
-            runtime.mode === 'invite',
-            payload,
-            bangumiConnection.status(me.userId).connection,
+          object(payload, ['backup', 'dryRun', 'choices', 'token', 'upload']);
+          const result = parts.restore(me, payload, (assembled) =>
+            restoreUpload(
+              db,
+              me.userId,
+              runtime.mode === 'invite',
+              assembled,
+              bangumiConnection.status(me.userId).connection,
+            ),
           );
           send(res, 200, result);
           if (result.pending) restores.start();
@@ -1511,6 +1525,7 @@ export function createApp({
     clearInterval(watchedTimer);
     clearInterval(cleanupTimer);
     restores.close();
+    parts.close();
     backups?.close();
     poster.close();
   });

@@ -15,6 +15,13 @@ export const companionKeyPattern = /^companion:[0-9a-f-]{36}$/i;
 export const recoveredCompanionHash = 'recovered-from-scene-id';
 // Room for 25 full-size data URLs plus scene text and the JSON envelope.
 export const companionBatchBytes = 13 * 1024 * 1024;
+export const companionQuota = 100 * 1024 * 1024;
+export function checkCompanionQuota(db, userId, extra = 0) {
+  const used = db.prepare(
+    'SELECT COALESCE(SUM(length(images)),0) used FROM companion_batches JOIN notes ON notes.id=note_id WHERE user_id=?',
+  ).get(userId).used;
+  if (used + extra > companionQuota) throw new InputError('私密截图已达到 100 MiB 配额');
+}
 export function validCompanionImage(image) {
   return (
     typeof image === 'string' &&
@@ -115,11 +122,7 @@ export function importCompanion(db, userId, input, onCreated) {
       }
       return note;
     }
-    const used = db.prepare(
-      'SELECT COALESCE(SUM(length(images)),0) used FROM companion_batches JOIN notes ON notes.id=note_id WHERE user_id=?',
-    ).get(userId).used;
-    if (used + json.length > 100 * 1024 * 1024)
-      throw new InputError('私密截图已达到 100 MB 配额');
+    checkCompanionQuota(db, userId, json.length);
     const note = createNote(db, userId, {
       scope: 'episode',
       subjectId: input.subjectId,

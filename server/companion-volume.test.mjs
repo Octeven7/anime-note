@@ -7,6 +7,27 @@ import { storeBundle } from './catalog.mjs';
 import { companionImages, importCompanion } from './companion.mjs';
 import { exportPersonal, restorePersonal } from './backup.mjs';
 import { LOCAL_USER_ID } from './personal.mjs';
+import { restoreParts } from './restore-parts.mjs';
+
+test('RISK-17 同账号不同会话不可接续，闲置 15 分钟释放暂存', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const parts = restoreParts();
+  const me = { userId: 'alice', sessionId: 'one' };
+  const start = () =>
+    parts.receive(me, { start: 0, batches: [{ note_id: 'first', images: '[]' }] }).upload;
+  const upload = start();
+  const next = { upload, start: 1, batches: [{ note_id: 'second', images: '[]' }] };
+  assert.throws(() => parts.receive({ ...me, sessionId: 'two' }, next), { status: 409 });
+  for (let i = 1; i < 16; i++) start();
+  assert.throws(start, { status: 503 });
+  t.mock.timers.tick(14 * 60_000);
+  assert.equal(parts.receive(me, next).next, 2);
+  t.mock.timers.tick(60_000);
+  assert.ok(start());
+  t.mock.timers.tick(14 * 60_000);
+  assert.throws(() => parts.receive(me, { upload, cancel: true }), { status: 409 });
+  parts.close();
+});
 
 test('CAP-02 超限整批拒绝，25 张大图经 HTTP 导入，第二批后大备份离线恢复不串图', async (t) => {
   const db = openDatabase(':memory:');
@@ -135,6 +156,7 @@ test('RISK-17 分批预检拒绝缺图、错序和篡改，取消或提交后不
   backup.data.companionBatches.reverse();
   const plan = await send('restore', dry);
   assert.equal(plan.notes, 2);
+  await send('parts', { upload, start: 2, batches: [{ note_id: 'extra', images: '[]' }] }, 409);
   assert.deepEqual(exportPersonal(db, LOCAL_USER_ID).data.notes, []);
   const apply = { ...dry, dryRun: false, token: plan.token, choices: '' };
   backup.data.drafts[0].body = '预检后被改动';
@@ -154,6 +176,7 @@ test('RISK-17 分批预检拒绝缺图、错序和篡改，取消或提交后不
   await send('parts', { upload: next.upload, cancel: true });
   const last = await send('parts', { start: 0, batches });
   const preview = await send('restore', { ...dry, upload: last.upload });
+  await send('restore', { ...apply, upload: last.upload }, 409);
   await send('restore', { ...apply, token: preview.token, upload: last.upload });
   await send('restore', { ...dry, upload: last.upload }, 409);
   assert.deepEqual(exportPersonal(db, LOCAL_USER_ID).data.companionBatches, batches);

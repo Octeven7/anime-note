@@ -895,6 +895,18 @@ test(
     const confirm = client.getByRole('button', { name: '确认恢复', exact: true });
     await confirm.waitFor({ timeout: 20000 });
     assert.equal(count(), 0);
+    const cancelled = client.waitForResponse(
+      (r) => r.url().endsWith('/backup/parts') && r.request().postDataJSON().cancel,
+    );
+    await client
+      .locator('.restore-plan')
+      .getByRole('button', { name: '取消', exact: true })
+      .click();
+    assert.ok((await cancelled).ok());
+    assert.equal(count(), 0);
+    await choose.setInputFiles(file);
+    await preflight.click();
+    await confirm.waitFor({ timeout: 20000 });
     await confirm.click();
     await client
       .getByText(/恢复完成/)

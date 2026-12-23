@@ -24,7 +24,8 @@ import { AdminSearchTerms } from './AdminSearchTerms';
 import { AnnouncementDialog, BellMenu, FeedbackDialog } from './components/Inbox';
 import { markAnnouncements, type Announcement, type AnnouncementList } from './lib/messages';
 import Recorder from './Recorder';
-import { api, download, getSession, useRemote } from './lib/api';
+import { api, getSession, useRemote } from './lib/api';
+import { downloadPersonalBackup } from './lib/restoreFile';
 import DesktopConnect from './DesktopConnect';
 import Companion, { CompanionImport, CompanionReturn, companionReturnPath } from './Companion';
 import { readLegacyBrowser } from './lib/legacy';
@@ -75,11 +76,7 @@ function RescueBackup() {
       if (session.mode === 'invite' && !session.user)
         throw new Error('登录已失效，请重新加载页面并登录后再下载。');
       const accountId = session.mode === 'invite' ? session.user?.id : null;
-      download(
-        `团子手记-个人备份-${new Date().toISOString().slice(0, 10)}.json`,
-        await api('/api/me/backup', { accountId }),
-      );
-      setMessage('备份已生成，请妥善保管下载文件。');
+      setMessage(await downloadPersonalBackup(accountId ?? null));
     } catch (e) {
       setMessage((e as Error).message);
     } finally {

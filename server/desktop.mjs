@@ -65,7 +65,17 @@ export function desktopService(db, mode) {
     if (body?.account !== account) fail(409, '请连接这批记录原来的账号');
     if (action === 'upload') {
       object(body, ['account', 'batch']);
-      const n = importCompanion(db, g.id, body.batch);
+      const n = importCompanion(
+        db,
+        g.id,
+        body.batch,
+        mode === 'invite'
+          ? () =>
+              db.prepare(
+                "INSERT INTO operations(actor,action,status,at,method,route,items) VALUES(?,'陪看回传',200,?,'POST','/api/desktop/upload',?)",
+              ).run(g.id, Date.now(), body.batch.rows.length)
+          : undefined,
+      );
       return { account, noteId: n.id, subjectId: n.subjectId, saved: !!n.published };
     }
     if (action !== 'status') fail(404, '未知操作');

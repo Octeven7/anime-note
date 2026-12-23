@@ -387,8 +387,16 @@ async function run(msg, sender) {
       )
     )
       throw Error('记录不可用');
+    const owner = batch.receipt?.account || batch.binding?.account;
+    if (owner && msg.account !== owner) throw Error('请切回这批记录原来的账号，刷新后重试。');
+    if (msg.type === 'read' && batch.binding && !owner) {
+      if (typeof msg.account !== 'string' || !msg.account) throw Error('请登录并刷新网页后重试。');
+      batch.binding.account = msg.account;
+      await store.set({ [key]: batch });
+    }
     if (msg.type === 'ack') {
       if (!/^note_[a-f0-9-]+$/.test(msg.noteId)) throw Error('无效手记');
+      if (batch.receipt && batch.receipt.noteId !== msg.noteId) throw Error('手记与回执不匹配');
       const subjectId = /^subject_[a-f0-9-]+$/.test(msg.subjectId)
         ? msg.subjectId
         : batch.binding?.subjectId;

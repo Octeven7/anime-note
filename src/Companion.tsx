@@ -265,7 +265,10 @@ export function CompanionImport({
       setMessage('未收到陪看客户端或插件的响应，请回到原来的陪看窗口，从待同步重新打开。');
     }, 16000);
     window.addEventListener('message', receive);
-    window.postMessage({ channel: 'dango-request', type: 'read', id }, location.origin);
+    window.postMessage(
+      { channel: 'dango-request', type: 'read', id, account: account.accountId || 'local' },
+      location.origin,
+    );
     return () => {
       clearTimeout(waitingForClient);
       controller.abort();
@@ -457,13 +460,25 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
       } else setError(m.error || '读取记录失败，请从插件重新打开');
     }
     window.addEventListener('message', receive);
-    window.postMessage({ channel: 'dango-request', id, type: 'read' }, location.origin);
+    window.postMessage(
+      {
+        channel: 'dango-request',
+        id,
+        type: 'read',
+        account: account.canPersonal ? account.accountId || 'local' : undefined,
+      },
+      location.origin,
+    );
     return () => window.removeEventListener('message', receive);
-  }, [id]);
+  }, [id, account.canPersonal, account.accountId]);
   const accountKey = account.accountId || 'local';
   const bindingKey = batch?.meta.key ? 'dango-companion:' + accountKey + ':' + batch.meta.key : '';
   async function sync(binding: Binding) {
     if (!batch || running.current || !account.canPersonal) return;
+    if (batch.binding?.account && batch.binding.account !== accountKey) {
+      setError('请切回选定本集时使用的账号。');
+      return;
+    }
     running.current = true;
     setBusy(true);
     setError('');

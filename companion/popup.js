@@ -199,9 +199,9 @@ function clock(sec) {
 /** 「12:34」「1:02:03」或纯秒数 → 秒；格式不对返回 null。 */
 function parseClock(text) {
   const t = String(text).trim();
-  if (/^\d{1,6}$/.test(t)) return Number(t);
+  if (/^\d{1,6}$/.test(t)) return Number(t) <= 359999 ? Number(t) : null;
   const m = t.match(/^(?:(\d{1,2})[:：])?(\d{1,3})[:：](\d{1,2})$/);
-  if (!m || Number(m[3]) > 59) return null;
+  if (!m || Number(m[3]) > 59 || (m[1] && Number(m[2]) > 59)) return null;
   return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 function epLabel(ep) {
@@ -848,11 +848,35 @@ function recordBlock() {
     const sec = parseClock(d.time);
     if (sec == null) return toast('时间格式写成 12:34', true);
     act('edit', async () => {
-      await S.editRow(batch.id, row.id, sec, d.text.trim());
+      await persistRecord(ui.record, d);
+      if (ui.recordDraft !== d) return;
+      // A newer capture may be waiting for this same write, including after a retry.
+      if (new URLSearchParams(location.hash.slice(1)).get('record') !== batch.id + ':' + row.id) {
+        await readHash();
+        return;
+      }
       toast('已保存');
       closeRecord();
     });
   }
+}
+// Manual save and the next capture share the pending write for this editor.
+function persistRecord(record, d) {
+  if (!d.writing) {
+    d.writing = (async () => {
+      while (ui.recordDraft === d) {
+        const time = d.time;
+        const text = d.text.trim();
+        const seconds = parseClock(time);
+        if (seconds == null) throw Error('请先修改时间，再保存这张画面');
+        await S.editRow(record.batch, record.row, seconds, text);
+        if (time === d.time && text === d.text.trim()) break;
+      }
+    })().finally(() => {
+      delete d.writing;
+    });
+  }
+  return d.writing;
 }
 function removeRow(batch, row) {
   confirmDialog({
@@ -1518,11 +1542,29 @@ function showBatchLimit(mode) {
   limitDialog.showModal();
 }
 
-function readHash() {
-  const params = new URLSearchParams(location.hash.slice(1));
+async function readHash() {
+  const hash = location.hash;
+  const params = new URLSearchParams(hash.slice(1));
   const [batch, row] = (params.get('record') || '').split(':');
   const next = batch && row ? { batch, row } : null;
-  if (next?.row !== ui.record?.row) ui.recordDraft = null;
+  if (next?.row !== ui.record?.row || next?.batch !== ui.record?.batch) {
+    const d = ui.recordDraft;
+    const previous = recordRow()?.row;
+    if (
+      d &&
+      previous &&
+      (d.writing || d.text.trim() !== previous.text || parseClock(d.time) !== previous.seconds)
+    ) {
+      try {
+        await persistRecord(ui.record, d);
+      } catch (e) {
+        toast((e.message || '未能写入本机') + '，请重试保存', true);
+        return;
+      }
+      if (hash !== location.hash || d !== ui.recordDraft) return;
+    }
+    ui.recordDraft = null;
+  }
   ui.record = next;
   ui.editTime = false;
   // 浮窗顶栏的设置按钮：#view=settings

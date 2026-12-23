@@ -575,7 +575,9 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       keepRecovery(rt);
       if (!rt.blocked) {
         await flush();
-        if (!rt.note || (!hasNoteContent(rt.content) && !rt.note.published)) {
+        // A companion scene can consist solely of a timestamp and a private image.
+        const hasCapture = rt.note?.companion && rt.content.scenes.length > 0;
+        if (!rt.note || (!hasCapture && !hasNoteContent(rt.content) && !rt.note.published)) {
           if (rt.note) {
             await api(`/api/me/notes/${rt.note.id}`, {
               method: 'DELETE',

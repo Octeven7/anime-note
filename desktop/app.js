@@ -111,9 +111,9 @@ function clock(sec) {
 /** 「12:34」「1:02:03」或纯秒数 → 秒；格式不对返回 null。 */
 function parseClock(text) {
   const t = String(text).trim();
-  if (/^\d{1,6}$/.test(t)) return Number(t);
+  if (/^\d{1,6}$/.test(t)) return Number(t) <= 359999 ? Number(t) : null;
   const m = t.match(/^(?:(\d{1,2})[:：])?(\d{1,3})[:：](\d{1,2})$/);
-  if (!m || Number(m[3]) > 59) return null;
+  if (!m || Number(m[3]) > 59 || (m[1] && Number(m[2]) > 59)) return null;
   return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 const epLabel = (ep) => (ep.type === 0 ? `第 ${ep.sort} 话` : `特别篇 ${ep.sort}`);

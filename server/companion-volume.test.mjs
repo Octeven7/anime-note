@@ -63,7 +63,7 @@ test('CAP-02 超限整批拒绝，25 张大图经 HTTP 导入，第二批后大�
   assert.notEqual(first.body.id, second.body.id);
   const backup = exportPersonal(db, LOCAL_USER_ID);
   assert.ok(Buffer.byteLength(JSON.stringify(backup)) > 17 * 1024 * 1024);
-  // Oversized web restores must be rejected atomically until larger imports are supported.
+  // A single oversized request must still be rejected, even with staged imports.
   const preview = await send('backup/restore', { backup, dryRun: true });
   assert.equal(preview.status, 413);
   assert.equal(count(db), 2);
@@ -83,4 +83,78 @@ test('CAP-02 超限整批拒绝，25 张大图经 HTTP 导入，第二批后大�
     }
   }
   assert.equal(count(restored), 2);
+});
+
+test('RISK-17 分批预检拒绝缺图、错序和篡改，取消或提交后不可复用', async (t) => {
+  const db = openDatabase(':memory:');
+  const api = createApp({ db, client: {} });
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  t.after(async () => {
+    api.closeAllConnections();
+    await new Promise((done) => api.close(done));
+    db.close();
+  });
+  async function send(path, body, status = 200) {
+    const res = await fetch('http://127.0.0.1:' + api.address().port + '/api/me/backup/' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const result = await res.json();
+    assert.equal(res.status, status, result.error);
+    return result;
+  }
+  const src = openDatabase(':memory:');
+  t.after(() => src.close());
+  const subjectId = storeBundle(src, {
+    subject: { id: 1, type: 2, name: '合成片源' },
+    episodes: [{ id: 2, sort: 1, type: 0 }],
+    characters: [],
+    persons: [],
+  });
+  for (const seconds of [1, 2])
+    importCompanion(src, LOCAL_USER_ID, {
+      id: crypto.randomUUID(),
+      subjectId,
+      episodeId: 'bgm-episode-2',
+      rows: [{ seconds, text: '第' + seconds + '帧', image: 'data:image/jpeg;base64,/9j/2Q==' }],
+    });
+  const backup = exportPersonal(src, LOCAL_USER_ID);
+  const batches = backup.data.companionBatches;
+  backup.data.companionBatches = batches.map(({ note_id }) => ({ note_id }));
+  const begin = () => send('parts', { start: 0, batches: [batches[0]] });
+  const { upload } = await begin();
+  const dry = { backup, upload, dryRun: true };
+  await send('restore', dry, 409);
+  await send('parts', { upload, start: 0, batches: [batches[1]] }, 409);
+  await send('parts', { upload, start: 2, batches: [batches[1]] }, 409);
+  await send('parts', { upload, start: 1, batches: [batches[1]] });
+  backup.data.companionBatches.reverse();
+  await send('restore', dry, 409);
+  backup.data.companionBatches.reverse();
+  const plan = await send('restore', dry);
+  assert.equal(plan.notes, 2);
+  assert.deepEqual(exportPersonal(db, LOCAL_USER_ID).data.notes, []);
+  const apply = { ...dry, dryRun: false, token: plan.token, choices: '' };
+  backup.data.drafts[0].body = '预检后被改动';
+  await send('restore', apply, 409);
+  backup.data.drafts[0].body = '';
+  assert.deepEqual(exportPersonal(db, LOCAL_USER_ID).data.notes, []);
+  await send('parts', { upload, cancel: true });
+  await send('restore', dry, 409);
+  const next = await begin();
+  await send('parts', {
+    upload: next.upload,
+    start: 1,
+    batches: [{ ...batches[1], images: '[{}]' }],
+  });
+  await send('restore', { ...dry, upload: next.upload }, 400);
+  assert.deepEqual(exportPersonal(db, LOCAL_USER_ID).data.notes, []);
+  await send('parts', { upload: next.upload, cancel: true });
+  const last = await send('parts', { start: 0, batches });
+  const preview = await send('restore', { ...dry, upload: last.upload });
+  await send('restore', { ...apply, token: preview.token, upload: last.upload });
+  await send('restore', { ...dry, upload: last.upload }, 409);
+  assert.deepEqual(exportPersonal(db, LOCAL_USER_ID).data.companionBatches, batches);
 });

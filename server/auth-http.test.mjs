@@ -1583,6 +1583,17 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
     const exported = await request('/api/me/backup', { headers: me });
     assert.equal(exported.status, 200);
     assert.equal(exported.body.owner, userA.id);
+    const part = (headers, body) => request('/api/me/backup/parts', {
+      method: 'POST', headers: { ...headers, Origin: ADMIN_ORIGIN }, body,
+    });
+    const stage = {start:0, batches:[{note_id:noteA.body.id,images:'[]'}]};
+    assert.equal((await part({}, stage)).status, 401);
+    const started = await part(me, stage);
+    assert.equal(started.status,200);
+    const cancel = {upload: started.body.upload, cancel:true};
+    assert.equal((await part(meB, cancel)).status,409);
+    assert.equal((await part(meB, {...stage,upload:cancel.upload,start:1})).status,409);
+    assert.equal((await part(me,cancel)).status,200);
     const upload = (headers, body) =>
       request('/api/me/backup/restore', {
         method: 'POST',

@@ -150,6 +150,131 @@ test('EXT-05 切图时存储失败，保留原文，手动重试后打开下一�
   );
   assert.deepEqual(errors, []);
 });
+// The extension host and its iframe run separately. End playback while the
+// editor is open: closing it must not seal the batch before the edit commits.
+for (const control of ['Esc', '记录窗收起', '顶栏关闭']) {
+  test('EXT-05 片尾浮窗' + control + '前先保存时间和原文，网页只收到一次', async (t) => {
+    const { client, dock, site, uploads, errors } = await laboratory(t, browser, bundle);
+    const panel = await dock();
+    const input = panel.locator('[data-key="rec-text"]');
+    await panel.getByRole('button', { name: /点击修改/ }).click();
+    const time = panel.locator('[data-key="rec-time"]');
+    await time.fill('01:23');
+    await time.press('Enter');
+    await input.fill('片尾最后一句 🎵');
+    await client.evaluate(() => document.querySelector('video').dispatchEvent(new Event('ended')));
+    if (control === 'Esc') await input.press('Escape');
+    else if (control === '记录窗收起') await panel.getByRole('button', { name: /收起/ }).click();
+    else await client.getByRole('button', { name: '关闭浮窗' }).click();
+    await client.waitForFunction(() => window.opened.length > 0);
+    const [batch] = await client.evaluate(() => window.batches());
+    assert.equal(batch.sealed, true);
+    assert.equal(batch.rows[0].text, '片尾最后一句 🎵', '封存时描述丢失');
+    assert.equal(batch.rows[0].seconds, 83);
+    assert.equal(await client.locator('iframe').isVisible(), control !== '顶栏关闭');
+    const page = await site(true);
+    const field = page.locator('.scene-editor input[aria-label$="描述"]').first();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), '片尾最后一句 🎵');
+    assert.equal(uploads.length, 1);
+    assert.deepEqual(uploads[0].rows, batch.rows);
+    assert.deepEqual(errors, []);
+  });
+}
+test('EXT-05 片尾浮窗关闭写入失败可在原处重试，不能提前同步', async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await input.fill('还没写入本机');
+  await panel.evaluate(() => {
+    const edit = DangoSource.editRow;
+    DangoSource.editRow = async () => {
+      DangoSource.editRow = edit;
+      throw Error('测试写入失败');
+    };
+  });
+  await client.evaluate(() => document.querySelector('video').dispatchEvent(new Event('ended')));
+  await client.getByRole('button', { name: '关闭浮窗' }).click();
+  await panel.waitForFunction(
+    () => window.parent.opened.length || document.querySelector('[role=alert]'),
+  );
+  assert.equal(await client.evaluate(() => window.opened.length), 0, '写入失败却已经开始同步');
+  assert.ok(!(await client.evaluate(() => window.batches()))[0].sealed);
+  await panel.getByRole('alert').filter({ hasText: '测试写入失败' }).waitFor();
+  assert.equal(await input.inputValue(), '还没写入本机');
+  await input.fill('重试前又补了一句');
+  await panel.locator('.record .btn-yellow').click();
+  await client.waitForFunction(() => window.opened.length > 0);
+  const [batch] = await client.evaluate(() => window.batches());
+  assert.equal(batch.rows[0].text, '重试前又补了一句');
+  assert.equal(batch.sealed, true);
+  assert.deepEqual(errors, []);
+});
+
+test('EXT-05 片尾浮窗中文输入法取消选词时不收起，非法时间不得丢稿', async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await input.fill('中文还在输入');
+  await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true });
+  assert.equal(await input.isVisible(), true);
+  await panel.getByRole('button', { name: /点击修改/ }).click();
+  const time = panel.locator('[data-key="rec-time"]');
+  await time.fill('01:67');
+  await time.press('Enter');
+  await input.press('Escape');
+  await panel.getByRole('alert').waitFor();
+  assert.equal(await input.inputValue(), '中文还在输入');
+  const [batch] = await client.evaluate(() => window.batches());
+  assert.equal(batch.rows[0].seconds, 11);
+  assert.equal(batch.rows[0].text, '');
+  assert.deepEqual(errors, []);
+});
+test('EXT-05 片尾浮窗上一帧的迟到关闭通知不影响新一帧', async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await input.fill('第一帧');
+  await panel.evaluate(() => {
+    const send = DangoSource.toDock;
+    DangoSource.toDock = (type, ...args) => {
+      if (type !== 'record-done') return send(type, ...args);
+      window.deliver = () => send(type, ...args);
+      DangoSource.toDock = send;
+    };
+  });
+  await panel.locator('.record .btn-yellow').click();
+  await panel.waitForFunction(() => !!window.deliver);
+  await client.evaluate(() => window.shoot(22, 'blue'));
+  await input.fill('第二帧');
+  // Use a subsequent message from the same frame as a delivery barrier.
+  await panel.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const done = (e) => {
+          if (e.data !== 'delivered') return;
+          parent.removeEventListener('message', done);
+          resolve();
+        };
+        parent.addEventListener('message', done);
+        window.deliver();
+        parent.postMessage('delivered', location.origin);
+      }),
+  );
+  assert.equal(
+    await client.evaluate(async () => dangoDock.isRecording((await window.batches())[0].id)),
+    true,
+  );
+  await client.evaluate(() => document.querySelector('video').dispatchEvent(new Event('ended')));
+  await input.press('Escape');
+  await client.waitForFunction(() => window.opened.length > 0);
+  const [batch] = await client.evaluate(() => window.batches());
+  assert.deepEqual(
+    batch.rows.map((r) => r.text),
+    ['第一帧', '第二帧'],
+  );
+  assert.deepEqual(errors, []);
+});
 async function shot(client, index, plugin) {
   await client.evaluate(
     ([i, color]) => window.shoot(i * 11, color),

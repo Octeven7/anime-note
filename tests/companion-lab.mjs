@@ -106,13 +106,18 @@ export async function laboratory(t, browser, bundle, { invite = false } = {}) {
       { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2' }[ext] ||
       'text/html; charset=utf-8';
     let body = bundle.get(path === '/' ? '/index.html' : path);
-    if (path === '/desktop/shared.js') body = shared;
+    if (path === '/companion/player.html')
+      body =
+        '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
+        '<script src="worker.js"></script><script src="parser.js"></script>' +
+        '<script src="dock.js"></script><script src="capture.js"></script></body></html>';
+    else if (path === '/desktop/shared.js') body = shared;
     else if (/^\/(desktop|companion)\/[\w-]+\.(js|css|html)$/.test(path))
       body = source(path.slice(1));
     // The panel hash changes on each mark. In production capture.js runs on a different, stable player URL.
     if (path === '/companion/capture.js')
       body = '((location)=>{' + body + '})(new URL("https://video.example.test/1"));';
-    if (path === '/companion/panel.html')
+    if (path === '/companion/panel.html' && !req.frame().parentFrame())
       body = body.replace(
         '<script src="popup-data.js">',
         '<script src="worker.js"></script><script src="parser.js"></script><script src="capture.js"></script><script src="popup-data.js">',
@@ -232,6 +237,22 @@ export async function laboratory(t, browser, bundle, { invite = false } = {}) {
     await client.getByRole('button', { name: /就记第 1 话/ }).click();
     await client.waitForFunction(() => !ui.busy && !ui.picking);
   }
+  async function dock() {
+    await client.addInitScript(extensionHost);
+    await client.goto(origin + '/companion/player.html');
+    await client.evaluate(async () => {
+      await window.videoReady();
+      window.dangoDock.open();
+    });
+    const iframe = client.locator('iframe[title="团子陪看浮窗"]');
+    await iframe.waitFor();
+    const panel = await (await iframe.elementHandle()).contentFrame();
+    await panel.waitForFunction(() => !!window.DangoSource);
+    await panel.evaluate((b) => DangoSource.setChosen(b), choice);
+    await client.evaluate(() => window.shoot(11, 'red'));
+    await panel.locator('[data-key="rec-text"]').waitFor();
+    return panel;
+  }
   async function site(plugin, note) {
     const page = await context.newPage();
     if (plugin) {
@@ -285,11 +306,31 @@ export async function laboratory(t, browser, bundle, { invite = false } = {}) {
     accounts.add(username);
     return (await result.json()).user.id;
   }
-  return { client, desktop, extension, site, uploads, db, choice, errors, signIn, origin };
+  return { client, desktop, extension, dock, site, uploads, db, choice, errors, signIn, origin };
 }
 
 // Simulate the extension APIs, not the worker, popup, video encoder or web bridge.
 function extensionHost() {
+  if (window !== window.top) {
+    // The real panel shares the extension's storage and worker with the player.
+    const host = window.parent;
+    const { storage, commands, permissions, runtime } = host.chrome;
+    Object.assign(window.chrome, {
+      storage,
+      commands,
+      permissions,
+      runtime: {
+        ...runtime,
+        sendMessage: async (msg) =>
+          host.dispatchToWorker(msg, {
+            tab: (await host.chrome.tabs.query())[0],
+            frameId: 1,
+            url: location.href,
+          }),
+      },
+    });
+    return;
+  }
   const changes = [],
     receivers = [];
   window.opened = [];
@@ -316,7 +357,7 @@ function extensionHost() {
     new Promise((resolve) => {
       if (!fn(msg, sender, resolve)) resolve({});
     });
-  const videoMessage = (m) => message(receivers[1], m, {});
+  const videoMessage = (m) => message(receivers.at(-1), m, {});
   window.dispatchToWorker = (m, sender) => message(receivers[0], m, sender);
   const chrome = window.chrome;
   chrome.storage = {
@@ -348,11 +389,18 @@ function extensionHost() {
   chrome.scripting = { executeScript: async () => {} };
   window.batches = async () =>
     Object.values(await chrome.storage.local.get(null)).filter((x) => x.rows);
-  window.dangoDock = {
-    record: (batch, id) => (location.hash = 'record=' + batch + ':' + id),
-    sealed: () => {},
-    isRecording: () => false,
-  };
+  if (location.pathname === '/companion/player.html') {
+    // Let Playwright click the real title-bar controls inside the isolated test page.
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (options) {
+      return attach.call(this, { ...options, mode: 'open' });
+    };
+  } else
+    window.dangoDock = {
+      record: (batch, id) => (location.hash = 'record=' + batch + ':' + id),
+      sealed: () => {},
+      isRecording: () => false,
+    };
   window.videoReady = async () => {
     // The host video title stays fixed while the extension switches its own headings.
     const title = document.createElement('h1');

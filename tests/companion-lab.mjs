@@ -116,7 +116,7 @@ export async function laboratory(t, browser, bundle) {
   }
   const client = await context.newPage();
   client.on('dialog', (dialog) => dialog.accept());
-  async function desktop() {
+  async function desktop(pick = false) {
     const pair = await request('/api/desktop/start', '{}', true);
     const approval = await request('/api/me/desktop/approve', pair.body);
     if (approval.status !== 200) throw Error('test pairing failed ' + approval.body);
@@ -136,6 +136,15 @@ export async function laboratory(t, browser, bundle) {
             name: '测试动画 01.mp4',
             playback: 'fixture',
           });
+        if (m.type === 'catalog') {
+          const response = await fetch(m.url);
+          window.emit({
+            type: 'catalog',
+            id: m.id,
+            status: response.status,
+            body: await response.text(),
+          });
+        }
         if (m.type === 'device') {
           const reply = await window.deviceRequest(m);
           if (m.action === 'upload' && window.dropReply) {
@@ -180,15 +189,31 @@ export async function laboratory(t, browser, bundle) {
     await client.waitForFunction(
       () => window.DangoSource?.playback && connected && data?.page.detected,
     );
-    await client.evaluate((b) => DangoSource.setChosen(b), choice);
+    if (!pick) return client.evaluate((b) => DangoSource.setChosen(b), choice);
+    await client.getByRole('button', { name: /点击换一集/ }).click();
+    await client.getByPlaceholder('搜番剧').fill('测试动画');
+    await client.getByRole('radio', { name: /第 1 话/ }).click();
+    await client.getByRole('button', { name: /记到第 1 话/ }).click();
+    await client.waitForFunction(() => !ui.busy && !ui.pick);
   }
-  async function extension() {
+  async function extension(pick = false) {
     await client.addInitScript(extensionHost);
     await client.goto(origin + '/companion/panel.html');
-    await client.evaluate(async (b) => {
-      await window.videoReady();
-      await DangoSource.setChosen(b);
-    }, choice);
+    await client.evaluate(() => window.videoReady());
+    if (!pick) return client.evaluate((b) => DangoSource.setChosen(b), choice);
+    await client.evaluate(() => refresh());
+    await client.getByRole('button', { name: /换一集|搜索番剧选集/ }).click();
+    await client.getByPlaceholder('输入番名、译名或别名').fill('测试动画');
+    await client
+      .getByRole('button', { name: /测试动画/ })
+      .first()
+      .click();
+    await client
+      .getByRole('button', { name: /第 1 话/ })
+      .first()
+      .click();
+    await client.getByRole('button', { name: /就记第 1 话/ }).click();
+    await client.waitForFunction(() => !ui.busy && !ui.picking);
   }
   async function site(plugin, note) {
     const page = await context.newPage();
@@ -286,6 +311,11 @@ function extensionHost() {
     isRecording: () => false,
   };
   window.videoReady = async () => {
+    // The host video title stays fixed while the extension switches its own headings.
+    const title = document.createElement('h1');
+    title.hidden = true;
+    title.textContent = '测试动画 第1集';
+    document.body.prepend(title);
     const c = document.createElement('canvas'),
       ctx = c.getContext('2d'),
       v = document.createElement('video');

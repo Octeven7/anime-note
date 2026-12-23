@@ -177,14 +177,46 @@ for (const [fault, reason] of [
     await assert.rejects(journey(t, false, fault), { code: 'ERR_ASSERTION', message: reason });
   });
 }
+test('CAP-03 插件预选账号不符，网页明确提示并保留原批，重试不上传', async (t) => {
+  const { choice, client, extension, site, uploads, errors, db } = await laboratory(
+    t,
+    browser,
+    bundle,
+  );
+  choice.account = 'other';
+  await extension();
+  const field = await shot(client, 0, true);
+  await field.fill('属于原账号');
+  await client.locator('.record .btn-yellow').click();
+  await client.getByRole('button', { name: /看完了，同步|同步到手记/ }).click();
+  const page = await site(true);
+  const message = page.getByRole('status').filter({ hasText: /切回.*账号/ });
+  await message.waitFor();
+  await page.evaluate(() =>
+    window.addEventListener('message', (e) => {
+      if (e.data?.channel === 'dango-response' && e.data.type === 'read')
+        window.retryDenied = !!e.data.error;
+    }),
+  );
+  await message.getByRole('button', { name: '重试' }).click();
+  await page.waitForFunction(() => window.retryDenied);
+  await message.waitFor();
+  const [batch] = await client.evaluate(() => window.batches());
+  assert.equal(batch.binding.account, 'other');
+  assert.equal(batch.rows[0].text, '属于原账号');
+  assert.ok(!batch.receipt);
+  assert.deepEqual(uploads, []);
+  assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 0);
+  assert.deepEqual(errors, []);
+});
 async function journey(t, plugin, fault) {
   const { client, desktop, extension, site, uploads, db, errors, choice } = await laboratory(
     t,
     browser,
     bundle,
   );
-  if (plugin) await extension();
-  else await desktop();
+  if (plugin) await extension(true);
+  else await desktop(!fault);
   if (fault === '误写正文')
     db.exec(`
         CREATE TEMP TRIGGER misplaced AFTER INSERT ON companion_batches BEGIN
@@ -223,6 +255,7 @@ async function journey(t, plugin, fault) {
   assert.ok(shots.every((s) => s.startsWith('data:image/jpeg;base64,')));
   assert.equal(new Set(shots).size, 3);
   assert.equal(batch.binding.episodeId, choice.episodeId);
+  assert.equal(batch.binding.subjectId, choice.subjectId);
   if (plugin) {
     await client.getByRole('button', { name: /看完了，同步|同步到手记/ }).click();
   } else {

@@ -27,7 +27,7 @@
   "server/detail-refresh.test.mjs": 1,
   "server/handbooks.test.mjs": 1,
   "server/import.test.mjs": 1,
-  "server/messages.test.mjs": 5,
+  "server/messages.test.mjs": 6,
   "server/offsite.test.mjs": 3,
   "server/operations.test.mjs": 3,
   "server/personal-cli.test.mjs": 1,

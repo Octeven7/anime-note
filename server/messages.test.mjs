@@ -53,6 +53,36 @@ function setup() {
 }
 const params = (q = '') => new URLSearchParams(q);
 
+test('REL 0.4.0 升级只增加一条公告，保留旧版定稿，重启不重弹', (t) => {
+  const { db } = setup();
+  t.after(() => db.close());
+  const release = messages.loadReleaseNotes();
+  const id = 'release-v0.4.0';
+  const old = 'release-v0.3.9';
+  const note = release.notes.filter((n) => n.version === '0.4.0');
+  assert.equal(note.length, 1);
+  assert.ok(note[0].title.endsWith('｜v0.4.0'));
+  for (const keyword of ['0.3.10', '0.4.1', '名场面描述', '待同步'])
+    assert.ok(note[0].body.includes(keyword), keyword);
+  messages.syncReleaseNotes(db, { ...release, appVersion: '0.3.9' });
+  messages.updateAnnouncement(db, old, { title: '旧版定稿', body: '原文', publish: true });
+  messages.markAnnouncements(db, 'user_old', { all: true, mark: 'read' });
+  const get = () => messages.announcements(db, 'user_old');
+  const previous = get().items.find((x) => x.id === old);
+  assert.equal(previous.read, true);
+  const target = { ...release, appVersion: '0.4.0' };
+  assert.equal(messages.syncReleaseNotes(db, target), 1);
+  assert.equal(get().unreadCount, 1);
+  assert.deepEqual(get().items.find((x) => x.id === old), previous);
+  messages.markAnnouncements(db, 'user_old', { ids: [id], mark: 'shown' });
+  messages.markAnnouncements(db, 'user_old', { ids: [id], mark: 'read' });
+  const saved = get().items.find((x) => x.id === id);
+  assert.ok(saved.shownAt && saved.read && saved.popup);
+  assert.equal(messages.syncReleaseNotes(db, target), 0);
+  assert.deepEqual(get().items.find((x) => x.id === id), saved);
+  assert.equal(get().unreadCount, 0);
+});
+
 test('release notes seed once up to the app version and survive admin edits', () => {
   const { db } = setup();
   const notes = [

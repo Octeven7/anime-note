@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Download, Globe, Keyboard, MonitorPlay, Puzzle } from 'lucide-react';
 import { DangoLogo } from './components/Brand';
+import desktopVersionText from '../desktop/version.txt?raw';
 
 type Section = { id: string; title: string; body: ReactNode };
 
@@ -244,7 +245,8 @@ const TRACKS = {
 } as const;
 type Track = keyof typeof TRACKS;
 
-const DESKTOP_DOWNLOAD = `${import.meta.env.BASE_URL}Dango-Setup-0.4.0-x64.exe`;
+const desktopVersion = desktopVersionText.trim();
+const DESKTOP_DOWNLOAD = `${import.meta.env.BASE_URL}Dango-Setup-${desktopVersion}-x64.exe`;
 
 function readTrack(): Track {
   const query = window.location.hash.split('?')[1] ?? '';
@@ -315,7 +317,7 @@ export default function CompanionGuide({
         <div className="guide-get card">
           <div className="guide-get-text">
             <strong>
-              {track === 'browser' ? `浏览器插件 ${version}` : 'PotPlayer 客户端 0.4.0'}
+              {track === 'browser' ? `浏览器插件 ${version}` : `PotPlayer 客户端 ${desktopVersion}`}
             </strong>
             <span>
               {track === 'browser'

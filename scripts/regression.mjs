@@ -15,6 +15,7 @@ const dirty = !!git('status', '--porcelain');
 const report = {
   head,
   dirty,
+  runId: process.env.REGRESSION_RUN_ID || null,
   started: new Date().toISOString(),
   node: process.version,
   status: 'running',
@@ -39,6 +40,19 @@ const problem = (msg) => {
   report.problems.push(msg);
   console.error('FAIL', msg);
 };
+// Node's runner warns about an accidental .only but can otherwise return success.
+for (const path of files) {
+  if (!existsSync(path)) {
+    problem('缺少测试文件 ' + path);
+    continue;
+  }
+  if (
+    /\b(?:test|it|describe|suite)\s*\.\s*only\b|\bonly\s*:\s*true\b/.test(
+      readFileSync(path, 'utf8'),
+    )
+  )
+    problem('不允许只运行选中的测试 ' + path);
+}
 const suites = [
   ['网页', 'src'],
   ['服务端', 'server'],

@@ -53,36 +53,61 @@ test(
   },
 );
 
-test(
-  'EXT-05 保存尚未返回时继续输入并连截，迟到的保存不得关闭新画面',
-  { timeout: 30000 },
-  async (t) => {
-    const { client, extension, errors } = await laboratory(t, browser, bundle);
-    await extension();
-    const input = await shot(client, 0, true);
-    await input.fill('原句');
-    await client.evaluate(() => {
-      const edit = DangoSource.editRow;
-      let release;
-      const pending = new Promise((resolve) => (release = resolve));
-      DangoSource.editRow = async (...args) => {
-        window.resumeEdit = release;
-        await pending;
-        return edit(...args);
-      };
-    });
-    await client.locator('.record .btn-yellow').click();
-    await client.waitForFunction(() => !!window.resumeEdit);
-    await input.fill('新句');
-    await client.evaluate(() => window.shoot(22, 'blue'));
-    await client.evaluate(() => window.resumeEdit());
-    await client.waitForFunction(() => !ui.busy && data.batches[0].rows.length === 2);
-    await client.waitForFunction(async () => (await window.batches())[0].rows[0].text === '新句');
-    assert.ok(await input.isVisible());
-    assert.equal(await input.inputValue(), '');
-    assert.deepEqual(errors, []);
-  },
-);
+for (const plugin of [true, false])
+  test(
+    (plugin ? 'EXT-05' : 'WIN-03') + ' 保存尚未返回时继续输入并连截，迟到的保存不得关闭新画面',
+    { timeout: 30000 },
+    async (t) => {
+      const { client, extension, desktop, errors } = await laboratory(t, browser, bundle);
+      if (plugin) await extension();
+      else await desktop();
+      const input = await shot(client, 0, plugin);
+      await input.fill('原句');
+      await client.evaluate(() => {
+        const edit = DangoSource.editRow;
+        let release;
+        const pending = new Promise((resolve) => (release = resolve));
+        DangoSource.editRow = async (...args) => {
+          window.resumeEdit = release;
+          await pending;
+          return edit(...args);
+        };
+      });
+      await client.locator(plugin ? '.record .btn-yellow' : '.editor .primary').click();
+      await client.waitForFunction(() => !!window.resumeEdit);
+      await input.fill('新句');
+      await client.evaluate(() => window.shoot(22, 'blue'));
+      await client.evaluate(() => window.resumeEdit());
+      await client.waitForFunction(() => !ui.busy && data.batches[0].rows.length === 2);
+      await client.waitForFunction(async () => (await window.batches())[0].rows[0].text === '新句');
+      await client.waitForFunction(
+        (p) => (p ? ui.record?.row : ui.sel) === data.batches[0].rows[1]?.id,
+        plugin,
+      );
+      assert.ok(await input.isVisible());
+      assert.equal(await input.inputValue(), '');
+      assert.deepEqual(errors, []);
+    },
+  );
+test('CAP-03 桌面授权失效，自动同步不得上传或删除，重启后可读回', async (t) => {
+  const { client, desktop, uploads, db, errors } = await laboratory(t, browser, bundle);
+  await desktop();
+  const input = await shot(client, 0, false);
+  await input.fill('断开前');
+  await client.locator('.editor .primary').click();
+  await client.waitForFunction(
+    async () => !ui.busy && (await window.batches())[0].rows[0].text === '断开前',
+  );
+  const [batch] = await client.evaluate(() => window.batches());
+  db.exec('DELETE FROM desktop_grants');
+  await client.evaluate((id) => syncBatch(id, true), batch.id);
+  assert.deepEqual(uploads, []);
+  assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 0);
+  await client.reload();
+  await client.waitForFunction(() => data?.batches.length === 1);
+  assert.deepEqual(await client.evaluate(() => window.batches()), [batch]);
+  assert.deepEqual(errors, []);
+});
 test('EXT-05 切图时存储失败，保留原文，手动重试后打开下一张', async (t) => {
   const { client, extension, errors } = await laboratory(t, browser, bundle);
   await extension();
@@ -139,139 +164,180 @@ for (const plugin of [false, true]) {
     (plugin ? 'EXT-05 插件浮窗' : 'WIN-03 桌面编辑器') +
       ' → CAP-03/04/05 三次截图、同步、网页保存、清理和恢复',
     { timeout: 60000 },
-    async (t) => {
-      const { client, desktop, extension, site, uploads, db, errors, choice } = await laboratory(
-        t,
-        browser,
-        bundle,
-      );
-      if (plugin) await extension();
-      else await desktop();
-      const save = client.locator(plugin ? '.record .btn-yellow' : '.editor .primary');
-      for (let i = 0; i < 3; i++) {
-        const input = await shot(client, i, plugin);
-        await input.fill(texts[i]);
-        if (i !== 1) {
-          await save.click();
-          await client.waitForFunction(() => !ui.busy);
-          await client.waitForFunction(
-            async ([i, text]) => (await window.batches())[0]?.rows[i]?.text === text,
-            [i, texts[i]],
-          );
-        }
-      }
-      const [batch] = await client.evaluate(() => window.batches());
-      assert.deepEqual(
-        batch.rows.map((r) => r.text),
-        texts,
-        '主动保存或直接切图后原句丢失',
-      );
-      assert.deepEqual(
-        batch.rows.map((r) => r.seconds),
-        [11, 22, 33],
-      );
-      const shots = batch.rows.map((r) => r.image);
-      assert.ok(shots.every((s) => s.startsWith('data:image/jpeg;base64,')));
-      assert.equal(new Set(shots).size, 3);
-      assert.equal(batch.binding.episodeId, choice.episodeId);
-      if (plugin) {
-        await client.evaluate((id) => DangoSource.finish(id), batch.id);
-      } else {
-        await client.evaluate(() => (window.dropReply = true));
-        await client.getByText('看完了，同步', { exact: true }).click();
-        await client.waitForFunction(() => !window.dropReply && syncing.size === 0);
-        assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 1);
-        await client.reload();
-        await client.waitForFunction(() => connected && data?.batches.length === 1);
-        assert.deepEqual(
-          await client.evaluate(async () => (await window.batches())[0].rows.map((r) => r.text)),
-          texts,
-        );
-        await client.evaluate((id) => syncBatch(id), batch.id);
-      }
-      const page = await site(plugin);
-      const fields = page.locator('.scene-editor input[aria-label$="描述"]');
-      await fields.first().waitFor();
-      await client.waitForFunction(async () => !!(await window.batches())[0]?.receipt);
-      const noteId = await client.evaluate(async () => (await window.batches())[0].receipt.noteId);
-      if (plugin)
-        assert.equal(
-          await client.evaluate(async () => (await window.batches())[0].binding.account),
-          'local',
-        );
-      assert.equal(uploads.length, plugin ? 1 : 2);
-      for (const u of uploads) {
-        assert.equal(u.id, batch.id);
-        assert.deepEqual(u.rows, batch.rows);
-      }
-      const read = () => getNote(db, LOCAL_USER_ID, noteId);
-      const draft = read().draft;
-      assert.equal(draft.visibility, 'private');
-      assert.ok(!draft.body && !draft.title && !read().published);
-      assert.deepEqual(
-        draft.scenes.map((s) => s.text),
-        texts,
-      );
-      assert.deepEqual(
-        draft.scenes.map((s) => s.time),
-        times,
-      );
-      assert.equal(db.prepare('SELECT count(*) n FROM episode_progress').get().n, 0);
-      assert.deepEqual(await fields.evaluateAll((els) => els.map((el) => el.value)), texts);
-      const images = companionImages(db, LOCAL_USER_ID, noteId);
-      assert.deepEqual(
-        images.map((i) => i.sceneId),
-        draft.scenes.map((s) => s.sceneId),
-      );
-      assert.deepEqual(
-        images.map((i) => i.image),
-        shots,
-      );
-      const changed = [...texts];
-      changed[1] += '（网页补记）';
-      const written = page.waitForResponse(
-        (r) => r.url().endsWith('/draft') && r.request().method() === 'PUT',
-      );
-      await fields.nth(1).fill(changed[1]);
-      assert.ok((await written).ok());
-      assert.equal(read().draft.scenes[1].text, changed[1]);
-      assert.ok(!read().published);
-      assert.equal(await client.evaluate(async () => (await window.batches()).length), 1);
-      const saved = page.waitForResponse((r) => r.url().endsWith('/publish'));
-      await page.getByRole('button', { name: '保存记录', exact: true }).click();
-      assert.ok((await saved).ok());
-      if (!plugin) await client.evaluate(() => reconcile());
-      await client.waitForFunction(async () => !(await window.batches()).length);
-      assert.deepEqual(
-        read().published.scenes.map((s) => s.text),
-        changed,
-      );
-      assert.equal(read().published.visibility, 'private');
-      assert.equal(
-        db.prepare('SELECT count(*) n FROM episode_progress WHERE watched=1').get().n,
-        1,
-      );
-      await page.reload();
-      await fields.first().waitFor();
-      assert.deepEqual(await fields.evaluateAll((els) => els.map((el) => el.value)), changed);
-      const restored = openDatabase(':memory:');
-      try {
-        restorePersonal(restored, exportPersonal(db, LOCAL_USER_ID), { userId: LOCAL_USER_ID });
-        const note = importCompanion(restored, LOCAL_USER_ID, uploads[0]);
-        assert.equal(note.id, noteId);
-        assert.deepEqual(
-          note.draft.scenes.map((s) => s.text),
-          changed,
-        );
-        assert.deepEqual(
-          companionImages(restored, LOCAL_USER_ID, noteId).map((i) => i.image),
-          shots,
-        );
-        assert.equal(restored.prepare('SELECT count(*) n FROM notes').get().n, 1);
-      } finally {
-        restored.close();
-      }
-      assert.deepEqual(errors, []);
-    },
+    (t) => journey(t, plugin),
   );
+}
+
+// Break the same pipeline deliberately. A timeout or an unrelated error cannot pass these tests.
+for (const [fault, reason] of [
+  ['旧值覆盖', /主动保存或直接切图后原句丢失/],
+  ['误写正文', /名场面描述写入了标题或正文/],
+]) {
+  test('负对照 · ' + fault + ' 必须被跨端断言拦住', async (t) => {
+    await assert.rejects(journey(t, false, fault), { code: 'ERR_ASSERTION', message: reason });
+  });
+}
+async function journey(t, plugin, fault) {
+  const { client, desktop, extension, site, uploads, db, errors, choice } = await laboratory(
+    t,
+    browser,
+    bundle,
+  );
+  if (plugin) await extension();
+  else await desktop();
+  if (fault === '误写正文')
+    db.exec(`
+        CREATE TEMP TRIGGER misplaced AFTER INSERT ON companion_batches BEGIN
+          UPDATE note_drafts SET body=json_extract(scenes,'$[0].text'),
+            scenes=json_set(scenes,'$[0].text','') WHERE note_id=NEW.note_id;
+        END`);
+  const save = client.locator(plugin ? '.record .btn-yellow' : '.editor .primary');
+  for (let i = 0; i < 3; i++) {
+    const input = await shot(client, i, plugin);
+    await input.fill(texts[i]);
+    if (i !== 1) {
+      await save.click();
+      await client.waitForFunction(() => !ui.busy);
+      await client.waitForFunction(
+        async ([i, text]) => (await window.batches())[0]?.rows[i]?.text === text,
+        [i, texts[i]],
+      );
+    }
+  }
+  if (fault === '旧值覆盖')
+    await client.evaluate(async () => {
+      const [batch] = await window.batches();
+      await DangoSource.editRow(batch.id, batch.rows[0].id, batch.rows[0].seconds, '');
+    });
+  const [batch] = await client.evaluate(() => window.batches());
+  assert.deepEqual(
+    batch.rows.map((r) => r.text),
+    texts,
+    '主动保存或直接切图后原句丢失',
+  );
+  assert.deepEqual(
+    batch.rows.map((r) => r.seconds),
+    [11, 22, 33],
+  );
+  const shots = batch.rows.map((r) => r.image);
+  assert.ok(shots.every((s) => s.startsWith('data:image/jpeg;base64,')));
+  assert.equal(new Set(shots).size, 3);
+  assert.equal(batch.binding.episodeId, choice.episodeId);
+  if (plugin) {
+    await client.getByRole('button', { name: /看完了，同步|同步到手记/ }).click();
+  } else {
+    await client.evaluate(() => (window.dropReply = true));
+    await client.getByText('看完了，同步', { exact: true }).click();
+    await client.waitForFunction(() => !window.dropReply && syncing.size === 0);
+    assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 1);
+    await client.reload();
+    await client.waitForFunction(() => connected && data?.batches.length === 1);
+    assert.deepEqual(
+      await client.evaluate(async () => (await window.batches())[0].rows.map((r) => r.text)),
+      texts,
+    );
+    await client
+      .getByRole('button', { name: /待同步/ })
+      .first()
+      .click();
+    await client.getByRole('button', { name: '重试上传', exact: true }).click();
+  }
+  const page = await site(plugin);
+  const fields = page.locator('.scene-editor input[aria-label$="描述"]');
+  await fields.first().waitFor();
+  await client.waitForFunction(async () => !!(await window.batches())[0]?.receipt);
+  const noteId = await client.evaluate(async () => (await window.batches())[0].receipt.noteId);
+  if (plugin)
+    assert.equal(
+      await client.evaluate(async () => (await window.batches())[0].binding.account),
+      'local',
+    );
+  assert.equal(uploads.length, plugin ? 1 : 2);
+  for (const u of uploads) {
+    assert.equal(u.id, batch.id);
+    assert.deepEqual(u.rows, batch.rows);
+  }
+  const read = () => getNote(db, LOCAL_USER_ID, noteId);
+  const draft = read().draft;
+  assert.equal(draft.visibility, 'private');
+  assert.ok(!draft.body && !draft.title, '名场面描述写入了标题或正文');
+  assert.ok(!read().published);
+  assert.deepEqual(
+    draft.scenes.map((s) => s.text),
+    texts,
+  );
+  assert.deepEqual(
+    draft.scenes.map((s) => s.time),
+    times,
+  );
+  assert.equal(db.prepare('SELECT count(*) n FROM episode_progress').get().n, 0);
+  assert.deepEqual(await fields.evaluateAll((els) => els.map((el) => el.value)), texts);
+  const images = companionImages(db, LOCAL_USER_ID, noteId);
+  assert.deepEqual(
+    images.map((i) => i.sceneId),
+    draft.scenes.map((s) => s.sceneId),
+  );
+  assert.deepEqual(
+    images.map((i) => i.image),
+    shots,
+  );
+  const changed = [...texts];
+  changed[1] += '（网页补记）';
+  const written = page.waitForResponse(
+    (r) => r.url().endsWith('/draft') && r.request().method() === 'PUT',
+  );
+  await fields.nth(1).fill(changed[1]);
+  assert.ok((await written).ok());
+  assert.equal(read().draft.scenes[1].text, changed[1]);
+  assert.ok(!read().published);
+  assert.equal(await client.evaluate(async () => (await window.batches()).length), 1);
+  const publish = page.getByRole('button', { name: '保存记录', exact: true });
+  await page.route(
+    '**/publish',
+    (route) => route.fulfill({ status: 503, json: { error: '保存失败，请重试' } }),
+    { times: 1 },
+  );
+  const failed = page.waitForResponse((r) => r.url().endsWith('/publish'));
+  await publish.click();
+  assert.equal((await failed).status(), 503);
+  await page
+    .getByText(/保存失败|请重试|暂时无法/)
+    .first()
+    .waitFor();
+  if (!plugin) await client.evaluate(() => reconcile());
+  assert.ok(!read().published);
+  assert.equal(await client.evaluate(async () => (await window.batches()).length), 1);
+  assert.equal(db.prepare('SELECT count(*) n FROM episode_progress').get().n, 0);
+  const saved = page.waitForResponse((r) => r.url().endsWith('/publish'));
+  await page.getByRole('button', { name: '没保存上，重试', exact: true }).click();
+  assert.ok((await saved).ok());
+  if (!plugin) await client.evaluate(() => reconcile());
+  await client.waitForFunction(async () => !(await window.batches()).length);
+  assert.deepEqual(
+    read().published.scenes.map((s) => s.text),
+    changed,
+  );
+  assert.equal(read().published.visibility, 'private');
+  assert.equal(db.prepare('SELECT count(*) n FROM episode_progress WHERE watched=1').get().n, 1);
+  await page.reload();
+  await fields.first().waitFor();
+  assert.deepEqual(await fields.evaluateAll((els) => els.map((el) => el.value)), changed);
+  const restored = openDatabase(':memory:');
+  try {
+    restorePersonal(restored, exportPersonal(db, LOCAL_USER_ID), { userId: LOCAL_USER_ID });
+    const note = importCompanion(restored, LOCAL_USER_ID, uploads[0]);
+    assert.equal(note.id, noteId);
+    assert.deepEqual(
+      note.draft.scenes.map((s) => s.text),
+      changed,
+    );
+    assert.deepEqual(
+      companionImages(restored, LOCAL_USER_ID, noteId).map((i) => i.image),
+      shots,
+    );
+    assert.equal(restored.prepare('SELECT count(*) n FROM notes').get().n, 1);
+  } finally {
+    restored.close();
+  }
+  assert.deepEqual(errors, []);
 }

@@ -674,3 +674,28 @@ test('DATA-03 加密整库异机恢复：原盘移除后核双账号、私密正
     }
   });
 });
+
+test('DATA-03 v35 旧快照可离线恢复升级，v36 缺失举报关联表必须拒收', async () => {
+  await withTempDir(async (dir) => {
+    const source = join(dir, 'v35.sqlite'),
+      output = join(dir, 'copy.sqlite'),
+      target = join(dir, 'restore.sqlite');
+    const { db } = seedDatabase(source);
+    db.exec('DROP TABLE feedback_reports;DELETE FROM schema_migrations WHERE version=36');
+    db.close();
+    assert.equal((await backupDatabase({ source, output })).schemaVersion, 35);
+    assert.equal((await restoreSnapshot({ snapshot: output, target })).schemaVersion, 35);
+    const restored = openDatabase(target);
+    try {
+      assert.equal(restored.prepare('select count(*) n from feedback_reports').get().n, 0);
+      assert.equal(restored.prepare('select count(*) n from account_credentials').get().n, 2);
+      restored.exec('DROP TABLE feedback_reports');
+    } finally {
+      restored.close();
+    }
+    await assert.rejects(
+      backupDatabase({ source: target, output: join(dir, 'bad.sqlite') }),
+      /feedback_reports/,
+    );
+  });
+});

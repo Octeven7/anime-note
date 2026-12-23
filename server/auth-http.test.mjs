@@ -2018,6 +2018,21 @@ test('RISK-14 举报绑定公开版本和回复，区分已撤回内容，不采
     );
   }
   const pub = make('public');
+  lab.db.exec(
+    "CREATE TEMP TRIGGER reject_report BEFORE INSERT ON feedback_reports BEGIN SELECT RAISE(ABORT,'write failed'); END",
+  );
+  const { reportContent } = await import('./messages.mjs');
+  assert.throws(
+    () =>
+      reportContent(lab.db, b.id, {
+        kind: 'report',
+        body: '撤销测试',
+        target: { noteId: pub.id, version: pub.version },
+      }),
+    /write failed/,
+  );
+  assert.equal(lab.db.prepare('SELECT count(*) n FROM feedback').get().n, 0);
+  lab.db.exec('DROP TRIGGER reject_report');
   const reply = await a.call('impressions/' + pub.id + '/replies', 'POST', { body: '原版回复' });
   assert.equal(reply.status, 201);
   const report = (n, extra = {}) =>
@@ -2042,6 +2057,8 @@ test('RISK-14 举报绑定公开版本和回复，区分已撤回内容，不采
   const queue = async () => (await admin.call('admin/feedback')).body.items;
   const items = await queue();
   assert.equal(items.length, 2);
+  const version = items.find((f) => f.id === first.body.id).reviewVersion;
+  assert.equal(version, 1);
   assert.ok(items.every((f) => !f.page && !f.userAgent && !f.appVersion));
   const item = items.find((f) => f.id === second.body.id);
   assert.equal(item.target.body, '原版回复');
@@ -2066,13 +2083,32 @@ test('RISK-14 举报绑定公开版本和回复，区分已撤回内容，不采
     (
       await admin.call('admin/feedback/' + first.body.id, 'PUT', {
         status: 'done',
+        expectedReviewVersion: version,
         reply: '管理员回复',
       })
     ).status,
     200,
   );
   assert.match((await b.call('feedback')).text, /管理员回复/);
+  assert.equal(
+    (
+      await admin.call('admin/feedback/' + first.body.id, 'PUT', {
+        status: 'open',
+        reply: '另一窗口覆盖',
+        expectedReviewVersion: version,
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (await admin.call('admin/feedback/' + first.body.id, 'PUT', { reply: '未指定版本' })).status,
+    409,
+  );
+  assert.doesNotMatch((await b.call('feedback')).text, /另一窗口覆盖|未指定版本/);
   assert.doesNotMatch((await a.call('feedback')).text, /管理员回复/);
+  const { deleteAccount } = await import('./community.mjs');
+  deleteAccount(lab.db, b.id);
+  assert.equal(lab.db.prepare('SELECT count(*) n FROM feedback_reports').get().n, 0);
 });
 test('RISK-14 社区关闭仍可反馈，拒绝举报，不接受伪造的目标', async (t) => {
   const lab = await setup();

@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 35;
+export const SUPPORTED_SCHEMA_VERSION = 36;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -244,6 +244,7 @@ function inspectAppDatabase(db, { exitCode, label }) {
     throw fail(exitCode, `无法读取${label}的表结构`, { cause: error });
   }
   const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
+  if (version >= 36 && !tables.has('feedback_reports')) missing.push('feedback_reports');
   if (version >= 33 && !tables.has('handbook_versions')) missing.push('handbook_versions');
   if (version >= 34 && !tables.has('desktop_grants')) missing.push('desktop_grants');
   if (version >= 35)

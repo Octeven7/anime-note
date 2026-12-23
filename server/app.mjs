@@ -755,13 +755,18 @@ export function createApp({
           }
           if (req.method === 'POST') {
             const body = await readPersonalJson(req, me, 16 * 1024);
-            send(
-              res,
-              201,
-              messages.submitFeedback(db, me.userId, body, {
-                userAgent: req.headers['user-agent'],
-              }),
-            );
+            if (body?.kind === 'report') {
+              requireCommunity();
+              send(res, 201, messages.reportContent(db, me.userId, body));
+            } else {
+              send(
+                res,
+                201,
+                messages.submitFeedback(db, me.userId, body, {
+                  userAgent: req.headers['user-agent'],
+                }),
+              );
+            }
             return;
           }
         }
@@ -776,7 +781,7 @@ export function createApp({
               res,
               200,
               resource === 'feedback'
-                ? messages.adminFeedback(db, url.searchParams)
+                ? messages.adminFeedback(db, url.searchParams, communityEnabled)
                 : messages.adminAnnouncements(db),
             );
             return;

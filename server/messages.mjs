@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { InputError } from './catalog.mjs';
+import { transaction } from './database.mjs';
 import { LOCAL_USER_ID, ServiceError, object } from './personal.mjs';
 
 /**
@@ -258,9 +259,68 @@ export function deleteAnnouncement(db, id) {
 
 // ---------- 反馈 ----------
 
+// Only the exact public revision the reader saw may be reported or reviewed.
+// A stale report never exposes an edited draft or a later public version.
+const currentPublic = `FROM notes n JOIN note_revisions r ON n.published_revision_id=r.id
+ JOIN subjects s ON s.id=n.subject_id AND s.nsfw=0
+ WHERE n.deleted_at IS NULL AND n.user_id<>'local-user' AND r.is_public=1 AND r.state='published'`;
+function visibleReply(db, revision, id) {
+  return db
+    .prepare(
+      `SELECT id,user_id actor,body FROM impression_replies
+ WHERE id=? AND revision_id=? AND id NOT IN (SELECT id FROM hidden_replies)`,
+    )
+    .get(id, revision);
+}
+export function reportContent(db, userId, input) {
+  object(input, ['kind', 'body', 'target']);
+  object(input.target, ['noteId', 'version', 'replyId']);
+  const { noteId, version, replyId } = input.target;
+  if (
+    input.kind !== 'report' ||
+    typeof noteId !== 'string' ||
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    (replyId !== undefined && (typeof replyId !== 'string' || !replyId))
+  )
+    throw new InputError('举报目标无效');
+  return transaction(db, () => {
+    const row = db
+      .prepare('SELECT r.id ' + currentPublic + ' AND n.id=? AND r.version=?')
+      .get(noteId, version);
+    if (!row || (replyId && !visibleReply(db, row.id, replyId)))
+      throw new ServiceError(404, '内容已变更或不可见，请刷新页面', 'NOT_FOUND');
+    const feedback = submitFeedback(db, userId, {
+      kind: 'other',
+      body: input.body,
+      includeContext: false,
+    });
+    db.prepare('INSERT INTO feedback_reports(feedback_id,revision_id,reply_id) VALUES(?,?,?)').run(
+      feedback.id,
+      row.id,
+      replyId ?? null,
+    );
+    return feedback;
+  });
+}
+function reviewTarget(db, row) {
+  const note = db
+    .prepare('SELECT r.id,n.user_id actor,r.title,r.body,r.scenes ' + currentPublic + ' AND r.id=?')
+    .get(row.revision_id);
+  if (!note) return null;
+  if (!row.reply_id)
+    return {
+      kind: '笔记',
+      ...note,
+      scenes: JSON.parse(note.scenes).map(({ time, text }) => ({ time, text })),
+    };
+  const reply = visibleReply(db, note.id, row.reply_id);
+  return reply ? { kind: '评论', ...reply } : null;
+}
+
 const toFeedback = (row) => ({
   id: row.id,
-  kind: row.kind,
+  kind: row.revision_id ? 'report' : row.kind,
   body: row.body,
   client: row.client,
   page: row.page,
@@ -302,14 +362,14 @@ export function myFeedback(db, userId) {
   return {
     items: db
       .prepare(
-        `SELECT * FROM feedback WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ${LIST_LIMIT}`,
+        `SELECT f.*,p.revision_id FROM feedback f LEFT JOIN feedback_reports p ON p.feedback_id=f.id WHERE f.user_id=? ORDER BY f.created_at DESC,f.id DESC LIMIT ${LIST_LIMIT}`,
       )
       .all(userId)
       .map(toFeedback),
   };
 }
 
-export function adminFeedback(db, params) {
+export function adminFeedback(db, params, communityEnabled = false) {
   const status = params.get('status');
   const where = status === 'open' || status === 'done' ? 'WHERE f.status=?' : '';
   const args = where ? [status] : [];
@@ -319,7 +379,8 @@ export function adminFeedback(db, params) {
   const open = db.prepare(`SELECT count(*) n FROM feedback WHERE status='open'`).get().n;
   const rows = db
     .prepare(
-      `SELECT f.*,u.display_name,c.username FROM feedback f
+      `SELECT f.*,u.display_name,c.username,p.revision_id,p.reply_id,p.review_version FROM feedback f
+       LEFT JOIN feedback_reports p ON p.feedback_id=f.id
        JOIN users u ON u.id=f.user_id
        LEFT JOIN account_credentials c ON c.user_id=f.user_id
        ${where} ORDER BY f.created_at DESC,f.id DESC LIMIT ? OFFSET ?`,
@@ -328,6 +389,12 @@ export function adminFeedback(db, params) {
   return {
     items: rows.map((row) => ({
       ...toFeedback(row),
+      ...(row.revision_id
+        ? {
+            reviewVersion: row.review_version,
+            target: communityEnabled ? reviewTarget(db, row) : null,
+          }
+        : {}),
       userAgent: row.user_agent,
       user: { id: row.user_id, displayName: row.display_name, username: row.username ?? null },
     })),
@@ -339,21 +406,33 @@ export function adminFeedback(db, params) {
 }
 
 export function updateFeedback(db, id, input) {
-  object(input, ['status', 'reply']);
-  const row = db.prepare('SELECT * FROM feedback WHERE id=?').get(id);
-  if (!row) throw new ServiceError(404, '反馈不存在', 'NOT_FOUND');
-  const status = input.status ?? row.status;
-  if (!['open', 'done'].includes(status)) throw new InputError('状态错误');
-  const reply =
-    input.reply === undefined
-      ? row.admin_note
-      : text(input.reply, '回复', 1000, { optional: true });
-  const handled = status === 'done' ? (row.status === 'done' ? row.handled_at : now()) : null;
-  db.prepare('UPDATE feedback SET status=?,admin_note=?,handled_at=? WHERE id=?').run(
-    status,
-    reply,
-    handled,
-    id,
-  );
-  return { ok: true };
+  return transaction(db, () => {
+    object(input, ['status', 'reply', 'expectedReviewVersion']);
+    const row = db.prepare('SELECT * FROM feedback WHERE id=?').get(id);
+    if (!row) throw new ServiceError(404, '反馈不存在', 'NOT_FOUND');
+    const report = db
+      .prepare('SELECT review_version FROM feedback_reports WHERE feedback_id=?')
+      .get(id);
+    if (report) {
+      if (report.review_version !== input.expectedReviewVersion)
+        throw new ServiceError(409, '这条举报已更新，请刷新后核对处理结果', 'CONFLICT');
+      db.prepare(
+        'UPDATE feedback_reports SET review_version=review_version+1 WHERE feedback_id=?',
+      ).run(id);
+    }
+    const status = input.status ?? row.status;
+    if (!['open', 'done'].includes(status)) throw new InputError('状态错误');
+    const reply =
+      input.reply === undefined
+        ? row.admin_note
+        : text(input.reply, '回复', 1000, { optional: true });
+    const handled = status === 'done' ? (row.status === 'done' ? row.handled_at : now()) : null;
+    db.prepare('UPDATE feedback SET status=?,admin_note=?,handled_at=? WHERE id=?').run(
+      status,
+      reply,
+      handled,
+      id,
+    );
+    return { ok: true };
+  });
 }

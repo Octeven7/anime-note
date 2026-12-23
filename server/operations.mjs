@@ -285,13 +285,25 @@ export function monitor(db) {
     const tag = createHash('sha256')
       .update(JSON.stringify(list.map((x) => [x.kind, x.id, x.actor])))
       .digest('hex');
-    const companion = db
+    // One read keeps the totals and the source breakdown on the same snapshot.
+    const { webBatches, webRecords, desktopBatches, desktopRecords, ...companion } = db
       .prepare(
-        `SELECT count(*) month,count(*) FILTER(WHERE at>=?) today,
- count(DISTINCT actor) FILTER(WHERE at>=?) users,coalesce(sum(items) FILTER(WHERE at>=?),0) records
- FROM operations WHERE items IS NOT NULL AND at>=?`,
+        `
+      SELECT count(*) month, count(*) FILTER(WHERE at>=:day) today,
+        count(DISTINCT actor) FILTER(WHERE at>=:day) users,
+        coalesce(sum(items) FILTER(WHERE at>=:day),0) records,
+        count(*) FILTER(WHERE at>=:day AND route='/api/me/companion') webBatches,
+        coalesce(sum(items) FILTER(WHERE at>=:day AND route='/api/me/companion'),0) webRecords,
+        count(*) FILTER(WHERE at>=:day AND route='/api/desktop/upload') desktopBatches,
+        coalesce(sum(items) FILTER(WHERE at>=:day AND route='/api/desktop/upload'),0) desktopRecords
+      FROM operations WHERE items IS NOT NULL AND status BETWEEN 200 AND 299
+        AND action='陪看回传' AND at>=:since`,
       )
-      .get(start, start, start, now - 30 * 86400000);
+      .get({ day: start, since: now - 30 * 86400000 });
+    const companionSources = {
+      web: { batches: webBatches, records: webRecords },
+      desktop: { batches: desktopBatches, records: desktopRecords },
+    };
     const logs = (failed) =>
       db
         .prepare(
@@ -302,6 +314,7 @@ export function monitor(db) {
       ...metrics,
       rates: structuredClone(counters(now)),
       companion,
+      companionSources,
       openFeedback: db.prepare("SELECT count(*) n FROM feedback WHERE status='open'").get().n,
       brokenTerms: brokenTerms(db),
       catalogErrors: db

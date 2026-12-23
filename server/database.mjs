@@ -146,7 +146,9 @@ export function openDatabase(
     try {
       version = transaction(db, () => {
         if (applied() === 31)
-          db.exec(readFileSync(new URL('./migrations/032_series_admin.sql', import.meta.url), 'utf8'));
+          db.exec(
+            readFileSync(new URL('./migrations/032_series_admin.sql', import.meta.url), 'utf8'),
+          );
         return applied();
       });
     } catch (error) {
@@ -192,7 +194,21 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 35) {
+  if (version === 35) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 35)
+          db.exec(
+            readFileSync(new URL('./migrations/036_feedback_reports.sql', import.meta.url), 'utf8'),
+          );
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version !== 36) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

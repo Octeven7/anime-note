@@ -143,7 +143,7 @@ test('feedback is validated, rate limited and handled by admins', () => {
   );
 });
 
-test('RISK-14 v35 升级不改既有反馈，举报关联写失败不产生孤立反馈', (t) => {
+test('RISK-14 v35 升级不改既有反馈，禁止关联不存在的反馈', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'feedback-upgrade-')),
     file = join(dir, 'db.sqlite');
   let db = openDatabase(file);

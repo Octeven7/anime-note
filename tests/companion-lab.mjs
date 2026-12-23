@@ -75,6 +75,10 @@ export async function laboratory(t, browser, bundle, { invite = false } = {}) {
   context.setDefaultTimeout(8000);
   const errors = [];
   const uploads = [];
+  context.on('request', (req) => {
+    if (req.url() === origin + '/api/me/companion' && req.method() === 'POST')
+      uploads.push(req.postDataJSON());
+  });
   context.on('page', (page) =>
     page.on('pageerror', (e) => {
       errors.push(e.message);
@@ -94,7 +98,6 @@ export async function laboratory(t, browser, bundle, { invite = false } = {}) {
     if (url.origin !== origin) return route.abort();
     const path = url.pathname;
     if (path.startsWith('/api/')) {
-      if (path === '/api/me/companion' && req.method() === 'POST') uploads.push(req.postDataJSON());
       // Do not follow redirects off the loopback origin.
       return route.continue();
     }

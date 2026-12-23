@@ -12,11 +12,33 @@ export const companionDownload = `${import.meta.env.BASE_URL}dango-companion-${c
 
 type Batch = {
   id: string;
-  binding?: Binding & { account: string };
+  binding?: Binding & { account?: string };
+  owner?: string;
+  receipt?: { account?: string };
   meta: { raw: string; title: string; season: string; episode: string; key: string };
   rows: { seconds: number; text: string; image: string; id: string }[];
 };
 type Binding = { subjectId: string; episodeId: string };
+
+// Older extension versions can return a batch before checking the active account.
+function matchesAccount(batch: Batch, account: string) {
+  return [batch.owner, batch.binding?.account, batch.receipt?.account].every(
+    (owner) => !owner || owner === account,
+  );
+}
+
+function CompanionAccount() {
+  const account = useAccount();
+  if (!account.user) return null;
+  return (
+    <p>
+      当前账号 {account.user.displayName}{' '}
+      <a href="#/settings/account" target="_blank" rel="noreferrer">
+        切换账号
+      </a>
+    </p>
+  );
+}
 
 // The desktop host opens target=_blank in its only site window. Preserve the
 // batch or note route through login, without permitting arbitrary redirects.
@@ -215,7 +237,7 @@ export function CompanionImport({
         setMessage(m.error || '无法读取对应单集，请从团子陪看重新打开。');
         return;
       }
-      if (batch.binding.account && batch.binding.account !== (account.accountId || 'local')) {
+      if (!matchesAccount(batch, account.accountId || 'local')) {
         setMessage('请切回选定本集时使用的账号。');
         return;
       }
@@ -260,7 +282,7 @@ export function CompanionImport({
         });
     }
     setUploading([]);
-    setMessage('正在同步团子陪看草稿…');
+    setMessage('正在同步团子陪看私密草稿…');
     const waitingForClient = window.setTimeout(() => {
       setMessage('未收到陪看客户端或插件的响应，请回到原来的陪看窗口，从待同步重新打开。');
     }, 16000);
@@ -279,6 +301,7 @@ export function CompanionImport({
   if (!account.canPersonal) return <CompanionLogin />;
   return message ? (
     <div className="companion-upload">
+      <CompanionAccount />
       <p role="status">
         {message}{' '}
         <button type="button" onClick={() => setRetry((n) => n + 1)}>
@@ -442,7 +465,7 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
     personal,
   );
   useEffect(() => {
-    if (!id) return;
+    if (!id || !account.canPersonal) return;
     function receive(e: MessageEvent) {
       const m = e.data;
       if (
@@ -454,6 +477,10 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
       )
         return;
       if (m.batch) {
+        if (!matchesAccount(m.batch, account.accountId || 'local')) {
+          setError('请切回这批记录原来的账号，刷新后重试。');
+          return;
+        }
         setBatch(m.batch);
         setQuery(m.batch.meta.title);
         setError('');
@@ -465,7 +492,7 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
         channel: 'dango-request',
         id,
         type: 'read',
-        account: account.canPersonal ? account.accountId || 'local' : undefined,
+        account: account.accountId || 'local',
       },
       location.origin,
     );
@@ -475,7 +502,7 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
   const bindingKey = batch?.meta.key ? 'dango-companion:' + accountKey + ':' + batch.meta.key : '';
   async function sync(binding: Binding) {
     if (!batch || running.current || !account.canPersonal) return;
-    if (batch.binding?.account && batch.binding.account !== accountKey) {
+    if (!matchesAccount(batch, accountKey)) {
       setError('请切回选定本集时使用的账号。');
       return;
     }
@@ -541,7 +568,11 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
   return (
     <section className="page-shell companion-page">
       <h1>团子陪看</h1>
-      {saved ? (
+      {account.status === 'checking' ? (
+        <p role="status">正在确认登录状态…</p>
+      ) : !account.canPersonal ? (
+        <CompanionLogin />
+      ) : saved ? (
         <>
           <p>本集草稿已同步</p>
           <button onClick={() => onEdit(saved)}>打开本集手记</button>
@@ -549,78 +580,71 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
       ) : (
         <>
           <h2>整理本集记录</h2>
+          <CompanionAccount />
           {batch ? (
             <>
               <p>
                 {batch.meta.raw} · {batch.rows.length} 个时间点 ·{' '}
                 {batch.rows.filter((r) => r.image).length} 张私密截图
               </p>
-              {account.canPersonal ? (
-                <>
-                  <p>保存到 {account.user?.displayName || '本机账号'} 的私密草稿</p>
-                  <label>
-                    搜索番名{' '}
-                    <input
-                      value={query}
-                      onChange={(e) => {
-                        setQuery(e.target.value);
-                        setSubject('');
-                        setEpisode('');
-                      }}
-                      placeholder="输入译名，留空看书架"
-                    />
-                  </label>
-                  <label>
-                    作品{' '}
-                    <select
-                      value={subject}
-                      onChange={(e) => {
-                        setSubject(e.target.value);
-                        setEpisode('');
-                      }}
-                    >
-                      <option value="">选择作品</option>
-                      {candidates?.map((s) => (
-                        <option value={s.id} key={s.id}>
-                          {s.name_cn || s.name} {s.air_date?.slice(0, 4)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    分集{' '}
-                    <select value={episode} onChange={(e) => setEpisode(e.target.value)}>
-                      <option value="">选择对应章节</option>
-                      {detail.data?.id === subject &&
-                        detail.data.episodes?.map((ep) => (
-                          <option key={ep.id} value={ep.id}>
-                            {ep.type === 0 ? '第' : '特别章节 '}
-                            {ep.sort} {ep.name_cn || ep.name}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  {batch.meta.episode && (
-                    <p>
-                      播放页标为 {batch.meta.season && '第 ' + batch.meta.season + ' 季 '}第{' '}
-                      {batch.meta.episode} 话
-                    </p>
-                  )}
-                  <button
-                    disabled={!subject || !episode || busy}
-                    onClick={() => void sync({ subjectId: subject, episodeId: episode })}
-                  >
-                    {busy ? '正在同步…' : '确认并编辑本集手记'}
-                  </button>
-                </>
-              ) : (
-                <a href="#/login" target="_blank" rel="noreferrer">
-                  登录后回到此页同步
-                </a>
+              <p>保存到当前账号的私密草稿</p>
+              <label>
+                搜索番名{' '}
+                <input
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setSubject('');
+                    setEpisode('');
+                  }}
+                  placeholder="输入译名，留空看书架"
+                />
+              </label>
+              <label>
+                作品{' '}
+                <select
+                  value={subject}
+                  onChange={(e) => {
+                    setSubject(e.target.value);
+                    setEpisode('');
+                  }}
+                >
+                  <option value="">选择作品</option>
+                  {candidates?.map((s) => (
+                    <option value={s.id} key={s.id}>
+                      {s.name_cn || s.name} {s.air_date?.slice(0, 4)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                分集{' '}
+                <select value={episode} onChange={(e) => setEpisode(e.target.value)}>
+                  <option value="">选择对应章节</option>
+                  {detail.data?.id === subject &&
+                    detail.data.episodes?.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {ep.type === 0 ? '第' : '特别章节 '}
+                        {ep.sort} {ep.name_cn || ep.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              {batch.meta.episode && (
+                <p>
+                  播放页标为 {batch.meta.season && '第 ' + batch.meta.season + ' 季 '}第{' '}
+                  {batch.meta.episode} 话
+                </p>
               )}
+              <button
+                disabled={!subject || !episode || busy}
+                onClick={() => void sync({ subjectId: subject, episodeId: episode })}
+              >
+                {busy ? '正在同步…' : '确认并编辑本集手记'}
+              </button>
             </>
           ) : (
-            <p>正在等待插件里的记录。请从扩展面板打开待同步批次。</p>
+            !error && <p>正在等待插件里的记录。请从扩展面板打开待同步批次。</p>
           )}
           {(error || catalog.error || detail.error) && (
             <p role="alert">{error || catalog.error || detail.error}</p>

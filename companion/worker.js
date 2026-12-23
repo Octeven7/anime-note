@@ -23,6 +23,15 @@ function noteUrl({ noteId, subjectId }) {
     (subjectId ? '/#/subject/' + subjectId + '?note=' + noteId : '/#/companion/' + noteId)
   );
 }
+// Older batches only recorded the account in the receipt. Never let one
+// conflicting field override another, or forget ownership when a link expires.
+function batchAccounts(batch) {
+  return [batch.owner, batch.binding?.account, batch.receipt?.account].filter(Boolean);
+}
+function keepAccount(batch, account) {
+  if (batch.binding) batch.binding.account = account;
+  else batch.owner = account;
+}
 async function openBatch(id, active = true) {
   const batch = await get('batch:' + id);
   if (!batch) throw Error('这批记录已同步');
@@ -348,11 +357,13 @@ async function run(msg, sender) {
         !batchKey.startsWith('batch:') ||
         batch?.site !== syncOrigin ||
         batch.receipt?.noteId !== msg.noteId ||
-        batch.receipt.account !== msg.account
+        !batch.receipt.account ||
+        batchAccounts(batch).some((owner) => owner !== msg.account)
       )
         continue;
       if (msg.type === 'noteSaved') await store.remove(batchKey);
       else {
+        keepAccount(batch, batch.receipt.account);
         delete batch.receipt;
         await store.set({ [batchKey]: batch });
       }
@@ -387,11 +398,14 @@ async function run(msg, sender) {
       )
     )
       throw Error('记录不可用');
-    const owner = batch.receipt?.account || batch.binding?.account;
-    if (owner && msg.account !== owner) throw Error('请切回这批记录原来的账号，刷新后重试。');
-    if (msg.type === 'read' && batch.binding && !owner) {
-      if (typeof msg.account !== 'string' || !msg.account) throw Error('请登录并刷新网页后重试。');
-      batch.binding.account = msg.account;
+    if (typeof msg.account !== 'string' || !msg.account.trim())
+      throw Error('请登录并刷新网页后重试。');
+    const owners = batchAccounts(batch);
+    if (owners.some((owner) => owner !== msg.account))
+      throw Error('请切回这批记录原来的账号，刷新后重试。');
+    if (!owners.length) {
+      if (msg.type !== 'read') throw Error('请先用原账号打开这批记录。');
+      keepAccount(batch, msg.account);
       await store.set({ [key]: batch });
     }
     if (msg.type === 'ack') {
@@ -405,7 +419,7 @@ async function run(msg, sender) {
         batch.receipt = {
           noteId: msg.noteId,
           subjectId,
-          account: typeof msg.account === 'string' ? msg.account : 'local',
+          account: msg.account,
         };
         batch.sealed = true;
         await store.set({ [key]: batch });

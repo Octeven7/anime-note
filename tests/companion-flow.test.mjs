@@ -408,6 +408,7 @@ test('CAP-03 片尾自动同步展示去向，丢回执后换号零上传，原�
     .waitFor();
   const note = db.prepare('SELECT id,user_id FROM notes').get();
   assert.equal(note.user_id, owner);
+  assert.equal(uploads.length, 1);
   assert.match(await first.locator('.companion-upload').innerText(), /reader_a/);
   assert.equal((await client.evaluate(() => window.batches()))[0].receipt, undefined);
   await first.close();
@@ -417,20 +418,29 @@ test('CAP-03 片尾自动同步展示去向，丢回执后换号零上传，原�
     .getByRole('status')
     .filter({ hasText: /切回.*账号/ })
     .waitFor();
-  assert.equal(await wrong.locator('.companion-upload a[href="#/settings/account"]').count(), 1);
-  assert.equal(uploads.length, 0);
+  assert.equal(uploads.length, 1);
   assert.equal(await wrong.locator('.companion-upload img').count(), 0);
-  await wrong.close();
+  const popup = client.context().waitForEvent('page');
+  await wrong.getByRole('link', { name: '切换账号' }).click();
+  const settings = await popup;
+  await settings.getByRole('button', { name: '跳过引导', exact: true }).click();
+  await settings.getByRole('button', { name: '退出登录', exact: true }).click();
+  await settings.getByRole('link', { name: '去登录' }).first().waitFor();
+  await wrong.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await wrong.getByRole('link', { name: '登录原账号' }).waitFor();
+  assert.equal(uploads.length, 1);
   await signIn('reader_a');
-  const retry = await site(true);
-  await retry.locator('.scene-editor input').first().waitFor();
+  await settings.close();
+  await wrong.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await wrong.locator('.scene-editor input').first().waitFor();
   await waitStored(
     client,
     async (id) => (await window.batches())[0]?.receipt?.noteId === id,
     '原账号未取得同一篇手记的回执',
     note.id,
   );
-  assert.equal(uploads.length, 1);
+  assert.equal(uploads.length, 2);
+  assert.deepEqual(uploads[1], uploads[0]);
   assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 1);
   assert.equal(getNote(db, owner, note.id).draft.scenes[0].text, '片尾未收回执');
   assert.deepEqual(errors, []);

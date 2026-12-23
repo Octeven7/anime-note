@@ -586,3 +586,91 @@ test('CLI 返回明确退出码且不打印敏感内容', async () => {
     assert.match(exists.stderr, /已存在/);
   });
 });
+
+test('DATA-03 加密整库异机恢复：原盘移除后核双账号、私密正文、图文、去重和测试授权解密', async () => {
+  const { collect, recover } = await import('../scripts/offsite.mjs');
+  const { randomBytes, createHash } = await import('node:crypto');
+  const { createReadStream } = await import('node:fs');
+  const { bangumiConnectionService } = await import('./bangumi-connection.mjs');
+  const { importCompanion, companionImages } = await import('./companion.mjs');
+  await withTempDir(async (dir) => {
+    const src = join(dir, 'live.sqlite'),
+      snap = join(dir, 'snapshot.sqlite'),
+      target = join(dir, 'restored.sqlite');
+    const { db, alphaSubjectId: subjectId, alphaEpisodeId: episodeId } = seedDatabase(src);
+    const input = {
+      id: crypto.randomUUID(),
+      subjectId,
+      episodeId,
+      rows: [{ seconds: 42, text: '原图批次', image: 'data:image/jpeg;base64,/9j/2Q==' }],
+    };
+    let note,
+      seen = false;
+    const config = {
+      origin: 'https://example.test',
+      clientId: 'mock',
+      clientSecret: 'mock',
+      encryptionKey: randomBytes(32).toString('hex'),
+      fetchImpl: async (url, options) => {
+        if (url.endsWith('/oauth/access_token'))
+          return Response.json({
+            access_token: 'fixture-token',
+            refresh_token: 'fixture-refresh',
+            expires_in: 3600,
+          });
+        if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'test' });
+        assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+        seen = true;
+        if (options.method === 'PATCH') return new Response(null, { status: 204 });
+        return Response.json({ total: 1, data: [{ episode: { id: 101 }, type: 2 }] });
+      },
+    };
+    try {
+      note = importCompanion(db, A, input);
+      const service = bangumiConnectionService(db, config);
+      const state = new URL(service.start(A, 'session').url).searchParams.get('state');
+      await service.callback(A, 'session', new URLSearchParams({ state, code: 'test' }), () => {});
+      service.setPreferences(A, { syncWatched: true });
+    } finally {
+      db.close();
+    }
+    await backupDatabase({ source: src, output: snap });
+    const key = randomBytes(32),
+      data = await readFile(snap);
+    const meta = {
+      name: 'daily-20261221-040000.sqlite',
+      size: data.length,
+      mtime: Date.now(),
+      sha: createHash('sha256').update(data).digest('hex'),
+    };
+    const { file } = await collect({ dir, key, meta, open: () => createReadStream(snap) });
+    await rm(src);
+    await rm(snap);
+    assert.ok(!(await readFile(file)).includes(Buffer.from(SECRET_NOTE)));
+    await assert.rejects(recover({ file, key: randomBytes(32), target }));
+    assert.ok(!existsSync(target));
+    const result = await recover({ file, key, target });
+    assert.equal(result.integrity, 'ok');
+    assert.equal(result.foreignKeys, 'ok');
+    await assert.rejects(recover({ file, key, target }));
+    const restored = openDatabase(target);
+    try {
+      assert.equal(restored.prepare('SELECT count(*) n FROM account_credentials').get().n, 2);
+      assert.ok(
+        JSON.stringify(restored.prepare('SELECT * FROM note_revisions').all()).includes(
+          SECRET_NOTE,
+        ),
+      );
+      assert.equal(importCompanion(restored, A, input).id, note.id);
+      assert.equal(companionImages(restored, A, note.id)[0].image, input.rows[0].image);
+      assert.equal(
+        (await bangumiConnectionService(restored, config).syncEpisodes(A, subjectId, { episodeId }))
+          .ok,
+        true,
+      );
+      assert.equal(seen, true);
+    } finally {
+      restored.close();
+    }
+  });
+});

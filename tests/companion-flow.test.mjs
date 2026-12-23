@@ -1334,3 +1334,84 @@ async function journey(t, plugin, fault) {
   }
   assert.deepEqual(errors, []);
 }
+
+for (const plugin of [true, false])
+  test(
+    'CAP-05 ' +
+      (plugin ? '插件' : '桌面') +
+      ' 25 张满批再截，重启后两批各自重试，逐图核对归属和回执',
+    { timeout: 60000 },
+    async (t) => {
+      const lab = await laboratory(t, browser, bundle);
+      const { client, site, uploads, db, errors } = lab;
+      if (plugin) await lab.extension();
+      else await lab.desktop();
+      await client.evaluate(() => DangoSource.setFocus(true));
+      for (let i = 1; i <= 26; i++) {
+        await client.evaluate((n) => window.shoot(n, 'rgb(' + n * 9 + ',0,80)'), i);
+        await waitStored(
+          client,
+          async (n) => (await window.batches()).flatMap((b) => b.rows).length === n,
+          '连截丢失 ' + i,
+          i,
+        );
+      }
+      const batches = await client.evaluate(() => window.batches());
+      batches.sort((a, b) => b.rows.length - a.rows.length);
+      assert.deepEqual(
+        batches.map((b) => b.rows.length),
+        [25, 1],
+      );
+      assert.equal(new Set(batches.flatMap((b) => b.rows.map((r) => r.image))).size, 26);
+      assert.deepEqual(
+        batches.flatMap((b) => b.rows.map((r) => r.seconds)),
+        Array.from({ length: 26 }, (_, i) => i + 1),
+      );
+      for (const b of batches) {
+        assert.equal(b.binding.episodeId, lab.choice.episodeId);
+        await client.evaluate(
+          async ([id, plugin]) => {
+            const storage = plugin ? chrome.storage.local : local;
+            const key = 'batch:' + id;
+            const row = (await storage.get(key))[key];
+            row.sealed = true;
+            await storage.set({ [key]: row });
+          },
+          [b.id, plugin],
+        );
+      }
+      for (let i = 0; i < 2; i++) {
+        await client.reload();
+        await client.waitForFunction((p) => (p || connected) && data?.batches.length === 2, plugin);
+        await client
+          .getByRole('button', { name: /待同步/ })
+          .first()
+          .click();
+        await client
+          .getByRole('button', { name: plugin ? '重试同步' : '重试上传', exact: true })
+          .first()
+          .click();
+        const page = await site(plugin);
+        await page.locator('.scene-editor input').first().waitFor();
+        await waitStored(
+          client,
+          async (n) => (await window.batches()).filter((b) => b.receipt).length === n,
+          '回执不完整',
+          i + 1,
+        );
+        await page.close();
+      }
+      assert.equal(uploads.length, 2);
+      const stored = await client.evaluate(() => window.batches());
+      for (const original of batches) {
+        const local = stored.find((b) => b.id === original.id);
+        assert.deepEqual(local.rows, original.rows);
+        assert.deepEqual(
+          companionImages(db, LOCAL_USER_ID, local.receipt.noteId).map((x) => x.image),
+          original.rows.map((x) => x.image),
+        );
+      }
+      assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n, 2);
+      assert.deepEqual(errors, []);
+    },
+  );

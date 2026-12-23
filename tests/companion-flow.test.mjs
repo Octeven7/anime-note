@@ -613,6 +613,177 @@ test('CAP-03 片尾自动同步展示去向，丢回执后换号零上传，原�
   assert.equal(getNote(db, owner, note.id).draft.scenes[0].text, '片尾未收回执');
   assert.deepEqual(errors, []);
 });
+// Recreate a sealed pre-validation batch in the real client store, then restart.
+async function legacyTimes(lab, plugin) {
+  const { client, choice } = lab;
+  if (plugin) await lab.extension();
+  else await lab.desktop();
+  await client.evaluate(
+    async ({ plugin, choice, texts }) => {
+      const batch = {
+        id: crypto.randomUUID(),
+        site: location.origin,
+        binding: { ...choice, account: 'local' },
+        owner: 'local',
+        sealed: true,
+        tab: 1,
+        rows: [360000, 22, 999999].map((seconds, i) => {
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = ['red', 'blue', 'green'][i];
+          ctx.fillRect(0, 0, 100, 100);
+          return {
+            id: crypto.randomUUID(),
+            seconds,
+            text: texts[i],
+            image: canvas.toDataURL('image/jpeg'),
+          };
+        }),
+      };
+      const storage = plugin ? chrome.storage.local : local;
+      await storage.set({ ['batch:' + batch.id]: batch });
+    },
+    { plugin, choice, texts },
+  );
+  await client.reload();
+  await client.waitForFunction(
+    (plugin) => (plugin || connected) && data?.batches.length === 1,
+    plugin,
+  );
+  const [original] = await client.evaluate(() => window.batches());
+  assert.throws(
+    () =>
+      importCompanion(lab.db, LOCAL_USER_ID, {
+        id: original.id,
+        rows: original.rows,
+        subjectId: choice.subjectId,
+        episodeId: choice.episodeId,
+      }),
+    /无效的时间点/,
+  );
+  return original;
+}
+
+for (const plugin of [false, true]) {
+  const title = 'CAP-02 旧批次时间' + (plugin ? '插件' : '桌面');
+  test(title + ' · 仅改越界行，取消、非法输入、写入失败均无损，重启后可同步', async (t) => {
+    const lab = await laboratory(t, browser, bundle);
+    const { client, site, uploads, db, errors } = lab;
+    const original = await legacyTimes(lab, plugin);
+    const stored = () => client.evaluate(async () => (await window.batches())[0]);
+    const queue = client.getByRole('button', { name: /待同步/ }).first();
+    await queue.click();
+    const repair = client.getByRole('button', { name: '修正时间', exact: true });
+    assert.equal(await repair.count(), 1, '旧记录在待同步中没有纠正入口');
+    await repair.click();
+    const dialog = client.getByRole('dialog', { name: '修正时间' });
+    const inputs = dialog.getByRole('textbox');
+    assert.equal(await inputs.count(), 2);
+    await inputs.first().fill('00:11');
+    await dialog.getByRole('button', { name: '取消' }).click();
+    assert.deepEqual(await stored(), original);
+    await repair.click();
+    await inputs.first().fill('00:11');
+    await inputs.last().fill('360000');
+    const save = dialog.getByRole('button', { name: '保存时间' });
+    await save.click();
+    await dialog.getByRole('alert').filter({ hasText: /时间/ }).waitFor();
+    assert.deepEqual(await stored(), original);
+    await inputs.last().fill('99:59:59');
+    await client.evaluate((plugin) => {
+      const storage = plugin ? chrome.storage.local : local;
+      const set = storage.set;
+      storage.set = async () => {
+        storage.set = set;
+        throw Error('本机写入失败');
+      };
+    }, plugin);
+    await save.click();
+    await dialog
+      .getByRole('alert')
+      .filter({ hasText: /本机写入失败/ })
+      .waitFor();
+    assert.deepEqual(await stored(), original);
+    assert.equal(await inputs.first().inputValue(), '00:11');
+    await save.click();
+    await dialog.waitFor({ state: 'hidden' });
+    const expected = structuredClone(original);
+    expected.rows[0].seconds = 11;
+    expected.rows[2].seconds = 359999;
+    assert.deepEqual(await stored(), expected);
+    assert.deepEqual(uploads, []);
+    assert.equal(await client.evaluate(() => window.opened.length), 0);
+    await client.reload();
+    await client.waitForFunction(
+      (plugin) => (plugin || connected) && data?.batches.length === 1,
+      plugin,
+    );
+    assert.deepEqual(await stored(), expected);
+    await queue.click();
+    assert.equal(await repair.count(), 0);
+    await client.getByRole('button', { name: plugin ? '打开' : '重试上传', exact: true }).click();
+    const page = await site(plugin);
+    const fields = page.locator('.scene-editor input[aria-label$="描述"]');
+    await fields.first().waitFor();
+    await waitStored(client, async () => !!(await window.batches())[0]?.receipt, '修正后没有回执');
+    assert.equal(uploads.length, 1);
+    assert.equal(uploads[0].id, original.id);
+    assert.deepEqual(uploads[0].rows, expected.rows);
+    const noteId = (await stored()).receipt.noteId;
+    const scenes = getNote(db, LOCAL_USER_ID, noteId).draft.scenes;
+    assert.deepEqual(
+      scenes.map((s) => s.time),
+      ['00:11', '00:22', '99:59:59'],
+    );
+    assert.deepEqual(await fields.evaluateAll((nodes) => nodes.map((el) => el.value)), texts);
+    assert.deepEqual(
+      companionImages(db, LOCAL_USER_ID, noteId).map((i) => i.image),
+      original.rows.map((r) => r.image),
+    );
+    assert.deepEqual(errors, []);
+  });
+
+  test(title + ' · 拒绝过期修正、正常行改写、不完整修正和已有回执', async (t) => {
+    const lab = await laboratory(t, browser, bundle);
+    const { client, uploads, errors } = lab;
+    const original = await legacyTimes(lab, plugin);
+    const changes = original.rows.map((row, i) => ({
+      mark: row.id,
+      previous: row.seconds,
+      seconds: i + 1,
+    }));
+    const [a, valid, b] = changes;
+    const attempt = (changes) =>
+      client.evaluate(
+        async ({ plugin, changes, id }) => {
+          const msg = { type: 'repairTimes', id, changes };
+          return plugin ? chrome.runtime.sendMessage(msg) : dispatch(msg);
+        },
+        { plugin, changes, id: original.id },
+      );
+    for (const edits of [
+      [a],
+      [a, a],
+      [a, valid, b],
+      [a, { ...b, seconds: 360000 }],
+      [a, { ...b, previous: 0 }],
+    ]) {
+      assert.ok((await attempt(edits)).error, '不可接受无效或过期修正');
+      assert.deepEqual(await client.evaluate(() => window.batches()), [original]);
+    }
+    original.receipt = { account: 'local', noteId: 'note_abc' };
+    await client.evaluate(
+      ({ plugin, original }) =>
+        (plugin ? chrome.storage.local : local).set({ ['batch:' + original.id]: original }),
+      { plugin, original },
+    );
+    assert.ok((await attempt([a, b])).error);
+    assert.deepEqual(await client.evaluate(() => window.batches()), [original]);
+    assert.deepEqual(uploads, []);
+    assert.deepEqual(errors, []);
+  });
+}
+
 async function journey(t, plugin, fault) {
   const { client, desktop, extension, site, uploads, db, errors, choice } = await laboratory(
     t,

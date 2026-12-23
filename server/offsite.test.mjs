@@ -85,3 +85,24 @@ test('DATA-03 断流、错误摘要、错误密钥、磁盘损坏、过期或异
   assert.ok((await stat(a.file)).size > 0);
   assert.equal((await readdir(dir)).length, 2);
 });
+
+test('DATA-03 突然关机后回收超时的下载临时文件，活跃任务和其他文件不能动', async (t) => {
+  const { dir, run } = await fixture(t);
+  const { utimes } = await import('node:fs/promises');
+  const lock = join(dir, '.collect.lock'),
+    temp = join(dir, '.incoming-' + crypto.randomUUID());
+  const other = join(dir, '.incoming-personal');
+  await writeFile(temp, 'incomplete');
+  await writeFile(other, 'keep');
+  await writeFile(lock, '');
+  await assert.rejects(run(1));
+  assert.equal(await readFile(temp, 'utf8'), 'incomplete');
+  const old = new Date(Date.now() - 4 * 3600000);
+  await utimes(lock, old, old);
+  await utimes(temp, old, old);
+  await utimes(other, old, old);
+  await run(1);
+  await assert.rejects(stat(temp));
+  await assert.rejects(stat(lock));
+  assert.equal(await readFile(other, 'utf8'), 'keep');
+});

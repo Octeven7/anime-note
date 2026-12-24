@@ -2109,6 +2109,64 @@ test('RISK-14 举报绑定公开版本和回复，区分已撤回内容，不采
   deleteAccount(lab.db, b.id);
   assert.equal(lab.db.prepare('SELECT count(*) n FROM feedback_reports').get().n, 0);
 });
+test('RISK-14 举报重试按账号和意图区分，冲突不覆盖，满额后仍可找回原回执', async (t) => {
+  const lab = await setup({ communityEnabled: true });
+  t.after(lab.close);
+  const admin = await auditSession(lab);
+  const a = await auditSession(lab, 'owner_test');
+  const b = await auditSession(lab, 'reader_retry');
+  const c = await auditSession(lab, 'reader_other');
+  const { createNote, publishNote } = await import('./personal.mjs');
+  const note = createNote(lab.db, a.id, {
+    scope: 'overall',
+    subjectId: lab.sid,
+    body: '公开内容',
+    visibility: 'public',
+  });
+  const pub = publishNote(lab.db, a.id, note.id, {
+    expectedVersion: note.version,
+    spoiler: false,
+    score: 8,
+  });
+  const reply = await a.call('impressions/' + pub.id + '/replies', 'POST', { body: '回复' });
+  const target = { noteId: pub.id, version: pub.version };
+  const data = { kind: 'report', body: '理由甲', target, idempotencyKey: crypto.randomUUID() };
+  const send = (reader, extra = {}) => reader.call('feedback', 'POST', { ...data, ...extra });
+  const count = () => lab.db.prepare('SELECT count(*) n FROM feedback_reports').get().n;
+  const [first, again] = await Promise.all([send(b), send(b)]);
+  assert.equal(first.status, 201);
+  assert.equal(again.status, 201);
+  assert.equal(first.body.id, again.body.id);
+  assert.equal(count(), 1);
+  assert.equal((await send(b, { body: '理由乙' })).status, 409);
+  assert.equal((await send(b, { target: { ...target, replyId: reply.body.id } })).status, 409);
+  for (const idempotencyKey of ['', null, 42, 'x'.repeat(200)])
+    assert.equal((await send(b, { idempotencyKey })).status, 400);
+  assert.equal(count(), 1);
+  const independent = await send(c);
+  assert.equal(independent.status, 201);
+  assert.notEqual(independent.body.id, first.body.id);
+  assert.equal(
+    (
+      await admin.call('admin/feedback/' + first.body.id, 'PUT', {
+        status: 'done',
+        expectedReviewVersion: 1,
+        reply: '已处理',
+      })
+    ).status,
+    200,
+  );
+  for (let i = 0; i < 9; i++)
+    assert.equal((await send(b, { idempotencyKey: crypto.randomUUID() })).status, 201);
+  assert.equal((await send(b, { idempotencyKey: crypto.randomUUID() })).status, 429);
+  assert.equal((await send(b)).body.id, first.body.id);
+  assert.equal(count(), 11);
+  const mine = await b.call('feedback');
+  assert.equal(mine.body.items.find((item) => item.id === first.body.id).reply, '已处理');
+  assert.ok(!mine.text.includes(data.idempotencyKey));
+  assert.equal((await c.call('feedback')).body.items.length, 1);
+});
+
 test('RISK-14 社区关闭仍可反馈，拒绝举报，不接受伪造的目标', async (t) => {
   const lab = await setup();
   t.after(lab.close);

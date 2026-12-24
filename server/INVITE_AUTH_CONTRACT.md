@@ -122,7 +122,8 @@ type ApiFailure = { error: string; code?: string }
 
 ## 公开内容举报与反馈审核（数据库 36）
 
-- 登录用户在开通社区的联网版使用 `POST /api/me/feedback`。普通反馈保持原格式。举报只传 `{kind:"report",body,target:{noteId,version,replyId?}}`，version 是读者看到的已发布版本号。沿用登录、来源、账号一致性与反馈频率限制。禁止附加截图、页面、应用版本等字段，服务端不为举报存 User-Agent。目标必须是仍公开的原版本和可见回复，否则返回 404。社区关闭时拒绝举报。
+- 登录用户在开通社区的联网版使用 `POST /api/me/feedback`。普通反馈保持原格式。举报传 `{kind:"report",body,target:{noteId,version,replyId?},idempotencyKey?}`，version 是读者看到的已发布版本号。沿用登录、来源、账号一致性与反馈频率限制。禁止附加截图、页面、应用版本等字段，服务端不为举报存 User-Agent。目标必须是仍公开的原版本和可见回复，否则返回 404。社区关闭时拒绝举报。
+- idempotencyKey 为 16 至 64 位英文字母、数字、下划线或短横线。网页在当前弹窗中按账号、目标和去除首尾空白后的理由复用本次随机编号。相同请求重试返回原反馈 ID，不重复计入限额。同账号同编号改为其他可见目标或理由返回 409。重新打开弹窗或改动后另行提交使用新编号。旧请求省略该字段时保持原行为。
 - `feedback_reports` 保存反馈标识、发布版本标识、可选回复标识和审核版本。反馈与关联原子写入，随反馈删除。撤回内容不会删除举报理由或复制原文。个人反馈列表仅返回自己的理由、状态和管理员回复，不返回审核对象。
 - 管理员读取 `GET /api/me/admin/feedback` 时，举报返回 reviewVersion 和当前可审核的 target。撤回、改版、隐藏、删除或社区关闭时 target 为 null。管理员复核后可沿用后台 dashboard 接口单独转私密或隐藏评论。处理举报使用原反馈 PUT，须带 expectedReviewVersion，过期或缺失返回 409。回复仅供举报人和管理员查阅，不转发给发帖人。
 - `GET /api/me/admin/dashboard` 新增 companionSources.web 和 companionSources.desktop，各含 batches 和 records。按北京时间当天的首次成功导入分别统计网页接收与设备直传。同一人跨端只计一个今日用户。历史漏记不补算。

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { InputError } from './catalog.mjs';
 import { transaction } from './database.mjs';
@@ -273,7 +273,10 @@ function visibleReply(db, revision, id) {
     .get(id, revision);
 }
 export function reportContent(db, userId, input) {
-  object(input, ['kind', 'body', 'target']);
+  object(input, ['kind', 'body', 'target', 'idempotencyKey']);
+  const key = input.idempotencyKey;
+  if (key !== undefined && (typeof key !== 'string' || !/^[a-zA-Z0-9_-]{16,64}$/.test(key)))
+    throw new InputError('举报请求编号无效');
   object(input.target, ['noteId', 'version', 'replyId']);
   const { noteId, version, replyId } = input.target;
   if (
@@ -290,11 +293,37 @@ export function reportContent(db, userId, input) {
       .get(noteId, version);
     if (!row || (replyId && !visibleReply(db, row.id, replyId)))
       throw new ServiceError(404, '内容已变更或不可见，请刷新页面', 'NOT_FOUND');
-    const feedback = submitFeedback(db, userId, {
-      kind: 'other',
-      body: input.body,
-      includeContext: false,
-    });
+    // Keep the existing 36-character admin route. Legacy IDs contain UUID hyphens.
+    let id;
+    if (key !== undefined) {
+      id =
+        'fb_' +
+        createHash('sha256')
+          .update(JSON.stringify([userId, key]))
+          .digest('hex')
+          .slice(0, 36);
+      const previous = db
+        .prepare(
+          `SELECT f.body,r.revision_id,r.reply_id FROM feedback f
+         JOIN feedback_reports r ON r.feedback_id=f.id WHERE f.user_id=? AND f.id=?`,
+        )
+        .get(userId, id);
+      if (previous) {
+        if (
+          previous.revision_id !== row.id ||
+          previous.reply_id !== (replyId ?? null) ||
+          previous.body !== text(input.body, '反馈内容', FEEDBACK_MAX)
+        )
+          throw new ServiceError(409, '这次举报的内容已变更，请先核对我的反馈', 'CONFLICT');
+        return { id };
+      }
+    }
+    const feedback = submitFeedback(
+      db,
+      userId,
+      { kind: 'other', body: input.body, includeContext: false },
+      { id },
+    );
     db.prepare('INSERT INTO feedback_reports(feedback_id,revision_id,reply_id) VALUES(?,?,?)').run(
       feedback.id,
       row.id,
@@ -331,7 +360,7 @@ const toFeedback = (row) => ({
   handledAt: row.handled_at,
 });
 
-export function submitFeedback(db, userId, input, { userAgent } = {}) {
+export function submitFeedback(db, userId, input, { userAgent, id = 'fb_' + randomUUID() } = {}) {
   object(input, ['kind', 'body', 'client', 'page', 'appVersion', 'includeContext']);
   if (!FEEDBACK_KINDS.includes(input.kind)) throw new InputError('反馈类型错误');
   const client = input.client ?? 'web';
@@ -350,7 +379,6 @@ export function submitFeedback(db, userId, input, { userAgent } = {}) {
     .get(userId, since);
   if (n >= FEEDBACK_PER_DAY)
     throw new ServiceError(429, '今天的反馈有点多了，明天再来，或在已有反馈里补充', 'RATE_LIMITED');
-  const id = 'fb_' + randomUUID();
   db.prepare(
     `INSERT INTO feedback(id,user_id,kind,body,client,page,app_version,user_agent,created_at)
      VALUES(?,?,?,?,?,?,?,?,?)`,

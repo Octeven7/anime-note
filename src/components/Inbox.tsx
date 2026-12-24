@@ -14,7 +14,7 @@ import {
 } from './ui/dialog';
 import { Button } from './ui/button';
 import { DangoLogo } from './Brand';
-import { api, formatDate, useRemote } from '../lib/api';
+import { api, ApiError, formatDate, useRemote } from '../lib/api';
 import { APP_VERSION } from '../lib/version';
 import {
   FEEDBACK_KINDS,
@@ -277,6 +277,7 @@ export function FeedbackDialog({
     [sent, setSent] = useState(false),
     [history, setHistory] = useState(false);
   const page = useRef(currentPage()).current;
+  const reportAttempt = useRef<{ intent: string; key: string } | null>(null);
   const mine = useRemote<{ items: Feedback[] }>(
     `my-feedback:${sent}`,
     (signal, ctx) => api('/api/me/feedback', { signal, accountId: ctx.accountId }),
@@ -292,17 +293,35 @@ export function FeedbackDialog({
     setBusy(true);
     setError('');
     try {
+      let idempotencyKey: string | undefined;
+      if (target) {
+        const intent = JSON.stringify([account.accountId, target, body.trim()]);
+        if (reportAttempt.current?.intent !== intent) {
+          const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+            n.toString(16).padStart(2, '0'),
+          ).join('');
+          reportAttempt.current = { intent, key };
+        }
+        idempotencyKey = reportAttempt.current.key;
+      }
       await api('/api/me/feedback', {
         method: 'POST',
         accountId: account.accountId,
         body: target
-          ? { kind: 'report', body, target }
+          ? { kind: 'report', body, target, idempotencyKey }
           : feedbackPayload(kind, body, context, page, APP_VERSION),
       });
+      reportAttempt.current = null;
       setSent(true);
       setBody('');
     } catch (e) {
-      setError((e as Error).message);
+      const uncertain =
+        !(e instanceof ApiError) || !e.status || e.status >= 500 || e.code === 'BAD_RESPONSE';
+      setError(
+        target && uncertain
+          ? '未能确认举报是否送达。可以在这里原样重试，或查看「我的反馈」。'
+          : (e as Error).message,
+      );
     } finally {
       setBusy(false);
     }
@@ -393,6 +412,7 @@ export function FeedbackDialog({
                 <textarea
                   id={textId}
                   className="feedback-text"
+                  readOnly={!!target && busy}
                   rows={5}
                   maxLength={2000}
                   autoFocus

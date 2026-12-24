@@ -1632,6 +1632,78 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+test(
+  'RISK-14 举报回复提交后丢回执，原表单重试后读者与管理员各只见一条',
+  { timeout: 45000 },
+  async (t) => {
+    const lab = await laboratory(t, browser, bundle, { invite: true, communityEnabled: true });
+    const { client, db, choice, signIn, errors, origin } = lab;
+    const { publishNote } = await import('../server/personal.mjs');
+    const { addReply } = await import('../server/community.mjs');
+    const admin = await signIn('retry_admin');
+    db.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin);
+    const owner = await signIn('retry_author');
+    const n = createNote(db, owner, {
+      subjectId: choice.subjectId,
+      scope: 'overall',
+      visibility: 'public',
+      body: '公开感想',
+    });
+    publishNote(db, owner, n.id, { expectedVersion: n.version, score: 8, spoiler: false });
+    addReply(db, owner, n.id, { body: '待核实回复' });
+    await client.setViewportSize({ width: 360, height: 800 });
+    await client.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    const reader = await openSubject(lab, 'retry_reader');
+    await client.getByRole('button', { name: /查看回复，共 1/ }).click();
+    const dialog = client.getByRole('dialog');
+    const reason = '核对这条回复的内容';
+    await client.getByRole('button', { name: '举报回复', exact: true }).click();
+    const input = dialog.getByRole('textbox');
+    await input.fill(reason);
+    const replies = [];
+    await client.route(origin + '/api/me/feedback', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch({ maxRedirects: 0 });
+      replies.push(await response.json());
+      if (replies.length === 1) return route.abort('failed');
+      await route.fulfill({ response });
+    });
+    const rows = () =>
+      db
+        .prepare(
+          'SELECT f.id FROM feedback f JOIN feedback_reports r ON r.feedback_id=f.id WHERE f.user_id=? AND r.reply_id IS NOT NULL',
+        )
+        .all(reader);
+    await dialog.getByRole('button', { name: '提交举报' }).click();
+    const alert = dialog.getByRole('alert');
+    await alert.waitFor();
+    assert.equal(rows().length, 1);
+    assert.equal(await input.inputValue(), reason);
+    const message = await alert.innerText();
+    await client.setViewportSize({ width: 390, height: 844 });
+    await input.press('Control+Enter');
+    await dialog.getByText(/收到了/).waitFor();
+    assert.equal(rows().length, 1);
+    assert.deepEqual(
+      replies.map((r) => r.id),
+      [rows()[0].id, rows()[0].id],
+    );
+    assert.match(message, /未能确认/);
+    await dialog.getByText('查看我的反馈', { exact: true }).click();
+    await dialog.getByText(reason, { exact: true }).waitFor();
+    assert.equal(await dialog.getByText(reason, { exact: true }).count(), 1);
+    await signIn('retry_admin');
+    await client.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+    await client.setViewportSize({ width: 1280, height: 800 });
+    await client.goto(origin + '/?admin#/admin/messages');
+    await client.getByRole('button', { name: '跳过引导' }).click();
+    const card = client.locator('.admin-feedback').filter({ hasText: reason });
+    await card.getByText('待核实回复', { exact: true }).waitFor();
+    assert.equal(await card.count(), 1);
+    assert.deepEqual(errors, []);
+  },
+);
+
 test('RISK-14 网页举报后作者改版，旧举报不展示新稿，不得误撤新版本', async (t) => {
   const lab = await laboratory(t, browser, bundle, { invite: true, communityEnabled: true });
   const { client, db, choice, signIn, errors } = lab;

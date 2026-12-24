@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { PassThrough } from 'node:stream';
-import { collect, recover } from './offsite.mjs';
+import { collect, recover, failureCode } from './offsite.mjs';
 
 const remote = '/var/backups/dangonote-managed/';
 const directory = join(process.cwd(), 'vault');
@@ -76,6 +76,8 @@ async function* stream(name) {
   try {
     yield* decoded;
     if (!(await transfer) || (await exit) !== 0) throw Error('Transfer failed');
+  } catch (cause) {
+    throw Object.assign(Error('Transfer failed'), { code: 'SOURCE_TRANSFER', cause });
   } finally {
     decoded.destroy();
     if (child.exitCode === null) child.kill();
@@ -103,15 +105,19 @@ try {
       open: () => stream(meta.name),
       keep,
     });
-    console.log(JSON.stringify({ created, count, size, mtime: new Date(mtime).toISOString() }));
+    console.log(
+      JSON.stringify({
+        created,
+        count,
+        size,
+        mtime: new Date(mtime).toISOString(),
+        daily: meta.name,
+      }),
+    );
   } else throw Error('Expected pull or recover');
 } catch (e) {
   // Never echo SSH arguments, raw stderr, local identities or backup contents to task history.
-  console.error(
-    e.cmd
-      ? 'Source metadata unavailable'
-      : e.code || (/^[A-Za-z0-9 .:-]+$/.test(e.message) ? e.message : 'Backup verification failed'),
-  );
+  console.log(JSON.stringify({ error: failureCode(e) }));
   process.exitCode = 1;
 } finally {
   key.fill(0);

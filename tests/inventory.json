@@ -28,7 +28,7 @@
   "server/handbooks.test.mjs": 1,
   "server/import.test.mjs": 1,
   "server/messages.test.mjs": 5,
-  "server/offsite.test.mjs": 3,
+  "server/offsite.test.mjs": 6,
   "server/operations.test.mjs": 3,
   "server/personal-cli.test.mjs": 1,
   "server/personal-http.test.mjs": 1,

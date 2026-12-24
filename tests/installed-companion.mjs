@@ -1,5 +1,6 @@
 // Offline installation exercise, using only disposable browser profiles and released ZIPs.
 import { launchProfile, openPopup } from './installed-profile.mjs';
+import { reportCheck } from '../scripts/script-results.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempDisposableSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -59,6 +60,7 @@ for (const channel of ['chrome', 'msedge']) {
           );
           assert.ok(captured?.rows[0].image.startsWith('data:image/jpeg;base64,'));
           previous = { id, batch, captured };
+          reportCheck(channel + ' legacy-capture');
         } else {
           assert.equal(id, previous.id);
           assert.deepEqual(await read(previous.batch.id), previous.batch);
@@ -81,8 +83,10 @@ for (const channel of ['chrome', 'msedge']) {
             assert.ok(reply.ok, reply.error);
             previous.batch.rows[0].seconds = 42;
             assert.deepEqual(await read(previous.batch.id), previous.batch);
+            reportCheck(channel + ' upgrade-repair');
           } else {
             await fullscreen(browser, page, id);
+            reportCheck(channel + ' restart-capture');
           }
         }
         console.log('PASS', channel, version, 'seconds', previous.batch.rows[0].seconds);

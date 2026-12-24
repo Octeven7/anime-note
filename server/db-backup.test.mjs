@@ -699,3 +699,75 @@ test('DATA-03 v35 旧快照可离线恢复升级，v36 缺失举报关联表必�
     );
   });
 });
+
+test('DATA-06 升级写入 36 中断时回滚，重启两次保留全部旧表及后续写入', async () => {
+  await withTempDir(async (dir) => {
+    const path = join(dir, 'upgrade.sqlite');
+    const { db, alphaOverall } = seedDatabase(path);
+    // Reconstruct the predecessor schema by reversing only migration 036.
+    db.exec(`DROP TABLE feedback_reports; DELETE FROM schema_migrations WHERE version=36;
+ CREATE TRIGGER interrupt BEFORE INSERT ON schema_migrations WHEN NEW.version=36
+ BEGIN SELECT RAISE(ABORT,'synthetic migration interruption'); END;`);
+    const tables = db
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      )
+      .all();
+    const snapshot = (conn) =>
+      tables.map(({ name }) =>
+        conn
+          .prepare(
+            'SELECT * FROM "' +
+              name.replaceAll('"', '""') +
+              '"' +
+              (name === 'schema_migrations' ? ' WHERE version<=35' : ''),
+          )
+          .all()
+          .map((r) => JSON.stringify(r))
+          .sort(),
+      );
+    const version = (conn) =>
+      conn.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
+    assert.equal(version(db), 35);
+    const expected = snapshot(db);
+    db.close();
+    assert.throws(() => openDatabase(path), /synthetic migration interruption/);
+    const stuck = new DatabaseSync(path);
+    try {
+      assert.equal(version(stuck), 35);
+      assert.equal(
+        stuck.prepare("SELECT 1 FROM sqlite_schema WHERE name='feedback_reports'").get(),
+        undefined,
+      );
+      assert.deepEqual(snapshot(stuck), expected);
+      stuck.exec('DROP TRIGGER interrupt');
+    } finally {
+      stuck.close();
+    }
+    const { getNote, saveDraft } = await import('./personal.mjs');
+    const upgraded = openDatabase(path);
+    try {
+      assert.equal(version(upgraded), 36);
+      assert.deepEqual(snapshot(upgraded), expected);
+      const note = getNote(upgraded, A, alphaOverall.noteId);
+      assert.equal(note.published.id, alphaOverall.revisionId);
+      saveDraft(upgraded, A, note.id, { expectedVersion: note.version, body: '新版继续补写' });
+    } finally {
+      upgraded.close();
+    }
+    const reopened = openDatabase(path);
+    try {
+      assert.equal(
+        reopened.prepare('SELECT count(*) n FROM schema_migrations WHERE version=36').get().n,
+        1,
+      );
+      const note = getNote(reopened, A, alphaOverall.noteId);
+      assert.equal(note.draft.body, '新版继续补写');
+      assert.equal(note.published.id, alphaOverall.revisionId);
+      assert.equal(reopened.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally {
+      reopened.close();
+    }
+  });
+});

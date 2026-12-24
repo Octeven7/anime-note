@@ -1,6 +1,7 @@
 // Installed extension, real isolated browser storage, local web build and SQLite.
 // The document origins match the manifest. No HTTP request is forwarded off loopback.
 import { execFileSync } from 'node:child_process';
+import { reportCheck } from '../scripts/script-results.mjs';
 import { listenLoopback } from './loopback.mjs';
 import { mkdtempDisposableSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -268,7 +269,9 @@ try {
     a2 = await login('screen_a'),
     other = await login('screen_b', true);
   const chrome = await setup('chrome', a);
+  reportCheck('chrome-limit');
   const edge = await setup('msedge', a2);
+  reportCheck('msedge-limit');
   assert.notEqual(chrome.row.image, edge.row.image);
   console.log('PASS Chrome + Edge: 25+1, blocked UI, edited row retained');
   await chrome.open(expired);
@@ -280,6 +283,7 @@ try {
   const count = () => db.prepare('SELECT count(*) n FROM notes').get().n;
   assert.equal(count(), 0);
   chrome.drop = true;
+  reportCheck('expired-wrong-account');
   await Promise.all([chrome.open(a), edge.open(a2)]);
   const edgeId = await edge.receipt();
   await until(() => chrome.lost, 'missing interrupted response');
@@ -292,6 +296,7 @@ try {
   assert.equal(count(), 2);
   assert.equal(chrome.posts, 2);
   assert.equal(edge.posts, 1);
+  reportCheck('concurrent-retry');
   const check = (lab, id, published) => {
     const note = getNote(db, a.user, id);
     assert.equal(!!note.published, published);
@@ -312,6 +317,7 @@ try {
   await edge.save();
   check(edge, edgeId, true);
   assert.equal(count(), 2);
+  reportCheck('save-cleanup');
   for (const id of [chromeId, edgeId]) {
     const res = await fetch(local + '/api/me/companion/' + id + '/images', {
       headers: {
@@ -324,6 +330,7 @@ try {
     assert.equal(res.status, 404);
   }
   assert.deepEqual(errors, []);
+  reportCheck('private-images');
   console.log(
     'PASS expired session, wrong account, concurrent import, lost response retry, private images, save, cleanup and capture again',
   );

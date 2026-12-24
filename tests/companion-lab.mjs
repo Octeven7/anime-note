@@ -43,12 +43,15 @@ export async function laboratory(
   t,
   browser,
   bundle,
-  { invite = false, communityEnabled = false } = {},
+  { invite = false, communityEnabled = false, secondEpisode = false } = {},
 ) {
   const db = openDatabase(':memory:');
   const subjectId = storeBundle(db, {
-    subject: { id: 101, type: 2, name: '测试动画', eps: 1 },
-    episodes: [{ id: 102, sort: 1, type: 0, name: '测试一话' }],
+    subject: { id: 101, type: 2, name: '测试动画', eps: secondEpisode ? 2 : 1 },
+    episodes: [
+      { id: 102, sort: 1, type: 0, name: '测试一话' },
+      ...(secondEpisode ? [{ id: 103, sort: 2, type: 0, name: '测试二话' }] : []),
+    ],
     characters: [],
     persons: [],
   });

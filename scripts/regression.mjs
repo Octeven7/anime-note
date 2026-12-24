@@ -1,5 +1,6 @@
 // One command for local runs and CI. No AI, external accounts or live services required.
 import { spawnSync, execFileSync } from 'node:child_process';
+import { validateScript } from './script-results.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,7 +75,8 @@ for (const [title, folder, ...command] of suites) {
   const suite = { title, status: 'running', checks: [] };
   report.suites.push(suite);
   const planned = folder ? files.filter((p) => p.startsWith(folder + '/')) : [];
-  const results = resolve(dir, folder + '-' + process.pid + '.json');
+  const results = resolve(dir, report.suites.length + '-' + process.pid + '.json');
+  if (existsSync(results)) unlinkSync(results);
   const before = report.problems.length;
   console.log('\n=== ' + title + ' ===');
   try {
@@ -102,11 +104,23 @@ for (const [title, folder, ...command] of suites) {
     const proc = spawnSync(process.execPath, args, {
       stdio: 'inherit',
       timeout: 300000,
-      env: { ...process.env, CI: 'true', VITE_SHARE_CARDS_ENABLED: 'false' },
+      env: {
+        ...process.env,
+        CI: 'true',
+        VITE_SHARE_CARDS_ENABLED: 'false',
+        REGRESSION_SCRIPT_OUTPUT: folder ? '' : results,
+      },
     });
     if (proc.error) throw proc.error;
     if (proc.status !== 0) problem(title + ' 进程未通过 ' + (proc.signal || proc.status));
-    if (folder) {
+    if (!folder) {
+      const file = command[0];
+      for (const line of readFileSync(results, 'utf8').trim().split('\n')) {
+        const { name, status } = JSON.parse(line);
+        suite.checks.push({ file, name, status });
+      }
+      validateScript(file, suite.checks);
+    } else {
       const raw = readFileSync(results, 'utf8');
       const checks =
         folder === 'src'
@@ -133,7 +147,7 @@ for (const [title, folder, ...command] of suites) {
   } catch (err) {
     problem(title + ' ' + err.message);
   } finally {
-    if (folder && existsSync(results)) unlinkSync(results);
+    if (existsSync(results)) unlinkSync(results);
   }
   suite.status = report.problems.length === before ? 'pass' : 'fail';
   suite.ms = Date.now() - start;

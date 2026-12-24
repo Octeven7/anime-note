@@ -22,7 +22,7 @@
   "server/companion-quality.test.mjs": 2,
   "server/companion-volume.test.mjs": 3,
   "server/companion.test.mjs": 7,
-  "server/db-backup.test.mjs": 9,
+  "server/db-backup.test.mjs": 10,
   "server/desktop.test.mjs": 1,
   "server/detail-refresh.test.mjs": 1,
   "server/handbooks.test.mjs": 1,
@@ -70,7 +70,8 @@
   "src/lib/validation.test.ts": 8,
   "src/lib/version.test.ts": 2,
   "src/motion/motion.test.ts": 14,
-  "tests/companion-flow.test.mjs": 42,
+  "tests/companion-flow.test.mjs": 46,
+  "tests/evidence.test.mjs": 2,
   "tests/loopback.test.mjs": 2,
   "tests/reporter.test.mjs": 1
 }

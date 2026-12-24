@@ -7,6 +7,7 @@ import { LOCAL_USER_ID, getNote, createNote, saveDraft } from '../server/persona
 import { companionImages, importCompanion } from '../server/companion.mjs';
 import { exportPersonal, restorePersonal } from '../server/backup.mjs';
 import { openDatabase } from '../server/database.mjs';
+import { checkFrames } from './frame-proof.mjs';
 
 let browser, bundle;
 before(async () => {
@@ -1065,23 +1066,28 @@ for (const large of [false, true])
         const ctx = canvas.getContext('2d');
         const pixels = ctx.createImageData(size, size);
         let seed = 42;
-        return Array.from({ length: large ? 120 : 2 }, () => {
+        return Array.from({ length: large ? 120 : 50 }, (_, frame) => {
           for (let i = 0; i < pixels.data.length; i++)
             pixels.data[i] =
               i % 4 === 3 ? 255 : (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24;
           ctx.putImageData(pixels, 0, 0);
+          ctx.fillStyle = 'white';
+          ctx.fillRect(0, 0, 115, 48);
+          ctx.font = 'bold 32px monospace';
+          ctx.fillStyle = 'black';
+          ctx.fillText('#' + (frame + 1), 8, 36);
           return canvas.toDataURL('image/jpeg', 0.93);
         });
       }, large);
       assert.equal(new Set(frames).size, frames.length);
-      const batches = frames.slice(0, large ? 5 : 2).map((image, k) => ({
+      const batches = frames.slice(0, large ? 5 : 2).map((_, k) => ({
         id: crypto.randomUUID(),
         subjectId: src.choice.subjectId,
         episodeId: src.choice.episodeId,
         rows: Array.from({ length: large ? 24 : 25 }, (_, i) => ({
           seconds: k * 100 + i,
           text: '截图 ' + k + '-' + i + ' 🐱',
-          image: large ? frames[k * 24 + i] : image,
+          image: frames[k * (large ? 24 : 25) + i],
         })),
       }));
       const ids = batches.map((b) => importCompanion(src.db, owner, b).id);
@@ -1095,6 +1101,9 @@ for (const large of [false, true])
       const dst = await laboratory(t, browser, bundle, { invite: true });
       const { client, db, origin } = dst;
       const account = await dst.signIn('reader_a');
+      // Both catalogs contain BGM 101 but have distinct local subject keys.
+      assert.notEqual(src.choice.subjectId, dst.choice.subjectId);
+      const expected = batches.map((b) => ({ ...b, subjectId: dst.choice.subjectId }));
       await client.goto(origin + '/#/settings/data');
       await client.getByRole('button', { name: '跳过引导', exact: true }).click();
       const choose = client.getByLabel('选择备份文件');
@@ -1147,18 +1156,19 @@ for (const large of [false, true])
         );
         const images = companionImages(db, account, id);
         assert.equal(images.length, batches[k].rows.length);
-        if (large) {
+        checkFrames(expected[k], note, images);
+        {
           const decoded = await client.evaluate(
-            async (sources) => {
+            async ({ sources, size }) => {
               for (const src of sources) {
                 const image = new Image();
                 image.src = src;
                 await image.decode();
-                if (image.naturalWidth !== 405 || image.naturalHeight !== 405) return false;
+                if (image.naturalWidth !== size || image.naturalHeight !== size) return false;
               }
               return true;
             },
-            images.map((row) => row.image),
+            { sources: images.map((row) => row.image), size: large ? 405 : 600 },
           );
           assert.equal(decoded, true, '恢复后的 JPEG 尺寸与原帧不一致');
         }
@@ -1192,6 +1202,7 @@ for (const large of [false, true])
           .waitFor({ timeout: 20000 });
         assert.equal(getNote(db, account, id).draft.body, '恢复后补写，保留本地');
         for (const [k, n] of ids.entries()) {
+          checkFrames(expected[k], getNote(db, account, n), companionImages(db, account, n));
           assert.deepEqual(
             companionImages(db, account, n).map((i) => i.image),
             batches[k].rows.map((r) => r.image),
@@ -1200,6 +1211,21 @@ for (const large of [false, true])
         }
       }
       assert.equal(count(), batches.length);
+      for (const role of ['backup_guest', 'backup_admin']) {
+        const other = await dst.signIn(role);
+        if (role === 'backup_admin')
+          db.prepare("UPDATE users SET role='admin' WHERE id=?").run(other);
+        for (const id of ids)
+          for (const path of ['notes/' + id, 'companion/' + id + '/images']) {
+            const response = await client
+              .context()
+              .request.get(origin + '/api/me/' + path, {
+                headers: { Origin: origin, 'X-Expected-User-Id': other },
+                maxRedirects: 0,
+              });
+            assert.equal(response.status(), 404);
+          }
+      }
       assert.deepEqual([...src.errors, ...dst.errors], []);
     },
   );
@@ -1537,3 +1563,244 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+// Keep UI actions separate from the SQL/API readbacks.
+async function openSubject(lab, role) {
+  const { client, origin, choice } = lab;
+  const user = await lab.signIn(role);
+  await client.goto(origin + '/?login=' + role + '#/subject/' + choice.subjectId);
+  await client.getByRole('button', { name: '跳过引导', exact: true }).click();
+  return user;
+}
+test(
+  'RATE-01 详情和总评两处实际点星，保存中重复点击不多写，关窗刷新仍是同一分数',
+  { timeout: 45000 },
+  async (t) => {
+    const lab = await laboratory(t, browser, bundle, { invite: true });
+    const { client, db, choice, errors } = lab;
+    const user = await openSubject(lab, 'rating_user');
+    const path = '/api/me/subjects/' + choice.subjectId + '/ratings';
+    const scores = () =>
+      db
+        .prepare(
+          'SELECT score FROM overall_ratings WHERE user_id=? AND subject_id=? ORDER BY rowid',
+        )
+        .all(user, choice.subjectId)
+        .map((x) => x.score);
+    const star = (parent, n) =>
+      parent.getByRole('button', { name: '评为 ' + n + ' 分', exact: true });
+    const side = client.locator('.detail-side');
+    const dialog = client.getByRole('dialog');
+    const sent = [];
+    let release;
+    const hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    await client.route('**' + path, async (route) => {
+      if (route.request().method() === 'POST') {
+        sent.push(route.request().postDataJSON().score);
+        if (sent.length === 1) await hold;
+      }
+      await route.fallback();
+    });
+    async function rate(parent, n) {
+      const response = client.waitForResponse(
+        (r) => r.url().endsWith(path) && r.request().method() === 'POST',
+      );
+      await star(parent, n).click();
+      if (n === 1) {
+        try {
+          await parent.getByText('正在保存分数…').waitFor();
+          assert.ok(await star(parent, 9).isDisabled());
+          await star(parent, 9).evaluate((el) => el.click());
+        } finally {
+          release();
+        }
+      }
+      assert.equal((await response).status(), 201);
+      await parent.locator('button[aria-pressed=true][aria-label="评为 ' + n + ' 分"]').waitFor();
+      assert.deepEqual(scores(), sent);
+    }
+    await rate(side, 1);
+    await client.locator('.detail-actions').getByRole('button', { name: '写总评' }).click();
+    await rate(dialog, 10);
+    await dialog.getByRole('button', { name: '关闭记录页' }).click();
+    await client.reload();
+    await side.locator('button[aria-pressed=true][aria-label="评为 10 分"]').waitFor();
+    assert.deepEqual(sent, [1, 10]);
+    assert.deepEqual(scores(), [1, 10]);
+    assert.deepEqual(errors, []);
+  },
+);
+test('RISK-14 网页举报后作者改版，旧举报不展示新稿，不得误撤新版本', async (t) => {
+  const lab = await laboratory(t, browser, bundle, { invite: true, communityEnabled: true });
+  const { client, db, choice, signIn, errors } = lab;
+  const { publishNote } = await import('../server/personal.mjs');
+  const owner = await signIn('version_author');
+  const admin = await signIn('version_admin');
+  db.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin);
+  const n = createNote(db, owner, {
+    subjectId: choice.subjectId,
+    scope: 'overall',
+    visibility: 'public',
+    body: '第一版可见原文',
+  });
+  const first = publishNote(db, owner, n.id, {
+    expectedVersion: n.version,
+    score: 8,
+    spoiler: false,
+  });
+  await openSubject(lab, 'version_reader');
+  await client.getByRole('button', { name: '举报感想', exact: true }).click();
+  const form = client.getByRole('dialog');
+  await form.getByRole('textbox').fill('只举报第一版内容');
+  await form.getByRole('button', { name: '提交举报' }).click();
+  await form.getByText(/收到了/).waitFor();
+  const revision = () => db.prepare('SELECT revision_id FROM feedback_reports').get().revision_id;
+  assert.equal(revision(), first.published.id);
+  const edited = saveDraft(db, owner, n.id, {
+    expectedVersion: first.version,
+    body: '第二版重新发布',
+    visibility: 'public',
+  });
+  const second = publishNote(db, owner, n.id, {
+    expectedVersion: edited.version,
+    score: 8,
+    spoiler: false,
+  });
+  assert.notEqual(second.published.id, revision());
+  await signIn('version_admin');
+  await client.goto(lab.origin + '/?admin#/admin/messages');
+  await client.getByRole('button', { name: '跳过引导' }).click();
+  const card = client.locator('.admin-feedback').filter({ hasText: '只举报第一版内容' });
+  await card.getByText(/原内容已不可见或版本已变更/).waitFor();
+  assert.doesNotMatch(await card.innerText(), /第一版可见原文|第二版重新发布/);
+  assert.equal(await card.getByRole('button', { name: /转为私密/ }).count(), 0);
+  await signIn('version_reader');
+  await client.goto(lab.origin + '/?again#/subject/' + choice.subjectId);
+  await client.getByText('第二版重新发布', { exact: true }).first().waitFor();
+  assert.equal(revision(), first.published.id);
+  assert.deepEqual(errors, []);
+});
+
+test(
+  'NOTE-01 网页手写与插件纯图跨集，待同步补描述、正文、保存后重新读回',
+  { timeout: 45000 },
+  async (t) => {
+    const lab = await laboratory(t, browser, bundle, { invite: true, secondEpisode: true });
+    const { client, choice, db, extension, site, errors } = lab;
+    const user = await openSubject(lab, 'writer_b');
+    await client
+      .getByRole('navigation', { name: '作品内容' })
+      .getByRole('button', { name: '章节' })
+      .click();
+    await client.locator('button.row-action[aria-label="记录第 1 话"]').click();
+    await client.getByLabel('感想正文').fill('第一话网页正文');
+    await client.getByRole('button', { name: '添加', exact: true }).click();
+    await client.getByLabel('名场面 1 时间').fill('00:23');
+    await client.getByLabel('名场面 1 描述').fill('第一话手写画面');
+    const save = async (page) => {
+      const done = page.waitForResponse((r) => r.url().endsWith('/publish'));
+      await page.getByRole('button', { name: '保存记录', exact: true }).click();
+      assert.ok((await done).ok());
+    };
+    await save(client);
+    const firstId = db
+      .prepare('SELECT id FROM notes WHERE user_id=? AND episode_id=?')
+      .get(user, 'bgm-episode-102').id;
+    const original = getNote(db, user, firstId);
+    assert.equal(original.draft.scenes[0].text, '第一话手写画面');
+    assert.equal(original.draft.scenes[0].time, '00:23');
+    assert.equal(original.draft.body, '第一话网页正文');
+    choice.episodeId = 'bgm-episode-103';
+    choice.label = '测试动画 · 第 2 话';
+    const watched = () =>
+      db
+        .prepare('SELECT watched FROM episode_progress WHERE user_id=? AND episode_id=?')
+        .get(user, choice.episodeId)?.watched ?? 0;
+    assert.equal(watched(), 0);
+    await extension();
+    const input = await shot(client, 0, true);
+    await input.press('Escape');
+    await client.getByRole('button', { name: /看完了，同步|同步到手记/ }).click();
+    const page = await site(true);
+    const desc = page.getByLabel('名场面 1 描述');
+    await desc.waitFor();
+    await waitStored(client, async () => !!(await window.batches())[0]?.receipt, '缺陪看回执');
+    const [batch] = await client.evaluate(() => window.batches());
+    const id = batch.receipt.noteId;
+    assert.equal(watched(), 0);
+    assert.equal(await desc.inputValue(), '');
+    assert.equal(getNote(db, user, id).draft.body, '');
+    await desc.fill('第二话补写描述');
+    await page.getByLabel('感想正文').fill('第二话独立正文');
+    await save(page);
+    await waitStored(client, async () => !(await window.batches()).length, '保存后未清理');
+    assert.equal(watched(), 1);
+    const reopened = await site(false, { id, subjectId: choice.subjectId });
+    assert.equal(await reopened.getByLabel('名场面 1 描述').inputValue(), '第二话补写描述');
+    assert.equal(await reopened.getByLabel('感想正文').inputValue(), '第二话独立正文');
+    assert.deepEqual(getNote(db, user, firstId), original);
+    const backup = exportPersonal(db, user).data;
+    assert.equal(backup.notes.length, 2);
+    assert.equal(backup.companionBatches.length, 1);
+    const draft = backup.drafts.find((n) => n.note_id === id);
+    assert.equal(draft.body, '第二话独立正文');
+    const [scene] = JSON.parse(draft.scenes);
+    assert.equal(scene.text, '第二话补写描述');
+    const [picture] = JSON.parse(backup.companionBatches[0].images);
+    assert.equal(picture.sceneId, scene.sceneId);
+    assert.ok(picture.image === batch.rows[0].image);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test('AUTH-05 私密截图与正文，普通用户和管理员都不能通过页面、导出或直接读取取得', async (t) => {
+  const lab = await laboratory(t, browser, bundle, { invite: true, communityEnabled: true });
+  const { db, client, choice, origin, signIn, errors } = lab;
+  const owner = await signIn('protected_owner');
+  const secret = '私密画面-' + crypto.randomUUID();
+  const photo = await client.evaluate(() =>
+    document.createElement('canvas').toDataURL('image/jpeg'),
+  );
+  const note = importCompanion(db, owner, {
+    id: crypto.randomUUID(),
+    subjectId: choice.subjectId,
+    episodeId: choice.episodeId,
+    rows: [{ seconds: 17, text: secret, image: photo }],
+  });
+  const original = saveDraft(db, owner, note.id, {
+    expectedVersion: getNote(db, owner, note.id).version,
+    body: '未公开正文' + secret,
+  });
+  const get = async (path, user) =>
+    client
+      .context()
+      .request.get(origin + '/api/me/' + path, {
+        headers: { Origin: origin, 'X-Expected-User-Id': user },
+        maxRedirects: 0,
+      });
+  for (const admin of [false, true]) {
+    const user = await signIn(admin ? 'isolated_admin' : 'isolated_reader');
+    if (admin) db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user);
+    await client.goto(origin + '/?role=' + user + '#/notes');
+    await client.getByRole('button', { name: '跳过引导' }).click();
+    await client.getByLabel('搜索笔记正文').waitFor();
+    assert.ok(!(await client.locator('main').innerText()).includes(secret));
+    for (const path of ['notes/' + note.id, 'companion/' + note.id + '/images']) {
+      assert.equal((await get(path, user)).status(), 404);
+    }
+    for (const path of ['backup', 'notes', ...(admin ? ['admin/dashboard'] : [])]) {
+      const res = await get(path, user);
+      assert.equal(res.status(), 200, path);
+      const body = await res.text();
+      for (const needle of [secret, photo, note.id]) assert.ok(!body.includes(needle), path);
+    }
+  }
+  assert.deepEqual(getNote(db, owner, note.id), original);
+  const same = await signIn('protected_owner');
+  const back = await get('companion/' + note.id + '/images', same);
+  assert.equal(back.status(), 200);
+  assert.ok((await back.json())[0].image === photo);
+  assert.deepEqual(errors, []);
+});

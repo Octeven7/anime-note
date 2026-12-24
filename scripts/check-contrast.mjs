@@ -22,6 +22,7 @@ function luminance(color) {
   );
   return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
+import { reportCheck } from './script-results.mjs';
 let failed = false;
 for (const selector of [':root', '[data-theme=dark]']) {
   const c = { ...values(':root'), ...values(selector) };
@@ -37,7 +38,8 @@ for (const selector of [':root', '[data-theme=dark]']) {
     const a = luminance(c[text]),
       b = luminance(c[bg]),
       ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-    if (ratio < min) failed = true;
+    reportCheck(selector + ' ' + text + '/' + bg, ratio >= min);
+    if (!(ratio >= min)) failed = true;
     console.log(
       `${ratio >= min ? 'PASS' : 'FAIL'} ${selector} ${text}/${bg}: ${ratio.toFixed(2)} (min ${min})`,
     );

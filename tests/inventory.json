@@ -71,5 +71,6 @@
   "src/lib/version.test.ts": 2,
   "src/motion/motion.test.ts": 14,
   "tests/companion-flow.test.mjs": 42,
+  "tests/loopback.test.mjs": 2,
   "tests/reporter.test.mjs": 1
 }

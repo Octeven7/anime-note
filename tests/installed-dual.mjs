@@ -1,7 +1,7 @@
 // Installed extension, real isolated browser storage, local web build and SQLite.
 // The document origins match the manifest. No HTTP request is forwarded off loopback.
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
+import { listenLoopback } from './loopback.mjs';
 import { mkdtempDisposableSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -40,8 +40,7 @@ const app = createApp({
   },
   releaseNotes: [],
 });
-app.listen(0, '127.0.0.1');
-await once(app, 'listening');
+await listenLoopback(app);
 const local = 'http://127.0.0.1:' + app.address().port;
 const contexts = [],
   errors = [];

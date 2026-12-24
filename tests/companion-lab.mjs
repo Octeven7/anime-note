@@ -1,6 +1,5 @@
 import { readFileSync, existsSync } from 'node:fs';
-import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { listenLoopback } from './loopback.mjs';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { build } from 'vite';
@@ -54,26 +53,17 @@ export async function laboratory(
     persons: [],
   });
   const choice = { subjectId, episodeId: 'bgm-episode-102', label: '测试动画 · 第 1 话' };
-  // Invite mode requires the exact browser origin before the HTTP server is constructed.
-  let port = 0;
-  if (invite) {
-    const reservation = createServer();
-    reservation.listen(0, '127.0.0.1');
-    await once(reservation, 'listening');
-    port = reservation.address().port;
-    await new Promise((resolve) => reservation.close(resolve));
-  }
-  const config = invite
-    ? {
-        mode: 'invite',
-        appOrigin: 'http://127.0.0.1:' + port,
-        allowInsecureLoopback: true,
-        communityEnabled,
-      }
-    : undefined;
-  const api = createApp({ db, client: {}, releaseNotes: [], config });
-  api.listen(port, '127.0.0.1');
-  await once(api, 'listening');
+  const api = await listenLoopback((port) => {
+    const config = invite
+      ? {
+          mode: 'invite',
+          appOrigin: 'http://127.0.0.1:' + port,
+          allowInsecureLoopback: true,
+          communityEnabled,
+        }
+      : undefined;
+    return createApp({ db, client: {}, releaseNotes: [], config });
+  });
   const origin = 'http://127.0.0.1:' + api.address().port;
   const context = await browser.newContext({ serviceWorkers: 'block', reducedMotion: 'reduce' });
   t.after(async () => {

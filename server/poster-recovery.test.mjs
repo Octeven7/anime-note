@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { upsertSubject } from './catalog.mjs';
 import { posterService } from './posters.mjs';
@@ -122,8 +122,7 @@ test('HTTP错误不缓存、带重试时间；成功返回分段计时；状态�
     client: {},
     posterOptions: { cacheDir: null, fetchImpl: async () => new Response(null, { status: 500 }) },
   });
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
+  await listenLoopback(app);
   try {
     const base = `http://127.0.0.1:${app.address().port}`;
     const r = await fetch(base + '/api/posters/1');

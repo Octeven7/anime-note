@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -199,8 +199,7 @@ test('仅管理员可用', async (t) => {
   await join('admin_1');
   db.exec("UPDATE users SET role='admin' WHERE display_name='admin_1'");
   const app = createApp({ db, client: {}, config });
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
+  await listenLoopback(app);
   t.after(() => {
     app.closeAllConnections();
     app.close();

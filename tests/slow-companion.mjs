@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { once } from 'node:events';
+import { listenLoopback } from './loopback.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { createApp, LARGE_BODY_TIMEOUT } from '../server/app.mjs';
@@ -17,8 +18,7 @@ const subjectId = storeBundle(db, {
   persons: [],
 });
 const api = createApp({ db, client: {} });
-api.listen(0, '127.0.0.1');
-await once(api, 'listening');
+await listenLoopback(api);
 const origin = 'http://127.0.0.1:' + api.address().port;
 const headers = {
   'content-type': 'application/json',

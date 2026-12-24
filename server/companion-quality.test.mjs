@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { openDatabase } from './database.mjs';
@@ -114,8 +114,7 @@ test('25 张高清图走 HTTP 导入、读取、恢复及去重，拒绝超长�
         text: '高清',
       })),
     };
-    app.listen(0, '127.0.0.1');
-    await once(app, 'listening');
+    await listenLoopback(app);
     const response = await fetch('http://127.0.0.1:' + app.address().port + '/api/me/companion', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

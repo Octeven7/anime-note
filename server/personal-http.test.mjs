@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { storeBundle } from './catalog.mjs';
 import { createApp } from './app.mjs';
@@ -13,8 +13,7 @@ test('个人接口端到端：草稿、发布、冲突、软删除、进度、�
     persons: [],
   });
   const app = createApp({ db, client: {} });
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
+  await listenLoopback(app);
   const base = `http://127.0.0.1:${app.address().port}`;
   const request = async (method, path, body) => {
     const response = await fetch(base + path, {

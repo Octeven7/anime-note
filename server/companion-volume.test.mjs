@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { createApp } from './app.mjs';
 import { storeBundle } from './catalog.mjs';
@@ -33,8 +33,7 @@ test('CAP-02 超限整批拒绝，25 张大图经 HTTP 导入，第二批后大�
   const db = openDatabase(':memory:');
   const restored = openDatabase(':memory:');
   const api = createApp({ db, client: {} });
-  api.listen(0, '127.0.0.1');
-  await once(api, 'listening');
+  await listenLoopback(api);
   t.after(async () => {
     api.closeAllConnections();
     await new Promise((done) => api.close(done));
@@ -109,8 +108,7 @@ test('CAP-02 超限整批拒绝，25 张大图经 HTTP 导入，第二批后大�
 test('RISK-17 分批预检拒绝缺图、错序和篡改，取消或提交后不可复用', async (t) => {
   const db = openDatabase(':memory:');
   const api = createApp({ db, client: {} });
-  api.listen(0, '127.0.0.1');
-  await once(api, 'listening');
+  await listenLoopback(api);
   t.after(async () => {
     api.closeAllConnections();
     await new Promise((done) => api.close(done));

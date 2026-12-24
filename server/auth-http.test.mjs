@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { storeBundle } from './catalog.mjs';
 import { createApp } from './app.mjs';
@@ -614,8 +614,7 @@ async function setup({
       },
     },
   });
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
+  await listenLoopback(app);
   const port = app.address().port;
   const request = (path, { method = 'GET', body, headers = {}, host = 'notes.example.com' } = {}) =>
     new Promise((resolve, reject) => {

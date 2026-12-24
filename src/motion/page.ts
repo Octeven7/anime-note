@@ -65,7 +65,7 @@ export const finishTrip = () => trip?.finish();
 
 /** 每部番是从哪一页点进来的。只有回到那一页，海报才飞回去。 */
 const cameFrom = new Map<string, string>();
-/** 回程时列表数据没到，最多把海报拿在手里等这么久。 */
+/** 回程时列表数据没到，最多等待落点这么久，等待期间不显示海报。 */
 const HOLD = 450;
 
 /** 换页：commit 里真正更新路由。 */
@@ -134,6 +134,11 @@ function capture(main: HTMLElement, from: string, to: string) {
     card: el === card,
     el,
   }));
+  // 详情海报只参与有落点的飞回，不跟着旧页副本叠在新页面上。
+  if (isSubject(from))
+    stage.querySelectorAll<HTMLElement>('.detail-poster').forEach((el) => {
+      el.style.visibility = 'hidden';
+    });
   const flyer = hero && heroBox ? pin(hero, heroBox) : null;
   flyer?.el.classList.add('motion-hero');
   // 替身里的那张海报先藏起来，免得看到两张
@@ -231,14 +236,9 @@ function run(main: HTMLElement, s: NonNullable<ReturnType<typeof capture>>): Tri
     } else landed();
   }
   if (src && s.closing) {
-    // 列表的数据可能还没回来：海报先拿在手里，等到那张卡片出现再贴回去
+    // 有可见原卡时才展示飞行副本，避免慢请求或卡片消失时悬停。
     const link = `a[href="${CSS.escape('#' + s.subject)}"]`;
-    void play(
-      src.el,
-      [{ transform: 'none' }, { transform: 'scale(.94) translateY(-6px) rotate(-3deg)' }],
-      160,
-      { fill: 'forwards' },
-    );
+    src.el.style.visibility = 'hidden';
     const seek = () => {
       if (over) return;
       const home = [...main.querySelectorAll(link)]
@@ -247,6 +247,7 @@ function run(main: HTMLElement, s: NonNullable<ReturnType<typeof capture>>): Tri
       const loading = !!main.querySelector('[aria-busy=true]');
       if (home && !loading) {
         const own = home;
+        src.el.style.visibility = '';
         own.classList.add('hero-home');
         stop(own.closest('.catalog-card,.airing-card,.shelf-card'));
         fly(src, own.getBoundingClientRect(), false).then(() => {
@@ -254,8 +255,7 @@ function run(main: HTMLElement, s: NonNullable<ReturnType<typeof capture>>): Tri
           landed();
         });
       } else if (loading && performance.now() - t0 < HOLD) timers.push(setTimeout(seek, 30));
-      // 数据到了却没有这张卡片：不再停留，跟着旧页面一起消失
-      else void play(src.el, [{ opacity: 1 }, { opacity: 0 }], 120, { fill: 'both' }).then(landed);
+      else landed();
     };
     seek();
   }

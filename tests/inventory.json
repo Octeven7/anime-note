@@ -73,5 +73,6 @@
   "tests/companion-flow.test.mjs": 46,
   "tests/evidence.test.mjs": 2,
   "tests/loopback.test.mjs": 2,
+  "tests/motion-page.test.mjs": 7,
   "tests/reporter.test.mjs": 1
 }

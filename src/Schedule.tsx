@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, PenLine, RefreshCw } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { slotInZone } from './lib/calendar';
-import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
+import { Poster, Feel, Empty, ErrorNotice, AiringSkeleton } from './components/common';
 import { Button } from './components/ui/button';
 import { useAccount } from './components/Account';
 import { Dropdown } from './components/Dropdown';
 import { QuickRecordDialog } from './components/QuickRecord';
+import { liftOff } from './motion/core';
+import { flyToShelf } from './motion/extras';
+import { usePlaceholder, useReflow } from './motion/hooks';
+import { logoMood, shake } from './motion/moods';
 import type { CalendarData, CalendarItem } from './types';
 
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -86,16 +90,25 @@ export default function Schedule({
   const countFor = (i: number) =>
     i === otherTab ? releasesBySubject.size : slots.filter((a) => a.day === i).length;
 
-  async function toggleFollow(item: CalendarItem) {
+  const waiting = usePlaceholder(String(params), remote);
+  async function toggleFollow(item: CalendarItem, button: HTMLElement) {
     const status = scheduleFollowTarget(item.collection, before[item.id]);
     setBusy(item.id);
     setError('');
     try {
-      await api(`/api/me/subjects/${item.id}/collection`, {
-        method: 'PUT',
-        body: { status },
-        accountId: account.accountId,
-      });
+      const saved = await api<{ bangumiSync?: { ok: boolean; message: string } }>(
+        `/api/me/subjects/${item.id}/collection`,
+        {
+          method: 'PUT',
+          body: { status },
+          accountId: account.accountId,
+        },
+      );
+      if (saved.bangumiSync?.ok === false) setError(saved.bangumiSync.message);
+      const card = button.closest('.airing-card');
+      logoMood('nod');
+      if (status === 'doing' && !item.collection) flyToShelf(card?.querySelector('.poster'));
+      if (only && status !== 'doing') liftOff(card);
       setBefore((map) => {
         const next = { ...map };
         if (status === 'doing') next[item.id] = item.collection;
@@ -105,6 +118,8 @@ export default function Schedule({
       onChanged();
     } catch (e) {
       setError((e as Error).message);
+      logoMood('bad');
+      shake(button);
     } finally {
       setBusy('');
     }
@@ -113,6 +128,10 @@ export default function Schedule({
     setBusy('refresh');
     setError('');
     try {
+      if (account.mode !== 'local' && account.user?.role !== 'admin') {
+        remote.reload();
+        return;
+      }
       await api('/api/calendar/refresh', {
         method: 'POST',
         body: {},
@@ -132,11 +151,17 @@ export default function Schedule({
         (a.time || '99:99').localeCompare(b.time || '99:99') || a.title.localeCompare(b.title),
     );
 
+  const grid = useRef<HTMLElement>(null);
+  useReflow(
+    grid,
+    dayItems.map((item) => item.id),
+    !waiting && selected !== otherTab,
+  );
+
   return (
     <section className="schedule-page">
       <div className="pass">
         <h1 className="page-title">这一周的放送</h1>
-        <p className="page-lead">按星期看本季新番。看到想追的，点一下就加入在追。</p>
       </div>
 
       <div className="card schedule-controls">
@@ -185,13 +210,31 @@ export default function Schedule({
           disabled={!!busy}
           onClick={() => void refresh()}
         >
-          <RefreshCw size={15} className={busy === 'refresh' ? 'spin' : ''} aria-hidden="true" />
+          <RefreshCw
+            size={15}
+            className={busy === 'refresh' || remote.loading ? 'spin' : ''}
+            aria-hidden="true"
+          />
           刷新
         </button>
         <p className="schedule-notice">
           {selected === otherTab
             ? '本季集中上线、分批上线、分段复播及上映的作品。'
-            : `${remote.data?.notice || '正在读取放送资料……'} 未提供时刻的条目保留日本播出星期。放送日不等于平台上线日。`}
+            : `${remote.data?.notice || '正在读取放送资料……'} 放送日不等于平台上线日。`}
+          {remote.data?.scheduleFetchedAt && selected !== otherTab && (
+            <>
+              {' '}
+              时刻来源{' '}
+              <a
+                href="https://github.com/bangumi-data/bangumi-data"
+                target="_blank"
+                rel="noreferrer"
+              >
+                bangumi-data
+              </a>
+              （{formatDate(remote.data.scheduleFetchedAt)} 核对）
+            </>
+          )}
           {remote.data?.fetchedAt && ` 数据获取：${formatDate(remote.data.fetchedAt)}`}
         </p>
       </div>
@@ -236,8 +279,8 @@ export default function Schedule({
 
       {remote.error ? (
         <ErrorNotice message={remote.error} retry={remote.reload} />
-      ) : remote.loading ? (
-        <Skeleton />
+      ) : waiting ? (
+        <AiringSkeleton />
       ) : selected === otherTab ? (
         <section id="schedule-day" role="tabpanel" aria-labelledby={`weekday-${otherTab}`}>
           {releasesBySubject.size ? (
@@ -288,6 +331,7 @@ export default function Schedule({
           role="tabpanel"
           aria-labelledby={`weekday-${selected}`}
           className="airing-grid"
+          ref={grid}
           key={`${selected}:${zone}`}
         >
           {dayItems.map((item, index) => (
@@ -301,12 +345,17 @@ export default function Schedule({
                 className="airing-poster"
                 aria-label={`打开 ${item.title}`}
               >
-                <Poster url={item.image} bangumiId={item.bangumiId} title={item.title} />
+                <Poster
+                  url={item.image}
+                  bangumiId={item.bangumiId}
+                  subjectId={item.id}
+                  title={item.title}
+                />
               </a>
               <div className="airing-info">
                 <div className="airing-top">
                   <time className={`airing-time${item.time ? '' : ' is-unknown'}`}>
-                    {item.time || '时刻未提供'}
+                    {item.time || days[item.day]}
                   </time>
                   {item.collection === 'doing' && (
                     <span className="status-sticker status-doing static">在看</span>
@@ -327,7 +376,7 @@ export default function Schedule({
                       type="button"
                       disabled={!!busy}
                       className={item.collection === 'doing' ? 'seen-stamp' : 'watch-button'}
-                      onClick={() => void toggleFollow(item)}
+                      onClick={(e) => void toggleFollow(item, e.currentTarget)}
                       aria-pressed={item.collection === 'doing'}
                       aria-label={`${item.title}，在追`}
                     >
@@ -363,9 +412,7 @@ export default function Schedule({
               </div>
             </article>
           ))}
-          {!dayItems.length && (
-            <Empty title={`${days[selected]}暂无放送`} description="留一点空白也很好。" />
-          )}
+          {!dayItems.length && <Empty title={`${days[selected]}暂无放送`} />}
         </section>
       )}
       {quick?.latestEpisode && (
@@ -373,7 +420,11 @@ export default function Schedule({
           subjectId={quick.id}
           subjectTitle={quick.title}
           episode={quick.latestEpisode}
-          hint={`放送表按最新播出的一话推荐（${quick.latestEpisode.air_date || '播出日未知'}）。如果你要记的是更早的一话，点「记别的话」去作品页选。`}
+          hint={
+            quick.latestEpisode.air_date
+              ? `最新一话，${quick.latestEpisode.air_date} 播出`
+              : undefined
+          }
           onSaved={onChanged}
           onClose={() => setQuick(null)}
         />

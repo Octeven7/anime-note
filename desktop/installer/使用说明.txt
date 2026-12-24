@@ -1,0 +1,10 @@
+﻿团子陪看 · 本地验收版 0.4.1
+
+本机验收站地址为 http://127.0.0.1:5287/ 。请先启动验收站，再打开客户端。
+需要电脑上已安装 PotPlayer。打开本地视频，确认作品和集数后按 Alt+Shift+D。
+设置里可以选择 720p 或限免 1080p。首次同步请在默认浏览器核对账号、输入客户端六位连接码。在主站保存手记后才会清理本机记录。
+与正式版分开存放数据，卸载保留验收资料。请勿将此包作为正式版分发。
+
+完整 FFmpeg 9.0.2 full build 来自 https://www.gyan.dev/ffmpeg/builds/
+FFmpeg 为独立命令行程序，许可见 FFmpeg-LICENSE.txt。构建参数可运行 ffmpeg.exe -buildconf 查看。
+仅供本机开发验收。WebView2 的许可及声明见 LICENSE.txt 和 NOTICE.txt。

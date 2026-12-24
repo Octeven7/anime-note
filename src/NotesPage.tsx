@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
-import { Empty, ErrorNotice, Skeleton, Poster } from './components/common';
+import { Empty, ErrorNotice, Skeleton, Poster, PosterGridSkeleton } from './components/common';
 import { NoteCard } from './components/NoteCard';
 import type { Page, Subject, Note } from './types';
 import { noteTitle } from './lib/noteTitle';
 import { useAccount, usePersonalScope } from './components/Account';
 import { QuickRecordDialog } from './components/QuickRecord';
 import { Onboarding } from './components/Onboarding';
+import { usePlaceholder, useReflow } from './motion/hooks';
 
 function NoteIndexRow({
   note,
@@ -98,6 +99,20 @@ export function NoteList({
     (signal, ctx) => api(`/api/me/notes?${params}`, { signal, accountId: ctx.accountId }),
     usePersonalScope(),
   );
+  const waiting = usePlaceholder(String(params), result);
+  // 删掉的那条马上从列表里拿走，后面的补上来；重新读到的列表里本来就没有它。
+  const [removed, setRemoved] = useState<string[]>([]);
+  const items = result.data?.items.filter((n) => !removed.includes(n.id)) ?? [];
+  const list = useRef<HTMLDivElement>(null);
+  useReflow(
+    list,
+    items.map((n) => n.id),
+    !waiting,
+  );
+  const deleted = (id: string) => {
+    setRemoved((ids) => [...ids, id]);
+    onDeleted?.(id);
+  };
   return (
     <>
       {searchable && (
@@ -125,42 +140,44 @@ export function NoteList({
       )}
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
-      ) : result.loading ? (
+      ) : waiting ? (
         <Skeleton />
-      ) : result.data?.items.length ? (
-        result.data.items.map((n) =>
-          compact ? (
-            <NoteIndexRow
-              key={n.id}
-              note={n}
-              revision={revision}
-              onEdit={onEdit}
-              onDeleted={() => onDeleted?.(n.id)}
-              onChanged={() => {
-                result.reload();
-                onChanged();
-              }}
-            />
-          ) : (
-            <NoteCard
-              key={n.id}
-              note={n}
-              onDeleted={() => onDeleted?.(n.id)}
-              onEdit={onEdit}
-              onChanged={() => {
-                result.reload();
-                onChanged();
-              }}
-            />
-          ),
-        )
+      ) : items.length ? (
+        <div className="note-list" ref={list}>
+          {items.map((n) =>
+            compact ? (
+              <NoteIndexRow
+                key={n.id}
+                note={n}
+                revision={revision}
+                onEdit={onEdit}
+                onDeleted={() => deleted(n.id)}
+                onChanged={() => {
+                  result.reload();
+                  onChanged();
+                }}
+              />
+            ) : (
+              <NoteCard
+                key={n.id}
+                note={n}
+                onDeleted={() => deleted(n.id)}
+                onEdit={onEdit}
+                onChanged={() => {
+                  result.reload();
+                  onChanged();
+                }}
+              />
+            ),
+          )}
+        </div>
       ) : compact ? (
         <p className="empty-index">
           {active
             ? '没有找到匹配的记录。'
             : scope === 'overall'
-              ? '还没有文字记录。评分无需写总评，想写时再留下感想。'
-              : '还没有单集笔记，想记录时再留下感想。'}
+              ? '还没有总评。'
+              : '还没有单集笔记。'}
         </p>
       ) : (
         <Empty
@@ -224,7 +241,7 @@ function SubjectNotes({
   );
   if (selected)
     return (
-      <>
+      <div className="notes-reader">
         <Button variant="outline" className="small" onClick={() => setSelected(null)}>
           ← 返回番剧{contentName}
         </Button>
@@ -238,7 +255,7 @@ function SubjectNotes({
           onChanged={onChanged}
           onEdit={onEdit}
         />
-      </>
+      </div>
     );
   return (
     <>
@@ -327,15 +344,33 @@ type Shelf = Page<
     nextEpisode?: { id: string; sort: number; name: string; name_cn: string } | null;
   }
 > & { counts?: Record<string, number> };
+// 「在看」是默认标签，「全部」放在最后。
 const STATUSES: [string, string][] = [
-  ['', '全部'],
   ['doing', '在看'],
   ['wish', '想看'],
   ['done', '看完'],
   ['hold', '搁置'],
   ['dropped', '弃番'],
+  ['', '全部'],
 ];
-const STATUS_LABEL = Object.fromEntries(STATUSES.slice(1)) as Record<string, string>;
+const STATUS_LABEL = Object.fromEntries(STATUSES.filter(([v]) => v)) as Record<string, string>;
+
+/**
+ * 书架筛选写在地址里（#/library?status=done&page=2），从作品页返回或刷新时回到原来的标签。
+ * 没有 status 时默认「在看」；在看为空而书架有其他作品时显示全部。
+ */
+export function readShelfQuery(query: string) {
+  const params = new URLSearchParams(query);
+  const raw = params.get('status');
+  const status = raw === 'all' ? '' : raw && STATUSES.some(([v]) => v && v === raw) ? raw : null;
+  const page = Math.max(1, parseInt(params.get('page') || '', 10) || 1);
+  return { status, page };
+}
+export function shelfUrl(status: string, page: number) {
+  const params = new URLSearchParams({ status: status || 'all' });
+  if (page > 1) params.set('page', String(page));
+  return `#/library?${params}`;
+}
 
 /**
  * 书架进度。总集数未知时返回 percent: null，界面显示“总集数未知”，
@@ -373,6 +408,7 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
               <Poster
                 url={s.image_url}
                 bangumiId={s.bangumi_id}
+                subjectId={s.id}
                 title={title}
                 priority={index < 5}
               />
@@ -383,7 +419,7 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
               )}
             </div>
             <div className="catalog-card-body">
-              <h2 className="line-clamp-2" title={title}>
+              <h2 className="line-clamp-2">
                 <a className="shelf-card-link" href={`#/subject/${s.id}`}>
                   {title}
                 </a>
@@ -406,7 +442,6 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
                       className="shelf-next"
                       onClick={() => onQuick(s)}
                       aria-label={`快速记下一话：${title} 第 ${s.nextEpisode!.sort} 话`}
-                      title={`记第 ${s.nextEpisode!.sort} 话的观感`}
                     >
                       下一话
                     </button>
@@ -423,20 +458,38 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
 
 export default function NotesPage({
   mode,
+  query = '',
   revision,
   onChanged,
   onEdit,
 }: {
   mode: 'library' | 'notes' | 'reviews';
+  query?: string;
   revision: number;
   onChanged: () => void;
   onEdit: (n: Note) => void;
 }) {
   const account = useAccount();
-  const [status, setStatus] = useState(''),
-    [page, setPage] = useState(1),
+  const [filter, setFilter] = useState(() => readShelfQuery(query)),
+    [doingEmpty, setDoingEmpty] = useState(false),
     // 对话框放在书架列表外面：保存后书架重新加载，对话框不随列表卸载，用户能看到结果。
     [quick, setQuick] = useState<ShelfItem | null>(null);
+  const status = filter.status ?? (doingEmpty ? '' : 'doing'),
+    page = filter.page;
+  // 点顶部导航「追番」等地址变化时重新读取筛选；标签切换用 replaceState，不触发这里。
+  useEffect(() => {
+    if (mode !== 'library') return;
+    const changed = () => {
+      const [path, q = ''] = location.hash.slice(1).split('?');
+      if (path === '/library') setFilter(readShelfQuery(q));
+    };
+    window.addEventListener('hashchange', changed);
+    return () => window.removeEventListener('hashchange', changed);
+  }, [mode]);
+  function choose(nextStatus: string, nextPage: number) {
+    setFilter({ status: nextStatus, page: nextPage });
+    history.replaceState(history.state, '', shelfUrl(nextStatus, nextPage));
+  }
   const result = useRemote<Shelf>(
     `${mode}:${status}:${page}:${revision}`,
     (signal, ctx) =>
@@ -448,14 +501,17 @@ export default function NotesPage({
         : Promise.resolve({ items: [], total: 0, page: 1, limit: 24 }),
     usePersonalScope(),
   );
+  const waiting = usePlaceholder(`${mode}:${status}:${page}`, result);
   const counts = result.data?.counts;
+  useEffect(() => {
+    if (filter.status === null && !doingEmpty && counts && counts.doing === 0) setDoingEmpty(true);
+  }, [filter.status, doingEmpty, counts]);
   const all = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : null;
   return (
     <section className="library-page">
       <div className="library-head pass">
         <div>
           <h1 className="page-title">我的追番</h1>
-          <p className="page-lead">想看的、正在看的、看完仍难忘的，还有一路写下的笔记和总评。</p>
         </div>
         <nav className="segmented" aria-label="我的追番内容">
           {[
@@ -474,7 +530,7 @@ export default function NotesPage({
         </nav>
       </div>
       {!account.canPersonal ? (
-        <Empty title="登录后查看自己的追番" description="番剧、笔记和总评都跟随账号保存。" />
+        <Empty title="登录后查看自己的追番" />
       ) : mode !== 'library' ? (
         <div className="enter" key={mode}>
           <SubjectNotes
@@ -492,10 +548,7 @@ export default function NotesPage({
                 type="button"
                 aria-pressed={status === value}
                 key={value}
-                onClick={() => {
-                  setStatus(value);
-                  setPage(1);
-                }}
+                onClick={() => choose(value, 1)}
               >
                 {label}
                 {(value ? counts?.[value] : all) != null && (
@@ -506,8 +559,8 @@ export default function NotesPage({
           </div>
           {result.error ? (
             <ErrorNotice message={result.error} retry={result.reload} />
-          ) : result.loading ? (
-            <Skeleton />
+          ) : waiting ? (
+            <PosterGridSkeleton className="shelf-grid" />
           ) : result.data?.items.length ? (
             <ShelfGrid items={result.data.items} onQuick={setQuick} />
           ) : !status && result.data?.total === 0 ? (
@@ -524,14 +577,18 @@ export default function NotesPage({
           )}
           {(result.data?.total || 0) > 24 && (
             <div className="pagination">
-              <Button variant="outline" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>
+              <Button
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() => choose(status, page - 1)}
+              >
                 上一页
               </Button>
               <span>共 {result.data?.total || 0} 部</span>
               <Button
                 variant="outline"
                 disabled={page * 24 >= (result.data?.total || 0)}
-                onClick={() => setPage((n) => n + 1)}
+                onClick={() => choose(status, page + 1)}
               >
                 下一页
               </Button>

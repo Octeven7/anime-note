@@ -232,6 +232,7 @@ async function importArchive(db, zip, entries, run) {
 
   // Keep existing live metadata and stable episode IDs used by personal records.
   transaction(db, () => {
+    db.exec('DELETE FROM series_links; INSERT INTO series_links SELECT * FROM archive_series');
     for (const { payload } of readRelations.iterate('subject-persons')) {
       const row = JSON.parse(payload);
       const role = staffRoles[row.position];

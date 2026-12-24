@@ -13,6 +13,8 @@
 
 [在线体验](#demo) · [图文介绍](#gallery) · [功能一览](#features) · [团子陪看](#companion) · [路线图](#roadmap)
 
+[开发与回归测试](tests/README.md)
+
 </div>
 
 <p align="center">
@@ -149,6 +151,10 @@
 - [ ] 打错字也能搜到
 - [ ] 追番更新提醒与日历订阅、年度回顾、单集讨论
 - [ ] 全局快捷搜索、手机桌面入口与离线草稿
+
+## 参与开发
+
+请先阅读[开发与回归约定](CONTRIBUTING.md)和[本地测试说明](tests/README.md)。
 
 ## 许可与致谢
 

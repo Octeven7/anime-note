@@ -6,6 +6,7 @@ import { openDatabase } from './database.mjs';
 import {
   LOCAL_USER_ID as user,
   addRating,
+  setCollection,
   createNote,
   publishNote,
   setEpisode,
@@ -67,6 +68,7 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
     username: 'bgm-user',
     bangumiId: 42,
     syncWatched: false,
+    syncCollection: false,
     syncRating: false,
   });
   assert.doesNotMatch(
@@ -84,6 +86,10 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
   const restarted = bangumiConnectionService(db, config);
   assert.equal(await restarted.syncEpisodes(user, sid, { episodeId: eid }), null);
   restarted.setPreferences(user, { syncWatched: true });
+  await restarted.syncRestored(user, sid, 42, { episodes: [eid] });
+  readbackType = 1;
+  await assert.rejects(restarted.syncRestored(user, sid, 42, { episodes: [eid] }), { status: 502 });
+  readbackType = 2;
   assert.equal((await restarted.syncEpisodes(user, sid, { episodeId: eid })).ok, true);
   assert.equal(requests.at(-2).url, 'https://api.bgm.tv/v0/users/-/collections/1/episodes');
   assert.equal(requests.at(-2).options.method, 'PATCH');
@@ -111,12 +117,131 @@ test('OAuth callback is bound to the initiating session, credentials are sealed,
   assert.equal(await restarted.syncEpisodes(user, sid, { episodeId: eid }), null);
 });
 
+test('进度回写在未收藏时仅按开关补私密收藏，分批回写并验证，授权与错误不虚报', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const ids = Array.from({ length: 121 }, (_, i) => 1000 + i);
+  const sid = storeBundle(db, {
+    subject: { id: 89, name: '回写', type: 2 },
+    episodes: ids.map((id, i) => ({ id, sort: i + 1, type: 0 })),
+    characters: [],
+    persons: [],
+  });
+  const ep = 'bgm-episode-1120';
+  setEpisode(db, user, sid, ep, { watched: true });
+  setCollection(db, user, sid, { status: 'doing' });
+  let remote = null,
+    delayed = false,
+    reject = false,
+    cancelOnRead = false,
+    creations = 0,
+    attempts = 0;
+  const seen = new Set(),
+    sizes = [],
+    results = [];
+  const service = bangumiConnectionService(db, {
+    origin: 'https://test.example.com',
+    clientId: 'test',
+    clientSecret: 'test',
+    encryptionKey: 'ab'.repeat(32),
+    onWatched: (ok) => results.push(ok),
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/access_token'))
+        return Response.json({ access_token: 'test', expires_in: 3600 });
+      if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'test' });
+      if (url.endsWith('/collections/89')) {
+        if (cancelOnRead) service.setPreferences(user, { syncWatched: false });
+        if (options.method === 'POST') {
+          creations++;
+          remote = JSON.parse(options.body);
+          assert.deepEqual(remote, { private: true, type: 3 });
+          return new Response(null, { status: 204 });
+        }
+        return remote ? Response.json(remote) : new Response(null, { status: 404 });
+      }
+      if (options.method === 'PATCH') {
+        attempts++;
+        if (reject) return new Response(null, { status: 403 });
+        if (!remote) return new Response(null, { status: 400 });
+        const { episode_id } = JSON.parse(options.body);
+        sizes.push(episode_id.length);
+        if (episode_id.length > 50) return new Response(null, { status: 400 });
+        for (const id of episode_id) seen.add(id);
+        return new Response(null, { status: 204 });
+      }
+      if (delayed) {
+        delayed = false;
+        return Response.json({ total: 0, data: [] });
+      }
+      return Response.json({
+        total: seen.size,
+        data: [...seen].map((id) => ({ type: 2, episode: { id } })),
+      });
+    },
+  });
+  const auth = new URL(service.start(user, 'session').url);
+  await service.callback(
+    user,
+    'session',
+    new URLSearchParams({ state: auth.searchParams.get('state'), code: 'code' }),
+    () => {},
+  );
+  service.setPreferences(user, { syncWatched: true });
+  const send = () => service.syncEpisodes(user, sid, { episodeId: ep, includeEarlier: true });
+  assert.equal((await send()).ok, false);
+  assert.equal(creations, 0);
+  service.setPreferences(user, { syncCollection: true });
+  delayed = true;
+  await service.retryDueWatched();
+  assert.deepEqual(results, [false, true]);
+  assert.equal(creations, 1);
+  assert.equal(seen.size, 121);
+  assert.deepEqual(sizes, [50, 50, 21]);
+  assert.equal(service.pendingWatched(user, ep), false);
+  remote = null;
+  await service.syncRestored(user, sid, 42, { episodes: [ep] });
+  assert.equal(creations, 2);
+  let confirmed = 0;
+  for (const id of ids.slice(0, 100)) {
+    if (id < 1020) remote = null;
+    if (id === 1040) delayed = true;
+    seen.delete(id);
+    const result = await service.syncEpisodes(user, sid, { episodeId: 'bgm-episode-' + id });
+    if (result?.ok && seen.has(id)) confirmed++;
+  }
+  t.diagnostic('simulated watched confirmations: ' + confirmed + '/100');
+  assert.equal(confirmed, 100);
+  assert.equal(creations, 22);
+  reject = true;
+  const previous = attempts;
+  assert.equal((await send()).ok, false);
+  assert.equal(attempts, previous + 1);
+  assert.equal(service.pendingWatched(user, ep), true);
+  assert.equal(results.at(-1), false);
+  reject = false;
+  await service.retryDueWatched();
+  assert.equal(attempts, previous + 1);
+  service.queueCollection(user, sid);
+  await service.deliverCollections();
+  await service.retryDueWatched();
+  assert.equal(service.pendingWatched(user, ep), false);
+  assert.equal(results.at(-1), true);
+  remote = null;
+  cancelOnRead = true;
+  assert.equal((await send()).ok, false);
+  assert.equal(service.pendingWatched(user, ep), false);
+  assert.equal(creations, 22);
+});
+
 test('rating sync sends only rate, and review sync guards privacy and stale previews', async (t) => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
   let remote = { private: false, comment: '原短评' };
   let unavailable = false;
   let discardPatch = false;
+  let rejectComment = false,
+    staleComment = false;
+  let delayedRead = false;
   const patches = [];
   const service = bangumiConnectionService(db, {
     origin: 'https://notes.example.com',
@@ -127,9 +252,20 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
       if (url.endsWith('/access_token'))
         return Response.json({ access_token: 'access', expires_in: 3600 });
       if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
+      if (options.method === 'POST') {
+        remote = JSON.parse(options.body);
+        return new Response(null, { status: 200 });
+      }
+      if (!remote) return new Response(null, { status: 404 });
+      if (delayedRead && !options.method) {
+        delayedRead = false;
+        return new Response(null, { status: 404 });
+      }
       if (options.method === 'PATCH') {
         if (unavailable) return new Response(null, { status: 503 });
         patches.push(JSON.parse(options.body));
+        if (rejectComment && patches.at(-1).comment) return new Response(null, { status: 400 });
+        if (staleComment && patches.at(-1).comment) delayedRead = true;
         if (!discardPatch) Object.assign(remote, patches.at(-1));
         return new Response(null, { status: 204 });
       }
@@ -195,6 +331,24 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
     { comment: '私密总评' },
     { comment: '私密总评', private: true },
   ]);
+  remote.comment = '等待更新';
+  rejectComment = true;
+  const beforeReject = patches.length;
+  const beforeToken = (await service.previewReview(user, draft.id)).token;
+  await assert.rejects(
+    service.syncReview(user, draft.id, { token: beforeToken }, () => {}),
+    { status: 400 },
+  );
+  assert.equal(patches.length, beforeReject + 1);
+  assert.equal(remote.comment, '等待更新');
+  rejectComment = false;
+  staleComment = true;
+  assert.equal(
+    (await service.syncReview(user, draft.id, { token: beforeToken }, () => {})).ok,
+    true,
+  );
+  assert.equal(patches.length, beforeReject + 2);
+  staleComment = false;
   const pendingRating = () =>
     db.prepare('SELECT rating_id FROM bangumi_rating_retries').get()?.rating_id;
   unavailable = true;
@@ -224,4 +378,53 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
     service.syncReview(user, draft.id, { token: preview.token }, () => {}),
     { status: 502 },
   );
+  discardPatch = false;
+  remote = null;
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, false);
+  assert.equal(remote, null);
+  service.setPreferences(user, { syncCollection: true });
+  const missing = await service.previewReview(user, draft.id);
+  assert.equal(missing.missing, true);
+  assert.equal(remote, null);
+  await service.syncReview(user, draft.id, { token: missing.token }, () => {});
+  assert.deepEqual(remote, { type: 3, private: true, comment: '私密总评' });
+  remote = null;
+  const beforeDirect = patches.length;
+  delayedRead = true;
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, true);
+  assert.deepEqual(remote, { type: 3, private: true, rate: 8 });
+  assert.equal(patches.length, beforeDirect);
+  remote = null;
+  setCollection(db, user, id, { status: 'done' });
+  assert.equal((await service.syncRating(user, id, newer.id)).ok, true);
+  assert.deepEqual(remote, { type: 2, private: true, rate: 8 });
+  remote.private = false;
+  remote.comment = '保留';
+  setCollection(db, user, id, { status: 'hold' });
+  assert.equal(service.queueCollection(user, id).pending, true);
+  unavailable = true;
+  await service.deliverCollections();
+  assert.equal(db.prepare('SELECT attempts FROM bangumi_collection_jobs').get().attempts, 1);
+  unavailable = false;
+  service.queueCollection(user, id);
+  await service.deliverCollections();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n, 0);
+  assert.deepEqual(remote, { type: 4, private: false, rate: 8, comment: '保留' });
+  remote.type = 3;
+  remote.rate = 2;
+  await service.syncRestored(user, id, 42, { collection: 'hold', rating: newer.id });
+  assert.deepEqual(remote, { type: 4, private: false, rate: 8, comment: '保留' });
+  discardPatch = true;
+  remote.type = 3;
+  await assert.rejects(service.syncRestored(user, id, 42, { collection: 'hold' }), { status: 502 });
+  discardPatch = false;
+  const obsolete = service.queueCollection(user, id);
+  const current = service.queueCollection(user, id);
+  unavailable = true;
+  remote.type = 3;
+  db.exec('UPDATE bangumi_collection_jobs SET attempts=6');
+  await service.deliverCollections();
+  assert.equal(service.collectionResult(user, id, obsolete.requestId).state, 'unknown');
+  assert.equal(service.collectionResult(user, id, current.requestId).state, 'failed');
+  assert.equal(service.collectionResult('other', id, current.requestId).state, 'unknown');
 });

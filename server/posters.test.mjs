@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { upsertSubject } from './catalog.mjs';
 import { posterService } from './posters.mjs';
@@ -40,8 +40,7 @@ test('海报请求合并，缓存跨服务重启复用，HTTP支持浏览器缓�
     assert.equal((await posterService(db, options)(1)).cache, 'HIT');
     assert.equal(calls, 2);
     server = createApp({ db, client: {}, posterOptions: options });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    await listenLoopback(server);
     const url = `http://127.0.0.1:${server.address().port}/api/posters/1`;
     const response = await fetch(url);
     assert.equal(response.status, 200);

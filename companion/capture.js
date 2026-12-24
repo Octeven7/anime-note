@@ -2,6 +2,8 @@
   if (globalThis.dangoRecorder) return;
   globalThis.dangoRecorder = true;
   let batch, identity, editor, player, deferredEdit, finishedBatch;
+  const pendingEditors = [];
+  const endedInline = new Set();
   const videos = () =>
     [...document.querySelectorAll('video')]
       .filter((v) => v.videoWidth && v.getBoundingClientRect().width > 0)
@@ -88,16 +90,30 @@
       bilibili || biliVideo ? location.origin + location.pathname + (part ? '#' + part : '') : '';
     return { ...parsed, key, selected: part ? part + ':' + (selected || '') : selected };
   }
-  function jpeg(v) {
+  function jpeg(v, quality) {
     try {
-      if (v.mediaKeys) return '';
+      if (v.mediaKeys || !v.videoWidth || !v.videoHeight) return '';
+      const hd = quality === 1080;
+      const landscape = v.videoWidth >= v.videoHeight;
+      const long = hd ? 1920 : 1280;
+      const short = hd ? 1080 : 720;
+      const scale = Math.min(
+        1,
+        (landscape ? long : short) / v.videoWidth,
+        (landscape ? short : long) / v.videoHeight,
+      );
       const c = document.createElement('canvas');
-      c.width = Math.min(v.videoWidth, 720);
-      c.height = Math.max(1, Math.round((v.videoHeight * c.width) / v.videoWidth));
-      if (c.height > 960) return '';
-      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-      const data = c.toDataURL('image/jpeg', 0.68);
-      return data.length <= 180000 ? data : '';
+      c.width = Math.max(1, Math.round(v.videoWidth * scale));
+      c.height = Math.max(1, Math.round(v.videoHeight * scale));
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      // Re-encode the same frame for busy scenes without seeking or changing dimensions.
+      for (const q of [hd ? 0.92 : 0.88, 0.82, 0.68, 0.5, 0.3, 0.15]) {
+        const data = c.toDataURL('image/jpeg', q);
+        if (data.startsWith('data:image/jpeg;base64,') && data.length <= 512000) return data;
+      }
+      return '';
     } catch {
       return '';
     }
@@ -136,16 +152,25 @@
       globalThis.dangoDock.record(id, row.id, limit);
       return;
     }
-    editor?.remove();
-    editor = document.createElement('div');
-    editor.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:2147483647';
-    const root = editor.attachShadow({ mode: 'closed' });
+    // The new frame is already in local storage. Don't discard the previous
+    // editor if its write fails, or let playback end seal the next frame.
+    if (editor?.host.isConnected) {
+      pendingEditors.push({ row, id, limit });
+      void editor.save();
+      return;
+    }
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:2147483647';
+    const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML =
       '<style>form{display:grid;gap:8px;background:#fff8ee;color:#33251f;padding:16px;border-radius:12px;width:240px;font:14px system-ui}input,textarea,button{font:inherit}textarea{height:65px}</style><form><strong>团子陪看 · 已记录</strong><label>播放秒数 <input type="number" min="0" max="359999" required></label><textarea maxlength="1000" placeholder="记下此刻的想法"></textarea><button>保存修改</button><button type="button">关闭</button></form>';
-    (document.fullscreenElement || document.body).append(editor);
-    const host = editor,
-      input = root.querySelector('input'),
+    (document.fullscreenElement || document.body).append(host);
+    const input = root.querySelector('input'),
       note = root.querySelector('textarea');
+    const error = document.createElement('span');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    root.querySelector('form').append(error);
     if (!row.image) root.querySelector('strong').textContent = '已记下时间点 · 此画面无法截图';
     else {
       const preview = document.createElement('img');
@@ -157,40 +182,73 @@
     for (const type of ['keydown', 'keypress', 'keyup'])
       root.addEventListener(type, (e) => {
         e.stopPropagation();
-        if (type === 'keydown' && e.key === 'Escape') {
+        if (type === 'keydown' && e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
-          close();
+          void save();
         }
       });
     input.value = row.seconds;
+    note.value = row.text || '';
+    editor = { id, host, save };
     note.focus();
-    const close = () => {
-      host.remove();
-      if (finishedBatch === id) {
-        finishedBatch = undefined;
-        void chrome.runtime.sendMessage({ type: 'finish', id }).catch(() => {});
+    let writing = false;
+    async function save() {
+      if (writing || editor?.host !== host) return;
+      writing = true;
+      error.hidden = true;
+      try {
+        while (editor?.host === host) {
+          if (!input.reportValidity()) return;
+          const seconds = input.valueAsNumber;
+          const text = note.value;
+          if (seconds !== row.seconds || text !== row.text) {
+            const reply = await chrome.runtime.sendMessage({
+              type: 'edit',
+              id,
+              mark: row.id,
+              seconds,
+              text,
+            });
+            if (!reply?.ok) throw Error(reply?.error || '无法写入本机');
+            if (editor?.host !== host) return;
+            Object.assign(row, { seconds, text });
+            if (seconds !== input.valueAsNumber || text !== note.value) continue;
+          }
+          advanceEditor();
+          if (
+            !pendingEditors.some((item) => item.id === id) &&
+            editor?.id !== id &&
+            deferredEdit?.id !== id &&
+            endedInline.delete(id)
+          )
+            void chrome.runtime.sendMessage({ type: 'finish', id }).catch(() => {});
+          return;
+        }
+      } catch (e) {
+        error.textContent = (e.message || '保存失败') + '，请重试保存';
+        error.hidden = false;
+      } finally {
+        writing = false;
       }
-    };
-    root.querySelector('[type=button]').onclick = close;
-    root.querySelector('form').onsubmit = async (e) => {
+    }
+    root.querySelector('[type=button]').onclick = save;
+    root.querySelector('form').onsubmit = (e) => {
       e.preventDefault();
-      const reply = await chrome.runtime.sendMessage({
-        type: 'edit',
-        id,
-        mark: row.id,
-        seconds: Number(input.value),
-        text: note.value,
-      });
-      if (reply?.ok) close();
-      else notice(reply?.error || '修改失败');
+      void save();
     };
+  }
+  function advanceEditor() {
+    editor.host.remove();
+    editor = undefined;
+    const next = pendingEditors.shift();
+    if (next) edit(next.row, next.id, next.limit);
   }
   async function videoFingerprint(video, meta) {
     const identity = JSON.stringify([video.currentSrc, meta.selected, meta.raw]);
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
     return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, '0')).join('');
   }
-  async function mark() {
+  async function mark(quality) {
     const v = videos()[0];
     if (!v || !Number.isFinite(v.currentTime)) throw Error('当前页未找到可读取的视频');
     const meta = info(),
@@ -205,7 +263,7 @@
         id: crypto.randomUUID(),
         seconds: Math.floor(v.currentTime),
         text: '',
-        image: jpeg(v),
+        image: jpeg(v, quality),
       };
     const playback = await videoFingerprint(v, meta);
     const result = await chrome.runtime.sendMessage({ type: 'add', id, meta, row, playback });
@@ -215,7 +273,7 @@
     }
     if (result?.sealed) {
       batch = undefined;
-      return mark();
+      return mark(quality);
     }
     if (!result?.ok) throw Error(result?.error || '保存失败');
     if (result.imageDropped) {
@@ -231,10 +289,11 @@
   }
   chrome.runtime.onMessage.addListener((msg, _s, respond) => {
     if (['sealed', 'deleted'].includes(msg.type)) {
-      if (msg.id === batch) {
-        batch = undefined;
-        editor?.remove();
-      }
+      if (msg.id === batch) batch = undefined;
+      endedInline.delete(msg.id);
+      for (let i = pendingEditors.length - 1; i >= 0; i--)
+        if (pendingEditors[i].id === msg.id) pendingEditors.splice(i, 1);
+      if (editor?.id === msg.id) advanceEditor();
       globalThis.dangoDock?.sealed(msg.id);
       if (deferredEdit?.id === msg.id) deferredEdit = undefined;
     }
@@ -245,14 +304,17 @@
         return;
       }
       const parsed = info();
+      // 播完，或暂停在离片尾 90 秒内：弹窗据此把主按钮换成「同步到手记」。
+      const left = video.duration - video.currentTime;
+      const ended = video.ended || (video.paused && Number.isFinite(left) && left < 90);
       void videoFingerprint(video, parsed).then(
-        (playback) => respond({ detected: true, parsed, playback }),
-        () => respond({ detected: true, parsed }),
+        (playback) => respond({ detected: true, parsed, playback, ended }),
+        () => respond({ detected: true, parsed, ended }),
       );
       return true;
     }
     if (msg.type === 'mark') {
-      mark().then(
+      mark(msg.quality).then(
         () => respond({ ok: true }),
         (e) => {
           notice(e.message);
@@ -268,7 +330,13 @@
       if (batch && e.target === player) {
         const id = batch;
         batch = undefined;
-        if (deferredEdit?.id === id || editor?.isConnected || globalThis.dangoDock?.isRecording(id))
+        if (
+          editor?.id === id ||
+          pendingEditors.some((item) => item.id === id) ||
+          (deferredEdit?.id === id && !globalThis.dangoDock)
+        )
+          endedInline.add(id);
+        else if (deferredEdit?.id === id || globalThis.dangoDock?.isRecording(id))
           finishedBatch = id;
         else void chrome.runtime.sendMessage({ type: 'finish', id }).catch(() => {});
       }

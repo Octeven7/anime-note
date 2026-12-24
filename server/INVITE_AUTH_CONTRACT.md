@@ -70,7 +70,7 @@ type ApiFailure = { error: string; code?: string }
 
 番剧搜索、详情和单张海报可匿名访问。普通放送表在请求未附带账号头时返回公共结果，`collection: null`、`watched: false`、`feeling: null`。附带账号头时按个人请求验证会话并补充当前账号的数据。`following=true` 始终要求有效会话和匹配的账号头。
 
-邀请制允许导出自己的个人备份。网页恢复和服务器自动备份状态返回 `403 FEATURE_DISABLED`。首批旧记录由维护者导入指定站内账号。番剧导入、主动刷新和维护型海报接口仅向管理员开放。强制刷新放送表使用 `POST /api/calendar/refresh`，正文为 `{}`。
+登录账号可导出、上传和预检个人备份，确认冲突选择后仅写入当前账号。见[个人接口说明](PERSONAL_API.md)。服务器自动备份状态仍返回 `403 FEATURE_DISABLED`。番剧导入、主动刷新和维护型海报接口仅向管理员开放。强制刷新放送表使用 `POST /api/calendar/refresh`，正文为 `{}`。
 
 ## 书架与年度统计
 
@@ -119,3 +119,12 @@ type ApiFailure = { error: string; code?: string }
 | `/api/me/account/delete` | POST，正文 `{ password }`。重新验证当前账号密码，成功后返回 `{ deleted: true }` 并清除会话 |
 
 草稿支持 `visibility: 'private' | 'followers' | 'public'`，兼容原有 `isPublic`。公开或向关注者发布时必须声明剧透。关注者范围仅包含已经关注作者的账号。禁止关注会阻止新关注，已有关注继续有效。主页和站内评分分享默认关闭。点赞和回复归属于当前发布版本。撤回或重新发布时旧版本的互动不再出现在公开接口。个人备份保持 v2，恢复内容按原约定设为私密。
+
+## 公开内容举报与反馈审核（数据库 36）
+
+- 登录用户在开通社区的联网版使用 `POST /api/me/feedback`。普通反馈保持原格式。举报传 `{kind:"report",body,target:{noteId,version,replyId?},idempotencyKey?}`，version 是读者看到的已发布版本号。沿用登录、来源、账号一致性与反馈频率限制。禁止附加截图、页面、应用版本等字段，服务端不为举报存 User-Agent。目标必须是仍公开的原版本和可见回复，否则返回 404。社区关闭时拒绝举报。
+- idempotencyKey 为 16 至 64 位英文字母、数字、下划线或短横线。网页在当前弹窗中按账号、目标和去除首尾空白后的理由复用本次随机编号。相同请求重试返回原反馈 ID，不重复计入限额。同账号同编号改为其他可见目标或理由返回 409。重新打开弹窗或改动后另行提交使用新编号。旧请求省略该字段时保持原行为。
+- `feedback_reports` 保存反馈标识、发布版本标识、可选回复标识和审核版本。反馈与关联原子写入，随反馈删除。撤回内容不会删除举报理由或复制原文。个人反馈列表仅返回自己的理由、状态和管理员回复，不返回审核对象。
+- 管理员读取 `GET /api/me/admin/feedback` 时，举报返回 reviewVersion 和当前可审核的 target。撤回、改版、隐藏、删除或社区关闭时 target 为 null。管理员复核后可沿用后台 dashboard 接口单独转私密或隐藏评论。处理举报使用原反馈 PUT，须带 expectedReviewVersion，过期或缺失返回 409。回复仅供举报人和管理员查阅，不转发给发帖人。
+- `GET /api/me/admin/dashboard` 新增 companionSources.web 和 companionSources.desktop，各含 batches 和 records。按北京时间当天的首次成功导入分别统计网页接收与设备直传。同一人跨端只计一个今日用户。历史漏记不补算。
+- 先验证迁移前快照及恢复工具兼容性，再部署支持 036 的 API 和网页。旧服务只认到 035，不得直接指向 036 库回退。回退前须保护升级后新增的手记和反馈。

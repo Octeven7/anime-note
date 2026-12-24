@@ -4,7 +4,6 @@
   inset: 0;
   z-index: 50;
   background: rgb(31 35 64 / 0.45);
-  animation: pop-in 0.2s ease-out both;
 }
 .recorder {
   position: fixed;
@@ -19,15 +18,6 @@
   color: rgb(var(--ink));
   border-left: 2px solid rgb(var(--outline));
   outline: none;
-  animation: drawer-in 0.35s var(--ease-out) both;
-}
-@keyframes drawer-in {
-  from {
-    transform: translateX(60px);
-  }
-  to {
-    transform: none;
-  }
 }
 .drawer-header {
   display: flex;
@@ -140,6 +130,26 @@
   font-weight: 400;
   padding: 10px 14px;
 }
+/* 页头的座位：选好观感后，那只团子坐在这里 */
+.feel-seat {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 60px;
+  height: 60px;
+  margin-left: auto;
+  border: 2px dashed rgb(var(--muted));
+  border-radius: 50%;
+  line-height: 0;
+}
+.feel-seat.is-taken {
+  border-style: solid;
+  border-color: rgb(var(--outline));
+  background: rgb(var(--surface));
+}
+.drawer-footer > span {
+  flex: none;
+}
 .feeling-picker {
   display: flex;
   flex-wrap: wrap;
@@ -165,18 +175,6 @@
 .feel-option.selected {
   color: var(--on-sticker);
   box-shadow: 3px 3px 0 var(--shadow);
-  animation: feel-boing 0.35s var(--ease-out) forwards;
-}
-@keyframes feel-boing {
-  0% {
-    transform: scale(1);
-  }
-  40% {
-    transform: scale(1.18) rotate(-6deg);
-  }
-  100% {
-    transform: scale(1.06) rotate(-3deg);
-  }
 }
 .markdown-editor {
   border: 2px solid rgb(var(--outline));
@@ -407,20 +405,9 @@
   border-radius: var(--radius-lg);
   box-shadow: 6px 6px 0 var(--shadow);
   outline: none;
-  animation: dialog-pop 0.28s var(--ease-spring) both;
 }
 .share-dialog {
   width: min(860px, calc(100% - 24px));
-}
-@keyframes dialog-pop {
-  from {
-    opacity: 0;
-    transform: translate(-50%, -46%) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, -50%);
-  }
 }
 .share-dialog-head {
   display: flex;

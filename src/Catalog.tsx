@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Search, ChevronDown, X, Plus, Minus, Tag, SlidersHorizontal } from 'lucide-react';
 import { api, useRemote } from './lib/api';
 import type { Page, Subject } from './types';
 import { Button } from './components/ui/button';
-import { Poster, Empty, ErrorNotice, Skeleton } from './components/common';
+import { Poster, Empty, ErrorNotice, PosterGridSkeleton } from './components/common';
 import { stepYear, scoreRangeError } from './lib/catalogFilters';
 import { isNoiseTag } from './components/tags';
+import { slideFrom, still } from './motion/core';
 import { readCatalogPreview, saveCatalogPreview } from './lib/catalogPreview';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -31,6 +32,8 @@ function sortLabel(sort: string, hasKeyword: boolean) {
 }
 const RECENT_KEY = 'paper-screen:recent-searches';
 const MAX_TAGS = 10;
+/** 点标签后整页按新条件重新挂载，点之前的位置记在外面，新页面从这里接着跳。 */
+let tagSpots: { at: number; hop: string; spots: Map<string, DOMRect> } | null = null;
 
 type GridSubject = Pick<
   Subject,
@@ -55,6 +58,7 @@ export function SubjectGrid({ items }: { items: GridSubject[] }) {
             <Poster
               url={s.image_url}
               bangumiId={s.bangumi_id}
+              subjectId={s.id}
               title={s.name_cn || s.name}
               priority={index < 5}
             />
@@ -63,9 +67,7 @@ export function SubjectGrid({ items }: { items: GridSubject[] }) {
             )}
           </div>
           <div className="catalog-card-body">
-            <h2 className="line-clamp-2" title={s.name_cn || s.name}>
-              {s.name_cn || s.name}
-            </h2>
+            <h2 className="line-clamp-2">{s.name_cn || s.name}</h2>
             <p className="catalog-card-meta">
               <span>{s.air_date?.slice(0, 4) || '年份待定'}</span>
               <span>
@@ -199,15 +201,25 @@ export default function Catalog({
     setSuggestOpen(false);
     apply();
   }
+  const tagRow = useRef<HTMLDivElement>(null);
+  const rememberTags = (hop: string) => {
+    const spots = new Map<string, DOMRect>();
+    tagRow.current
+      ?.querySelectorAll<HTMLElement>('[data-tag]')
+      .forEach((el) => spots.set(el.dataset.tag!, el.getBoundingClientRect()));
+    tagSpots = { at: performance.now(), hop, spots };
+  };
   function addTag(raw: string) {
     const t = raw.replace(/^#/, '').trim();
     if (!t || t.length > 50 || tags.includes(t) || tags.length >= MAX_TAGS) return;
+    rememberTags(t);
     const next = [...tags, t];
     setTags(next);
     setTagDraft('');
     apply({ tags: next });
   }
   function removeTag(t: string) {
+    rememberTags(t);
     const next = tags.filter((x) => x !== t);
     setTags(next);
     apply({ tags: next });
@@ -235,8 +247,7 @@ export default function Catalog({
   const scoreLabel = score || maxScore ? `${score || 0} – ${maxScore || 10}` : '不限';
   // 站内找番默认至少 100 人评分，显式传入的值优先。
   const appliedVotes = p.get('minVotes');
-  const effectiveVotes =
-    appliedVotes !== null ? Number(appliedVotes) : DEFAULT_MIN_VOTES;
+  const effectiveVotes = appliedVotes !== null ? Number(appliedVotes) : DEFAULT_MIN_VOTES;
   const votesLabel = votes === '0' ? '不限' : `≥ ${votes || DEFAULT_MIN_VOTES}`;
   const chips: [Exclude<Panel, null | 'sort'>, string, string, boolean][] = [
     ['year', '年份', year || '不限', !!year],
@@ -287,6 +298,19 @@ export default function Catalog({
         .slice(0, 6)
         .map(([t]) => t);
     })();
+  const hopped = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const from = tagSpots;
+    if (!from || performance.now() - from.at > 700 || still()) return;
+    tagRow.current?.querySelectorAll<HTMLElement>('[data-tag]').forEach((el) => {
+      const tag = el.dataset.tag!,
+        a = from.spots.get(tag);
+      if (!a || hopped.current.has(tag)) return;
+      hopped.current.add(tag);
+      const b = el.getBoundingClientRect();
+      slideFrom(el, a.left - b.left, a.top - b.top, tag === from.hop, 220);
+    });
+  }, [tags.join('\n'), suggestedTags.join('\n')]);
   const typed = q.trim().replace(/^#/, '');
   function renderPanel(name: Exclude<Panel, null>) {
     switch (name) {
@@ -355,7 +379,6 @@ export default function Catalog({
                 </button>
               ))}
             </span>
-            <span className="filter-hint">可多选，再点一次取消；全选或都不选即全年</span>
           </>
         );
       case 'category':
@@ -403,7 +426,6 @@ export default function Catalog({
                 }}
               />
             </span>
-            <span className="filter-hint">0–10，可带一位小数，含两端</span>
           </>
         );
       case 'votes':
@@ -631,13 +653,14 @@ export default function Catalog({
           </p>
         )}
 
-        <div className={`filter-row tag-row${tags.length ? ' has-tags' : ''}`}>
+        <div ref={tagRow} className={`filter-row tag-row${tags.length ? ' has-tags' : ''}`}>
           <span className="filter-title">标签</span>
           {tags.map((t) => (
             <button
               type="button"
               key={t}
               className="sticker tag-chip"
+              data-tag={t}
               aria-label={`移除标签 ${t}`}
               onClick={() => removeTag(t)}
             >
@@ -667,7 +690,13 @@ export default function Catalog({
             </span>
           )}
           {suggestedTags.map((t) => (
-            <button type="button" key={t} className="tag-suggest" onClick={() => addTag(t)}>
+            <button
+              type="button"
+              key={t}
+              data-tag={t}
+              className="tag-suggest"
+              onClick={() => addTag(t)}
+            >
               + {t}
             </button>
           ))}
@@ -694,7 +723,7 @@ export default function Catalog({
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
       ) : result.loading && !visiblePage ? (
-        <Skeleton />
+        <PosterGridSkeleton />
       ) : visiblePage?.items.length ? (
         <>
           <SubjectGrid items={visiblePage.items} />

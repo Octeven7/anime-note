@@ -135,6 +135,7 @@ export default function LoginPage({
         {!email.loading && !email.error && (open ? '公开测试 · ' : '邀请制内测 · ')}
         番剧资料可以直接浏览，个人记录需要登录
       </p>
+      <a className="link-button" href="#/privacy" target="_blank" rel="noopener noreferrer">隐私说明</a>
       {email.error && <ErrorNotice message="无法读取邮箱服务状态。" retry={email.retry} />}
     </div>
   );
@@ -204,12 +205,14 @@ export default function LoginPage({
           </label>
         )}
         <label className="login-field">
-          用户名
+          <span>
+            用户名
+            {mode === 'redeem' && <span className="side-sub">　3–32 位字母、数字或下划线</span>}
+          </span>
           <input
             required
             autoComplete="username"
             pattern="[A-Za-z0-9_]{3,32}"
-            title="3–32 位字母、数字或下划线"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
           />

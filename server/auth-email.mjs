@@ -60,7 +60,7 @@ export function accountEmailService(
     from.includes('@') &&
     !/[\r\n]/.test(from);
   const publicRegistrationEnabled = emailEnabled && !!config.publicSignupEnabled;
-  const limiter = createAuthLimiter({ now, globalLimit: 60, accountLimit: 10 });
+  const limiter = createAuthLimiter({ now, accountLimit: 10 });
   const account = db.prepare('SELECT email FROM account_emails WHERE user_id=?');
   const owner = db.prepare('SELECT user_id FROM account_emails WHERE email=?');
   const readChallenge = db.prepare(
@@ -154,21 +154,26 @@ export function accountEmailService(
     status: () => ({ emailEnabled, publicRegistrationEnabled }),
     profile: (userId) => ({ email: account.get(userId)?.email ?? null, emailEnabled }),
     cleanup,
-    requestRegistration(input) {
+    requestRegistration(input, source = null) {
       requireFeature('register');
       object(input, ['email']);
       const email = normalizeEmail(input.email);
-      limiter.take('register:' + email);
+      limiter.take('register:' + email, source);
       if (!owner.get(email)) issue('register', email);
     },
-    confirmRegistration(input, oldToken) {
+    confirmRegistration(input, oldToken, source = null) {
       requireFeature('register');
       object(input, ['token', 'username', 'displayName', 'password', 'confirmPassword']);
       const { token, ...fields } = input;
       challenge(token, 'register');
-      return auth.registerVerified(fields, oldToken, (userId) => {
-        bind(userId, challenge(token, 'register').email);
-      });
+      return auth.registerVerified(
+        fields,
+        oldToken,
+        (userId) => {
+          bind(userId, challenge(token, 'register').email);
+        },
+        source,
+      );
     },
     async requestBinding(userId, input, revalidate) {
       requireFeature('bind');
@@ -192,11 +197,11 @@ export function accountEmailService(
       });
       return this.profile(userId);
     },
-    requestReset(input) {
+    requestReset(input, source = null) {
       requireFeature('reset');
       object(input, ['email']);
       const email = normalizeEmail(input.email);
-      limiter.take('reset:' + email);
+      limiter.take('reset:' + email, source);
       const userId = owner.get(email)?.user_id;
       if (userId) issue('reset', email, userId);
     },

@@ -254,3 +254,64 @@ test('分页不完整时不返回可应用的预览', async (t) => {
   });
   await assert.rejects(service.preview(user, { username: 'sample' }, revalidate), { status: 409 });
 });
+
+test('identical previews and applies share one job; distinguish missing users, capacity and upstream throttling', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  storeBundle(db, bundle(1));
+  let calls = 0;
+  const service = bangumiImportService(db, {
+    async publicAnimeCollections(name) {
+      calls++;
+      if (name === 'missing') throw new UpstreamError('gone', 404);
+      if (name === 'slow') throw new UpstreamError('limited', 429);
+      if (calls === 1) throw new UpstreamError('temporary', 503);
+      assert.equal(name, 'sample');
+      return { total: 1, data: [row(1)] };
+    },
+  });
+  const read = (username) => service.preview(user, { username }, revalidate);
+  const first = read('https://bgm.tv/user/sample?x=1');
+  const second = read('@sample');
+  await assert.rejects(read('other'), { code: 'IMPORT_BUSY' });
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.token, b.token);
+  assert.equal(calls, 2);
+  const results = await Promise.all([a, b].map((p) => service.apply(user, options(p), revalidate)));
+  assert.deepEqual(results[0], results[1]);
+  assert.equal(db.prepare('SELECT count(*) n FROM overall_ratings').get().n, 1);
+  await assert.rejects(read('missing'), { code: 'BGM_USER_MISSING', upstreamStatus: 404 });
+  await assert.rejects(read('slow'), { code: 'BGM_THROTTLED', upstreamStatus: 429 });
+  const queued = ['a', 'b', 'c'].map((id) =>
+    service.preview(id, { username: 'sample' }, revalidate),
+  );
+  await assert.rejects(service.preview('d', { username: 'sample' }, revalidate), {
+    code: 'IMPORT_CAPACITY',
+    retryAfter: 15,
+  });
+  await Promise.all(queued);
+});
+test('authorized import retries a stale username with the ID from the same binding', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let n = 0;
+  const service = bangumiImportService(
+    db,
+    {},
+    {
+      linkedAccount: async () => ({
+        username: 'old',
+        userId: 123,
+        current() {},
+        async request(path) {
+          n++;
+          if (path.includes('/old/')) throw Object.assign(new Error(), { status: 404 });
+          assert.match(path, /users\/123\//);
+          return { total: 0, data: [] };
+        },
+      }),
+    },
+  );
+  assert.equal((await service.preview(user, { authorized: true }, revalidate)).rows.length, 0);
+  assert.equal(n, 2);
+});

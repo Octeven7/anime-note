@@ -60,6 +60,8 @@ export type ApiRequestContext = {
   signal: AbortSignal;
 };
 const TIMEOUT_MS = 90_000;
+/** 截图批次和备份可达十几 MB，慢网络上传要一分多钟，与服务端的大包时限一致。 */
+export const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 export const accountSessionEvent = 'paper-screen:recheck-session';
 export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const controller = new AbortController();
@@ -360,19 +362,17 @@ export function useRemote<T>(
   return { ...visible, reload };
 }
 export function download(name: string, value: unknown) {
-  const url = URL.createObjectURL(
-    new Blob([typeof value === 'string' ? value : JSON.stringify(value, null, 2)], {
-      type:
-        typeof value === 'string'
-          ? 'text/markdown;charset=utf-8'
-          : 'application/json;charset=utf-8',
-    }),
-  );
+  const blob = new Blob([typeof value === 'string' ? value : JSON.stringify(value, null, 2)], {
+    type:
+      typeof value === 'string' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = name;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return blob.size;
 }
 export function formatDate(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString('zh-CN') : '尚未提供';

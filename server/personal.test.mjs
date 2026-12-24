@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase } from './database.mjs';
 import { storeBundle } from './catalog.mjs';
 import {
+  annualStats,
   createNote,
   getNote,
   saveDraft,
@@ -445,6 +446,43 @@ test('收藏、跳集和重看事件独立，整体评分取最近一次且不�
     db.close();
   }
 });
+test('年度观感按笔记创建时的北京时间归年，之后修改或重新发布不换年份', () => {
+  const { db, sid, eid } = setup();
+  try {
+    const total = (year, options) =>
+      annualStats(db, LOCAL_USER_ID, p('year=' + year), options).total;
+    const note = createNote(db, LOCAL_USER_ID, {
+      subjectId: sid,
+      episodeId: eid,
+      scope: 'episode',
+      feeling: 'masterpiece',
+    });
+    const move = (created, edited) =>
+      db
+        .prepare('UPDATE notes SET created_at=?,updated_at=? WHERE id=?')
+        .run(created, edited, note.id);
+    move('2026-05-01T00:00:00.000Z', '2027-01-03T00:00:00.000Z');
+    assert.deepEqual([total(2026), total(2027)], [1, 0]);
+    move('2026-12-31T15:59:59.999Z', '2026-12-31T15:59:59.999Z');
+    assert.deepEqual([total(2026), total(2027)], [1, 0]);
+    move('2026-12-31T16:00:00.000Z', '2026-12-31T16:00:00.000Z');
+    assert.deepEqual([total(2026), total(2027)], [0, 1]);
+
+    const saved = saveDraft(db, LOCAL_USER_ID, note.id, {
+      body: '公开感想',
+      feeling: 'masterpiece',
+      scenes: [],
+      isPublic: true,
+      expectedVersion: note.version,
+    });
+    publishNote(db, LOCAL_USER_ID, note.id, { expectedVersion: saved.version, spoiler: false });
+    move('2025-05-01T00:00:00.000Z', '2026-12-22T00:00:00.000Z');
+    assert.equal(total(2025, { publicOnly: true }), 1);
+  } finally {
+    db.close();
+  }
+});
+
 test('备份可在空库恢复，引用重映射，预检无写入，恢复私密且可重复', () => {
   const { db, sid, eid } = setup(),
     target = openDatabase(':memory:');

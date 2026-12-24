@@ -3,7 +3,7 @@ import { transaction } from './database.mjs';
 import { animeCategory, animePlatform } from './categories.mjs';
 import { storeRatings } from './ratings.mjs';
 import { compactSubject, compactCharacter, keyStaff } from './compact.mjs';
-import { replaceTitleKeys, titleMatches } from './catalog-title-search.mjs';
+import { normalizeTitle, replaceTitleKeys, titleMatches } from './catalog-title-search.mjs';
 
 export function normalize(value) {
   return String(value ?? '')
@@ -251,7 +251,9 @@ export function rebuildSubjectIndex(db, id) {
 }
 
 function writeSubjectIndex(db, id) {
-  const subject = db.prepare('SELECT rowid,bangumi_id,name,name_cn FROM subjects WHERE id=?').get(id);
+  const subject = db
+    .prepare('SELECT rowid,bangumi_id,name,name_cn FROM subjects WHERE id=?')
+    .get(id);
   if (!subject) throw new Error('Unknown subject');
   const tags = [
     ...new Set(
@@ -297,8 +299,9 @@ export class InputError extends Error {
 // Only public catalog pages enter this cache. PRAGMA detects commits from other
 // connections; total_changes also catches writes on this connection.
 const catalogCaches = new WeakMap();
-export function searchCatalog(db, params) {
-  if (db.isTransaction) return queryCatalog(db, params);
+/** `placed: false` keeps curated matches but ignores their manual positions. */
+export function searchCatalog(db, params, { placed = true } = {}) {
+  if (db.isTransaction) return queryCatalog(db, params, { placed });
   let cache = catalogCaches.get(db);
   if (!cache) {
     cache = {
@@ -314,13 +317,13 @@ export function searchCatalog(db, params) {
     cache.pages.clear();
     Object.assign(cache, stamp);
   }
-  const key = params.toString();
+  const key = (placed ? '' : '!') + params.toString();
   const hit = cache.pages.get(key);
   if (hit !== undefined) return JSON.parse(hit);
   db.exec('BEGIN');
   let page;
   try {
-    page = queryCatalog(db, params);
+    page = queryCatalog(db, params, { placed });
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -333,7 +336,88 @@ export function searchCatalog(db, params) {
   }
   return page;
 }
-function queryCatalog(db, params) {
+/** Works curated for exactly this query, in their manual order. */
+function curatedWorks(db, q) {
+  const key = normalizeTitle(q);
+  return key
+    ? db
+        .prepare(
+          `SELECT s.id,w.position FROM search_terms t JOIN search_term_works w ON w.term_id=t.id
+           JOIN subjects s ON s.bangumi_id=w.bgm WHERE t.key=? AND t.enabled=1`,
+        )
+        .all(key)
+    : [];
+}
+
+/**
+ * One page of keyword results in site order. Works with a position take that absolute rank and the
+ * rest keep their relevance order around them. A position past the end lands at the end.
+ */
+export function rankedRows(db, { q, where, args, order, linked, placed, limit, offset }) {
+  const matching = titleMatches(
+    db,
+    q,
+    // Without manual positions, a work placed by hand must not jump ahead of natural hits.
+    linked.map(({ id, position }) => ({ id, last: !placed && position > 1 })),
+  );
+  const from = `FROM (${matching.sql}) m JOIN subjects s ON s.id=m.subject_id WHERE ${where}`;
+  const bindings = [...matching.args, ...args];
+  const wanted = placed ? linked.filter(({ position }) => position) : [];
+  const visible = db.prepare(
+    `SELECT s.rowid AS subject_rowid FROM subjects s WHERE ${where} AND s.id=?`,
+  );
+  const pins = wanted
+    .map(({ id, position }) => ({ id, position, row: visible.get(...args, id) }))
+    .filter(({ row }) => row)
+    .sort((a, b) => a.position - b.position);
+  const count = () => db.prepare(`SELECT count(*) AS total ${from}`).get(...bindings).total;
+  if (!pins.length) {
+    const rows = db
+      .prepare(
+        `SELECT s.rowid AS subject_rowid,count(*) OVER () AS search_total ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      )
+      .all(...bindings, limit, offset);
+    // A page beyond the end has no row carrying the window count.
+    return { rows, total: rows[0]?.search_total ?? (offset ? count() : 0) };
+  }
+  const total = count();
+  const others = total - pins.length;
+  const slots = new Map(
+    pins.map(({ position, row }, i) => [Math.min(position, others + i + 1) - 1, row]),
+  );
+  const before = [...slots.keys()].filter((slot) => slot < offset).length;
+  const size = Math.max(0, Math.min(limit, total - offset));
+  const inside = [...slots.keys()].filter((slot) => slot >= offset && slot < offset + size).length;
+  const rest = db
+    .prepare(
+      `SELECT s.rowid AS subject_rowid ${from} AND s.id NOT IN (SELECT value FROM json_each(?)) ORDER BY ${order} LIMIT ? OFFSET ?`,
+    )
+    .all(
+      ...bindings,
+      JSON.stringify(pins.map(({ id }) => id)),
+      size - inside,
+      Math.max(0, offset - before),
+    );
+  const rows = Array.from({ length: size }, (_, i) => slots.get(offset + i) ?? rest.shift());
+  return { rows, total };
+}
+
+const byVotes = 's.rating_count DESC,s.bangumi_id';
+/** The default first pages of a keyword search with `linked` as if it had been saved. */
+export function previewKeyword(db, q, linked, limit) {
+  return rankedRows(db, {
+    q: normalize(q).trim(),
+    where: 's.nsfw=0 AND (s.rating_count>=100 OR s.id IN (SELECT value FROM json_each(?)))',
+    args: [JSON.stringify(linked.map(({ id }) => id))],
+    order: 'm.match_rank,' + byVotes,
+    linked,
+    placed: true,
+    limit,
+    offset: 0,
+  });
+}
+
+function queryCatalog(db, params, { placed }) {
   const q = normalize(params.get('q') || '').trim();
   const voice = (params.get('voice') || '').trim();
   if (q.length > 100) throw new InputError('搜索词最多 100 字');
@@ -403,9 +487,16 @@ function queryCatalog(db, params) {
     clauses.push('s.score<=?');
     args.push(maxScore);
   }
+  const linked = q ? curatedWorks(db, q) : [];
   if (minVotes > 0) {
-    clauses.push('s.rating_count>=?');
-    args.push(minVotes);
+    // The default threshold hides obscure titles. A curated link is a deliberate exception.
+    const exempt = linked.length && !params.has('minVotes');
+    clauses.push(
+      exempt
+        ? '(s.rating_count>=? OR s.id IN (SELECT value FROM json_each(?)))'
+        : 's.rating_count>=?',
+    );
+    args.push(minVotes, ...(exempt ? [JSON.stringify(linked.map(({ id }) => id))] : []));
   }
   for (const tag of tags) {
     clauses.push('EXISTS (SELECT 1 FROM subject_tags t WHERE t.subject_id=s.id AND t.tag=?)');
@@ -415,7 +506,7 @@ function queryCatalog(db, params) {
     date: 's.air_date DESC,s.bangumi_id DESC',
     score:
       'COALESCE((SELECT 1.0*r.sum/NULLIF(r.total,0) FROM subject_ratings r WHERE r.subject_id=s.id),s.score) DESC,s.rating_count DESC,s.bangumi_id',
-    votes: 's.rating_count DESC,s.bangumi_id',
+    votes: byVotes,
     name: 's.name_cn,s.name,s.bangumi_id',
   };
   const sort = params.get('sort') || '';
@@ -425,19 +516,16 @@ function queryCatalog(db, params) {
   const response = { page, limit, scope: 'local-catalog', query: q };
   const hydrate = db.prepare('SELECT * FROM subjects WHERE rowid=?');
   if (q) {
-    const matching = titleMatches(db, q);
-    const from = `FROM (${matching.sql}) m JOIN subjects s ON s.id=m.subject_id WHERE ${where}`;
-    const bindings = [...matching.args, ...args];
-    const order = sort ? sorts[sort] : `m.match_rank,${sorts.votes}`;
-    const rows = db
-      .prepare(
-        `SELECT s.rowid AS subject_rowid,count(*) OVER () AS search_total ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,
-      )
-      .all(...bindings, limit, offset);
-    // A page beyond the end has no row carrying the window count.
-    const total =
-      rows[0]?.search_total ??
-      (offset ? db.prepare(`SELECT count(*) AS total ${from}`).get(...bindings).total : 0);
+    const { rows, total } = rankedRows(db, {
+      q,
+      where,
+      args,
+      order: sort ? sorts[sort] : `m.match_rank,${sorts.votes}`,
+      linked,
+      placed: placed && !sort,
+      limit,
+      offset,
+    });
     const items = rows.map((row) => serialize(db, hydrate.get(row.subject_rowid)));
     return { items, total, ...response };
   }
@@ -469,6 +557,7 @@ export function searchCompanionCatalog(db, params) {
   const exact = searchCatalog(
     db,
     new URLSearchParams({ q: params.get('q') || '', limit: '10', minVotes: '0' }),
+    { placed: false },
   );
   if (exact.items.length || [...exact.query].length < 8) return exact;
   const trigrams = (value) => {

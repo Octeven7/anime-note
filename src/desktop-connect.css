@@ -1,0 +1,155 @@
+/* 团子陪看连接页。卡片外框沿用登录页的 .login-card。 */
+.connect-page {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  padding: 24px 0 48px;
+}
+.connect-card {
+  width: min(480px, 100%);
+  gap: 20px;
+  background: rgb(var(--surface));
+  border: 2px solid rgb(var(--outline));
+}
+.connect-lead,
+.connect-note,
+.connect-message {
+  margin: 0;
+  line-height: 1.7;
+}
+.connect-lead {
+  text-align: center;
+  text-wrap: balance;
+}
+.connect-steps {
+  display: grid;
+  gap: 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.connect-steps > li {
+  position: relative;
+  padding-left: 44px;
+  line-height: 30px;
+  font-weight: 700;
+  counter-increment: step;
+}
+.connect-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  width: 30px;
+  height: 30px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 50%;
+  background: var(--yellow);
+  color: var(--on-sticker);
+  line-height: 26px;
+  text-align: center;
+}
+.connect-steps small {
+  display: block;
+  color: rgb(var(--muted));
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.connect-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius);
+  background: rgb(var(--surface-2));
+  line-height: 1.4;
+}
+.connect-account i {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 50%;
+  background: var(--pink);
+  color: var(--on-sticker);
+  font-style: normal;
+  line-height: 28px;
+  text-align: center;
+}
+.connect-account strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connect-steps form {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+/* 一个真正的输入框盖在六个格子上，粘贴、退格和读屏都按普通输入框工作 */
+.connect-code {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.connect-code input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: text;
+  font-size: 16px;
+}
+.connect-code b {
+  height: 56px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 12px;
+  background: rgb(var(--surface-2));
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+  line-height: 52px;
+  text-align: center;
+}
+.connect-code input:focus ~ .is-next {
+  outline: 3px solid rgb(var(--brand));
+  outline-offset: 1px;
+}
+.connect-code.is-wrong b {
+  background: var(--pink-soft);
+}
+.connect-message {
+  min-height: 24px;
+  color: var(--danger);
+  font-weight: 700;
+}
+.connect-note {
+  padding-top: 16px;
+  border-top: 2px dashed rgb(var(--outline) / 0.25);
+  color: rgb(var(--muted));
+  font-size: 13px;
+}
+.connect-note strong {
+  display: block;
+  color: rgb(var(--ink));
+}
+@media (max-width: 480px) {
+  .connect-card {
+    padding: 22px 18px;
+  }
+  .connect-code {
+    gap: 5px;
+  }
+  .connect-code b {
+    height: 48px;
+    font-size: 24px;
+    line-height: 44px;
+  }
+}

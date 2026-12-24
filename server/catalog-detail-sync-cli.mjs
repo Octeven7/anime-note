@@ -41,7 +41,7 @@ try {
   } else {
     state = db;
   }
-  const client = new BangumiClient({ intervalMs, pipeline: workers > 1 });
+  const client = new BangumiClient({ intervalMs, pipeline: workers > 1, retryCatalogReads: refreshMs !== null, onReadRetry: reason=>console.log(JSON.stringify({catalogReadRetry:reason})) });
   const startedAt = Date.now();
   const result = values.status
     ? detailSyncStatus(db, state, Date.now(), refreshMs)

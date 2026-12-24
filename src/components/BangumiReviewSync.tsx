@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SyncNotice } from './SyncNotice';
 import { api } from '../lib/api';
 import { Button } from './ui/button';
 import { useAccount } from './Account';
@@ -7,6 +8,7 @@ type Preview = {
   token: string;
   username: string;
   targetPrivate: boolean;
+  missing: boolean;
   existing: string;
   body: string;
   allowed: boolean;
@@ -16,22 +18,22 @@ export function BangumiReviewSync({ noteId }: { noteId: string }) {
   const account = useAccount();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [requestId, setRequestId] = useState('');
   const [error, setError] = useState('');
   const path = `/api/me/bangumi/reviews/${noteId}`;
   async function submit(plan?: Preview) {
     setBusy(true);
-    setMessage('');
+    setRequestId('');
     setError('');
     setPreview(null);
     try {
       if (plan) {
-        const result = await api<{ message: string }>(path, {
+        const result = await api<{ requestId: string }>(path, {
           method: 'POST',
           body: { token: plan.token },
           accountId: account.accountId,
         });
-        setMessage(result.message);
+        setRequestId(result.requestId);
       } else setPreview(await api<Preview>(path, { accountId: account.accountId }));
     } catch (e) {
       setError((e as Error).message);
@@ -52,12 +54,15 @@ export function BangumiReviewSync({ noteId }: { noteId: string }) {
           {error}
         </p>
       )}
-      {message && <p role="status">{message}</p>}
+      {requestId && (
+        <SyncNotice key={requestId} label="总评" path={`/api/me/bangumi/writes/${requestId}`} />
+      )}
       {preview && (
         <>
           <p>
             目标账号 @{preview.username} · {preview.targetPrivate ? '仅自己可见' : '公开收藏'}
           </p>
+          {preview.missing && <p>确认后将先在 Bangumi 创建私密收藏。</p>}
           <dl>
             {preview.existing && (
               <div>

@@ -82,8 +82,6 @@ export function openDatabase(
           ),
         );
         backfillTitleKeys(db);
-        const keys = customTitleKeys(db);
-        if (keys) refreshCustomTitleKeys(db, keys);
         return 20;
       });
     } catch (error) {
@@ -91,7 +89,7 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version === 20 || version === 21) {
+  if (version >= 20 && version <= 30) {
     try {
       version = transaction(db, () => {
         if (applied() === 20)
@@ -102,6 +100,41 @@ export function openDatabase(
           db.exec(
             readFileSync(new URL('./migrations/022_account_email.sql', import.meta.url), 'utf8'),
           );
+        if (applied() === 22)
+          db.exec(
+            readFileSync(new URL('./migrations/023_collection_sync.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 23)
+          db.exec(
+            readFileSync(new URL('./migrations/024_collection_queue.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 24)
+          db.exec(
+            readFileSync(new URL('./migrations/025_bangumi_writes.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 25)
+          db.exec(
+            readFileSync(new URL('./migrations/026_operations.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 26)
+          db.exec(
+            readFileSync(new URL('./migrations/027_restore_sync.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 27)
+          db.exec(
+            readFileSync(
+              new URL('./migrations/028_operation_details.sql', import.meta.url),
+              'utf8',
+            ),
+          );
+        if (applied() === 28)
+          db.exec(readFileSync(new URL('./migrations/029_messages.sql', import.meta.url), 'utf8'));
+        if (applied() === 29)
+          db.exec(
+            readFileSync(new URL('./migrations/030_removed_releases.sql', import.meta.url), 'utf8'),
+          );
+        if (applied() === 30)
+          db.exec(readFileSync(new URL('./migrations/031_series.sql', import.meta.url), 'utf8'));
         return applied();
       });
     } catch (error) {
@@ -109,7 +142,73 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 22) {
+  if (version === 31) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 31)
+          db.exec(
+            readFileSync(new URL('./migrations/032_series_admin.sql', import.meta.url), 'utf8'),
+          );
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version === 32) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 32)
+          db.exec(readFileSync(new URL('./migrations/033_handbooks.sql', import.meta.url), 'utf8'));
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version === 33) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 33)
+          db.exec(readFileSync(new URL('./migrations/034_desktop.sql', import.meta.url), 'utf8'));
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version === 34) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 34)
+          db.exec(
+            readFileSync(new URL('./migrations/035_search_terms.sql', import.meta.url), 'utf8'),
+          );
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version === 35) {
+    try {
+      version = transaction(db, () => {
+        if (applied() === 35)
+          db.exec(
+            readFileSync(new URL('./migrations/036_feedback_reports.sql', import.meta.url), 'utf8'),
+          );
+        return applied();
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (version !== 36) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
   }

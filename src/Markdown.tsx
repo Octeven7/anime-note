@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { peelTape } from './motion/extras';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
@@ -59,6 +60,11 @@ function remarkNotebook() {
 
 export function SpoilerText({ children }: { children: React.ReactNode }) {
   const [revealed, setRevealed] = useState(false);
+  const text = useRef<HTMLSpanElement>(null);
+  const toggle = () => {
+    peelTape(text.current, !revealed);
+    setRevealed(!revealed);
+  };
   return (
     <span
       className={`spoiler-inline ${revealed ? 'revealed' : 'covered'}`}
@@ -66,16 +72,16 @@ export function SpoilerText({ children }: { children: React.ReactNode }) {
       tabIndex={0}
       aria-label={revealed ? '隐藏剧透文字' : '显示剧透文字'}
       aria-pressed={revealed}
-      onClick={() => setRevealed((value) => !value)}
+      onClick={toggle}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           event.stopPropagation();
-          setRevealed((value) => !value);
+          toggle();
         }
       }}
     >
-      <span aria-hidden={!revealed} inert={!revealed}>
+      <span ref={text} aria-hidden={!revealed} inert={!revealed}>
         {children}
       </span>
     </span>
@@ -103,7 +109,12 @@ export function NoteBody({ body }: { body: string }) {
             {
               ...defaultSchema,
               tagNames: [...defaultSchema.tagNames!, 'u'],
-              attributes: { ...defaultSchema.attributes, span: ['dataSpoiler'] },
+              attributes: {
+                ...defaultSchema.attributes,
+                // 笔记里的链接和图片也不带悬停小方框
+                '*': defaultSchema.attributes!['*'].filter((name) => name !== 'title'),
+                span: ['dataSpoiler'],
+              },
             },
           ],
         ]}

@@ -1,4 +1,7 @@
-import { useState } from 'react';
+import { SeriesGuide } from './SeriesGuide';
+import { Avatar } from './Avatar';
+import { useEffect, useRef, useState } from 'react';
+import { SyncNotice } from './components/SyncNotice';
 import {
   PenLine,
   Check,
@@ -14,12 +17,27 @@ import {
 } from 'lucide-react';
 import { api, useRemote, formatDate, isApiCode } from './lib/api';
 import { Button } from './components/ui/button';
-import { Poster, Feel, Empty, ErrorNotice, Skeleton } from './components/common';
+import { Poster, Feel, Empty, ErrorNotice, DetailSkeleton } from './components/common';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
 import { FeelingCurve, type EpisodeSummary } from './components/FeelingCurve';
+import { CurveRecord } from './components/CurveRecord';
+import { FinishCard } from './components/FinishCard';
+import {
+  celebrated,
+  finalEpisode,
+  justFinished,
+  setCelebrated,
+  type FinalState,
+} from './lib/finished';
+import { afterDialog } from './motion/dialogs';
+import { flyToShelf } from './motion/extras';
+import { Roll } from './motion/hooks';
+import { logoMood, shake, stampOn } from './motion/moods';
 import { ImpressionReplies } from './components/ImpressionReplies';
+import { FeedbackDialog } from './components/Inbox';
+import type {ReportTarget} from './lib/messages';
 import { useAccount, usePersonalScope } from './components/Account';
 import { useBangumiConnection } from './components/BangumiConnection';
 import { StatusMenu } from './components/Dropdown';
@@ -27,7 +45,7 @@ import { ShareCardFeature, shareCardsEnabled } from './components/ShareCardFeatu
 import { profileUrl } from './lib/community';
 import { useSubject } from './lib/useSubject';
 import { cleanTags } from './components/tags';
-import type { Subject, Episode, Note, Progress, Impression, Page } from './types';
+import type { Subject, Episode, Feeling, Note, Progress, Impression, Page } from './types';
 
 const refreshLabels = {
   all: '全部资料',
@@ -80,11 +98,13 @@ export default function Detail({
   id: string;
   revision: number;
   onChanged: () => void;
-  onRecord: (s: Subject, e?: Episode, n?: Note) => void;
+  onRecord: (s: Subject, e?: Episode, n?: Note, f?: Feeling) => void;
   onEdit: (n: Note) => void;
 }) {
   const account = useAccount();
   const scope = usePersonalScope();
+  const [preview, setPreview] = useState<Feeling | null>(null),
+    [cheering, setCheering] = useState(false);
   const [tab, setTab] = useState<Tab>('summary'),
     [extras, setExtras] = useState(false),
     [visible, setVisible] = useState(50),
@@ -134,23 +154,72 @@ export default function Detail({
   const selected = mainEpisodes.find((e) => e.id === selectedId);
   const personalWrite = { accountId: account.accountId };
 
+  // 快速记录对着哪一话：选中的那话；没选时接着上次的观感往后记，跳过的不回头问；
+  // 记到最后一话之后，补没看的，都看了就停在最后一话
+  const lastRated = mainEpisodes.reduce((at, e, i) => (summary.get(e.id)?.feeling ? i : at), -1);
+  const rateEpisode =
+    selected ||
+    (lastRated >= 0 ? mainEpisodes[lastRated + 1] : undefined) ||
+    next ||
+    mainEpisodes.at(-1);
+
+  // 看完一部只庆祝一次：标记或记录最后一话，或把状态改成「看完」，谁先到谁触发
+  const final = s && personal.data ? finalEpisode(s, mainEpisodes) : null;
+  const finalWatched = !!final && watched.has(final.id),
+    finalNotes = (final && summary.get(final.id)?.noteCount) || 0;
+  const lastFinal = useRef<FinalState | null>(null);
+  const cancelCheer = useRef(() => {});
+  function cheer() {
+    if (celebrated(account.accountId, id)) return;
+    setCelebrated(account.accountId, id, true);
+    cancelCheer.current();
+    cancelCheer.current = afterDialog(() => setCheering(true));
+  }
+  useEffect(() => () => cancelCheer.current(), []);
+  useEffect(() => {
+    if (!final || personal.loading) return;
+    const before = lastFinal.current,
+      now = { watched: finalWatched, notes: finalNotes };
+    lastFinal.current = now;
+    if (collectionStatus === 'done') return;
+    // 取消最后一话的已看，下次看完再庆祝
+    if ((before?.watched && !now.watched) || (!now.watched && !now.notes)) {
+      setCelebrated(account.accountId, id, false);
+      setCheering(false);
+    } else if (justFinished(before, now)) cheer();
+  }, [final?.id, finalWatched, finalNotes, collectionStatus, personal.loading]);
+
+  const [collectionRequest, setCollectionRequest] = useState<string>();
   async function setStatus(status: string | null) {
+    setCollectionRequest(undefined);
     setBusy(true);
     setMessage('');
     try {
-      await api(`/api/me/subjects/${id}/collection`, {
-        method: 'PUT',
-        body: { status },
-        ...personalWrite,
-      });
+      const saved = await api<{ bangumiSync?: { requestId?: string; message: string } }>(
+        `/api/me/subjects/${id}/collection`,
+        {
+          method: 'PUT',
+          body: { status },
+          ...personalWrite,
+        },
+      );
+      if (saved.bangumiSync?.requestId) setCollectionRequest(saved.bangumiSync.requestId);
+      else if (saved.bangumiSync) setMessage(saved.bangumiSync.message);
+      logoMood('nod');
+      if (status && !collectionStatus) flyToShelf(document.querySelector('.detail-poster .poster'));
+      if (status === 'done' && collectionStatus !== 'done') cheer();
+      // 从「看完」改回来，下次看完再庆祝
+      if (status !== 'done' && collectionStatus === 'done')
+        setCelebrated(account.accountId, id, false);
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);
+      logoMood('bad');
     } finally {
       setBusy(false);
     }
   }
-  async function toggle(ep: Episode) {
+  async function toggle(ep: Episode, button: HTMLElement) {
     if (watchBusy) return;
     setWatchBusy(ep.id);
     setMessage('');
@@ -161,9 +230,15 @@ export default function Detail({
         ...personalWrite,
       });
       if (saved.bangumiSync) setMessage(saved.bangumiSync.message);
+      if (!watched.has(ep.id)) {
+        stampOn(button);
+        setTimeout(() => logoMood('nod'), 140);
+      }
       onChanged();
     } catch (e) {
       setMessage((e as Error).message);
+      logoMood('bad');
+      shake(button);
     } finally {
       setWatchBusy(null);
     }
@@ -210,7 +285,7 @@ export default function Detail({
     }
   }
 
-  if (detail.loading) return <Skeleton />;
+  if (detail.loading) return <DetailSkeleton subjectId={id} />;
   if (detail.error) return <ErrorNotice message={detail.error} retry={detail.reload} />;
   if (!s) return null;
   if (s.restricted)
@@ -251,7 +326,13 @@ export default function Detail({
       <section className="detail-hero pass">
         <div className="detail-poster">
           <span className="tape" aria-hidden="true" />
-          <Poster url={s.image_url} bangumiId={s.bangumi_id} title={s.name_cn || s.name} priority />
+          <Poster
+            url={s.image_url}
+            bangumiId={s.bangumi_id}
+            subjectId={s.id}
+            title={s.name_cn || s.name}
+            priority
+          />
         </div>
         <div className="detail-info">
           <div className="detail-headline">
@@ -260,9 +341,7 @@ export default function Detail({
               <span className="sticker sticker-square chip-plain">{s.platform || '动画'}</span>
               {studio && <span className="sticker sticker-square chip-plain">{studio}</span>}
             </div>
-            <h1 className="detail-title" title={s.name_cn || s.name}>
-              {s.name_cn || s.name}
-            </h1>
+            <h1 className="detail-title">{s.name_cn || s.name}</h1>
             {s.name_cn && <p className="detail-original">{s.name}</p>}
             <p className="detail-meta">
               {s.air_date || '日期待定'} 首播 ·{' '}
@@ -293,7 +372,13 @@ export default function Detail({
               onClick={() => onRecord(s, next || mainEpisodes[mainEpisodes.length - 1])}
             >
               <PenLine size={17} />
-              {next ? `记录第 ${next.sort} 话` : '记录本集'}
+              {next ? (
+                <span>
+                  记录第 <Roll value={next.sort} ready={!!personal.data} /> 话
+                </span>
+              ) : (
+                '记录本集'
+              )}
             </Button>
             <Button variant="outline" disabled={signedOut} onClick={() => onRecord(s)}>
               写总评
@@ -339,9 +424,13 @@ export default function Detail({
               <div className="side-row">
                 <span className="side-label">
                   我的进度
-                  {collectionStatus
-                    ? ` · 已看 ${watchedCount} / ${s.totalEpisodes || mainEpisodes.length || '?'}`
-                    : ''}
+                  {collectionStatus && (
+                    <>
+                      {' · 已看 '}
+                      <Roll value={watchedCount} />
+                      {` / ${s.totalEpisodes || mainEpisodes.length || '?'}`}
+                    </>
+                  )}
                 </span>
                 {progress?.collection ? (
                   <StatusMenu
@@ -377,6 +466,12 @@ export default function Detail({
         </aside>
       </section>
 
+      {collectionRequest && (
+        <SyncNotice
+          key={collectionRequest}
+          path={`/api/me/subjects/${id}/collection?requestId=${encodeURIComponent(collectionRequest)}`}
+        />
+      )}
       {message && (
         <p className="inline-notice" role="alert">
           {message}
@@ -384,18 +479,21 @@ export default function Detail({
       )}
       {personal.error && <ErrorNotice message={personal.error} retry={personal.reload} />}
 
-      <nav className="segmented detail-tabs" aria-label="作品内容">
-        {TABS.map(([key, label]) => (
-          <button
-            type="button"
-            key={key}
-            aria-current={tab === key ? 'page' : undefined}
-            onClick={() => setTab(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
+      <div className="detail-tabs-row pass">
+        <nav className="segmented detail-tabs" aria-label="作品内容">
+          {TABS.map(([key, label]) => (
+            <button
+              type="button"
+              key={key}
+              aria-current={tab === key ? 'page' : undefined}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <SeriesGuide id={id} title={s.name_cn || s.name} original={s.name} />
+      </div>
 
       {tab === 'summary' && (
         <div className="detail-tab enter pass" key="summary">
@@ -422,8 +520,22 @@ export default function Detail({
                 watched={watched}
                 nextId={next?.id}
                 selectedId={selectedId}
+                preview={
+                  preview && rateEpisode ? { episodeId: rateEpisode.id, feeling: preview } : null
+                }
                 onSelect={(ep) => setSelectedId((cur) => (cur === ep.id ? undefined : ep.id))}
               />
+              {rateEpisode && personal.data && (
+                <CurveRecord
+                  subjectId={id}
+                  episode={rateEpisode}
+                  seen={watched.has(rateEpisode.id)}
+                  rated={!!summary.get(rateEpisode.id)?.feeling}
+                  onPreview={setPreview}
+                  onSaved={onChanged}
+                  onMore={(f) => onRecord(s, rateEpisode, undefined, f ?? undefined)}
+                />
+              )}
               {selected && (
                 <div className="episode-peek drop-in">
                   <div className="episode-peek-head">
@@ -455,7 +567,7 @@ export default function Detail({
               {s.summary ? (
                 <div className="summary-copy">{s.summary}</div>
               ) : (
-                <Empty title="暂时没有简介" description="先从第一集认识这个故事吧。" />
+                <Empty title="暂时没有简介" />
               )}
               {!!s.infobox?.length && (
                 <details className="infobox">
@@ -504,11 +616,7 @@ export default function Detail({
           <div className="section-top">
             <h2 className="section-heading">章节</h2>
             {!!watchedCount && bangumi.data?.connection?.syncWatched && (
-              <Button
-                variant="outline"
-                disabled={!!watchBusy}
-                onClick={() => void syncWatched()}
-              >
+              <Button variant="outline" disabled={!!watchBusy} onClick={() => void syncWatched()}>
                 {watchBusy === 'bangumi-sync' ? '同步中…' : '同步已看进度到 Bangumi'}
               </Button>
             )}
@@ -535,7 +643,7 @@ export default function Detail({
                     aria-label={`第 ${ep.sort} 话${seen ? '已看，点击标为未看' : '标为已看'}`}
                     aria-pressed={seen}
                     disabled={signedOut || !!watchBusy || personal.loading || !!personal.error}
-                    onClick={() => void toggle(ep)}
+                    onClick={(e) => void toggle(ep, e.currentTarget)}
                   >
                     {seen && <Check size={16} strokeWidth={3} />}
                   </button>
@@ -584,7 +692,6 @@ export default function Detail({
               显示更多章节
             </Button>
           )}
-          <p className="footnote">手动标为“未看”优先于笔记自动补齐。感想不必每集都有。</p>
         </section>
       )}
 
@@ -643,6 +750,16 @@ export default function Detail({
         </section>
       )}
 
+      {cheering && (
+        <FinishCard
+          title={s.name_cn || s.name}
+          ask={collectionStatus !== 'done'}
+          busy={busy}
+          onDone={() => void setStatus('done')}
+          onClose={() => setCheering(false)}
+        />
+      )}
+
       <Discussion subjectId={id} episodes={s.episodes || []} revision={revision} />
 
       <footer className="source-footer">
@@ -693,6 +810,7 @@ function Discussion({
   revision: number;
 }) {
   const account = useAccount();
+  const [report,setReport]=useState<ReportTarget>();
   const [page, setPage] = useState(1),
     [filter, setFilter] = useState<'all' | 'overall' | 'episode' | 'following'>('all'),
     [revealed, setRevealed] = useState<Record<string, Impression>>({}),
@@ -765,6 +883,7 @@ function Discussion({
   if ((remote.data as { disabled?: boolean } | null)?.disabled) return null;
   return (
     <section className="discussion">
+      {report&&<FeedbackDialog target={report} onClose={()=>setReport(undefined)}/>}
       <div className="section-top">
         <h2 className="section-heading">作品感想区</h2>
         <span className="choice-row compact">
@@ -798,7 +917,7 @@ function Discussion({
               <article className="impression card" key={row.noteId}>
                 <header className="impression-head">
                   <span className="avatar small" aria-hidden="true">
-                    {row.author?.[0] || '?'}
+                    <Avatar id={row.authorId} name={row.author} />
                   </span>
                   <span className="impression-meta">
                     {community && row.authorId ? (
@@ -883,6 +1002,8 @@ function Discussion({
                       <MessageCircle size={16} aria-hidden="true" />
                       {row.replyCount || 0}
                     </button>
+                    {account.user&&row.visibility==='public'&&row.authorId!==account.user.id&&
+                      <button type="button" aria-label="举报感想" onClick={()=>setReport({noteId:row.noteId,version:row.version})}>举报</button>}
                   </footer>
                 )}
                 {community && openReplies[row.noteId] && (
@@ -890,6 +1011,7 @@ function Discussion({
                     key={`${row.noteId}:${row.version}:${row.hidden ? 'covered' : 'open'}`}
                     noteId={row.noteId}
                     noteAuthorId={row.authorId}
+                    onReport={row.visibility==='public'?(replyId)=>setReport({noteId:row.noteId,version:row.version,replyId}):undefined}
                     includeSpoilers={!!row.spoiler && !row.hidden}
                     onChanged={remote.reload}
                     onUnavailable={(message) => closeReplies(row.noteId, message)}

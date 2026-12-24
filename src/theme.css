@@ -329,7 +329,7 @@ textarea::placeholder {
   .main-nav {
     flex: 0 0 auto;
   }
-  .main-nav button {
+  .main-nav button:not(.companion-download) {
     display: none;
   }
   .main-nav .companion-download {
@@ -339,6 +339,13 @@ textarea::placeholder {
   }
   .header-inner {
     padding: 10px 16px;
+    gap: 8px;
+  }
+  /* 手机顶栏放不下五个按钮；使用引导在页脚和「设置 → 网页设置」里仍可打开。 */
+  .header-help {
+    display: none;
+  }
+  .header-tools {
     gap: 8px;
   }
   .wordmark {
@@ -530,15 +537,6 @@ textarea::placeholder {
     opacity: 1;
   }
 }
-@keyframes poster-float {
-  0%,
-  100% {
-    transform: rotate(-3deg) translateY(0);
-  }
-  50% {
-    transform: rotate(-2deg) translateY(-8px);
-  }
-}
 @keyframes next-pulse {
   0%,
   100% {
@@ -546,14 +544,6 @@ textarea::placeholder {
   }
   60% {
     box-shadow: 0 0 0 10px rgb(var(--brand) / 0);
-  }
-}
-@keyframes line-draw {
-  from {
-    stroke-dashoffset: 1200;
-  }
-  to {
-    stroke-dashoffset: 0;
   }
 }
 .enter {
@@ -724,4 +714,19 @@ a.avatar {
   flex: none;
   border: 2px solid rgb(var(--outline));
   border-radius: 50%;
+}
+@media (max-width: 400px) {
+  .header-inner {
+    padding-inline: 12px;
+  }
+  .header-tools {
+    gap: 6px;
+  }
+  .header-tools .icon-button,
+  .main-nav .companion-download {
+    min-width: 40px;
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
 }

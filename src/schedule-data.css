@@ -105,10 +105,16 @@
   display: flex;
   gap: 16px;
   padding: 14px;
-  animation: pop-in 0.35s var(--ease-out) both;
+  animation: card-settle 0.35s var(--ease-out) both;
   transition:
     transform 0.25s,
     box-shadow 0.25s;
+}
+/* 只位移不变透明，占位海报换成真卡片时不会闪空 */
+@keyframes card-settle {
+  from {
+    transform: translateY(8px);
+  }
 }
 .airing-card:hover {
   transform: translateY(-4px);
@@ -275,40 +281,13 @@
 }
 
 /* ===== 数据 ===== */
-.stat-tiles {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-}
-.stat-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 18px 22px;
-}
-.stat-tile strong {
-  font-family: var(--font-display);
-  font-weight: 400;
-  font-size: 40px;
-  line-height: 1.15;
-}
-.tile-yellow {
-  background: var(--yellow-soft);
-  color: var(--on-sticker);
-}
-.tile-yellow .side-label,
-.tile-yellow .side-sub {
-  color: #4a5078;
-}
+
 .data-section {
   display: flex;
   flex-direction: column;
   gap: 14px;
   padding: 22px 26px;
   border-radius: var(--radius-xl);
-}
-.data-section.paper {
-  background: var(--paper);
 }
 .data-section .section-heading {
   display: inline-flex;
@@ -318,19 +297,6 @@
 
 .bangumi-import {
   overflow-wrap: anywhere;
-}
-/* Bangumi 板块：账号绑定与导入收藏合在一张卡片里，用虚线分成两段 */
-.bangumi-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding-top: 18px;
-  border-top: 2px dashed rgb(var(--line));
-}
-.bangumi-block-title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 900;
 }
 .bangumi-import-form {
   display: flex;
@@ -405,34 +371,13 @@
   margin: 2px 0 0;
   white-space: pre-wrap;
 }
-.account-card {
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-}
-.password-toggle,
-.password-form {
-  flex-basis: 100%;
-  padding-top: 14px;
-  border-top: 2px dashed rgb(var(--line));
-}
-.password-toggle {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
 .password-form {
   display: grid;
   gap: 12px;
   max-width: 440px;
 }
-.danger-toggle {
-  flex-basis: 100%;
-}
 .danger-link {
   color: var(--danger);
-  padding-left: 0;
 }
 .danger-note {
   margin: 0;
@@ -450,14 +395,6 @@
 [data-theme='dark'] .button-danger {
   color: #1f2340;
 }
-.pref-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
-  border-bottom: 2px dashed rgb(var(--line));
-}
 .pref-text {
   display: flex;
   flex-direction: column;
@@ -470,37 +407,9 @@
   gap: 6px;
   align-self: flex-start;
 }
-.following-list h3 {
-  margin: 4px 0 8px;
-  font-size: 17px;
-}
-.following-list ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.following-list li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.following-list li a {
-  flex: 1;
-  min-width: 0;
-  font-weight: 700;
-  color: rgb(var(--ink));
-}
 .password-actions {
   display: flex;
   gap: 8px;
-}
-.account-text {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
 }
 .stepper.small {
   align-items: center;
@@ -759,12 +668,6 @@
   .airing-poster {
     width: 76px;
   }
-  .stat-tiles {
-    grid-template-columns: 1fr;
-  }
-  .stat-tile strong {
-    font-size: 32px;
-  }
   .data-section {
     padding: 16px;
   }
@@ -896,9 +799,6 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-.recovery-email strong {
-  overflow-wrap: anywhere;
 }
 
 /* ---------- 通知铃铛与通知页 ---------- */

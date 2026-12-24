@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync } from 'fflate';
+import { reportCheck } from './script-results.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const publicDir = join(root, 'public');
@@ -62,11 +63,15 @@ function packageCompanion(mode, port) {
     writeFileSync(output, zipSync(sorted, { mtime: new Date(2000, 0, 1) }));
   }
   const packed = unzipSync(readFileSync(output));
+  if (JSON.parse(Buffer.from(packed['manifest.json']).toString('utf8')).version !== version)
+    throw Error('Wrong plugin version');
+  reportCheck('manifest-version');
   if (
     Object.keys(files).length !== Object.keys(packed).length ||
     Object.entries(files).some(([name, bytes]) => !packed[name] || !bytes.equals(packed[name]))
   )
     throw Error('Companion ZIP differs from source: ' + output);
+  reportCheck('source-bytes');
   console.log('Verified', output);
 }
 

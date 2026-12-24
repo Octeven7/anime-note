@@ -1,6 +1,15 @@
+import { transaction } from './database.mjs';
 import { createServer } from 'node:http';
-import { importCompanion, companionImages } from './companion.mjs';
-import { searchCatalog, searchCompanionCatalog, listCatalogTags, getSubject, storeBundle, InputError } from './catalog.mjs';
+import { importCompanion, companionImages, companionBatchBytes } from './companion.mjs';
+import { desktopService } from './desktop.mjs';
+import {
+  searchCatalog,
+  searchCompanionCatalog,
+  listCatalogTags,
+  getSubject,
+  storeBundle,
+  InputError,
+} from './catalog.mjs';
 import { UpstreamError } from './bangumi.mjs';
 import { bangumiImportService } from './bangumi-import.mjs';
 import { bangumiCallbackPath, bangumiConnectionService } from './bangumi-connection.mjs';
@@ -28,7 +37,9 @@ import {
   ratingHistory,
   addRating,
 } from './personal.mjs';
-import { exportPersonal, restorePersonal } from './backup.mjs';
+import { exportPersonal } from './backup.mjs';
+import { restoreUpload, restoreQueue } from './restore.mjs';
+import { restoreParts } from './restore-parts.mjs';
 import { autoBackup } from './auto-backup.mjs';
 import { calendarService } from './calendar.mjs';
 import { posterService, posterTiming } from './posters.mjs';
@@ -37,6 +48,7 @@ import { completeRuntimeConfig, hostIsAllowed, originIsAllowed } from './config.
 import {
   createAuthService,
   requestSessionToken,
+  requestSource,
   issueInvite,
   listInvites,
   revokeUnusedInvite,
@@ -45,6 +57,12 @@ import { shareCardData } from './share-card.mjs';
 import { accountEmailService } from './auth-email.mjs';
 import * as community from './community.mjs';
 
+import { monitor, avatarPng, restrict } from './operations.mjs';
+import { series, overrideSeries } from './series.mjs';
+import * as seriesAdmin from './series-admin.mjs';
+import * as handbooks from './handbooks.mjs';
+import * as searchTerms from './search-terms.mjs';
+import * as messages from './messages.mjs';
 const MAX_BODY = 4096;
 const AUTH_BODY = 16 * 1024;
 const AUTH_ERROR_CODES = new Set([
@@ -68,21 +86,51 @@ const AUTH_ERROR_CODES = new Set([
   'RATE_LIMITED',
   'HOST_FORBIDDEN',
   'IMPORT_PREVIEW_STALE',
+  'BGM_USER_MISSING',
+  'BGM_PAGE_MISSING',
+  'BGM_LINK_MISSING',
+  'BGM_THROTTLED',
+  'IMPORT_BUSY',
+  'IMPORT_CAPACITY',
   'EPISODE_ALREADY_WATCHED',
 ]);
 
-async function readJson(req, limit = 512 * 1024) {
+// Ordinary JSON must arrive within 15 seconds. A capture batch or backup can be
+// 13-17 MB, which takes over a minute on a slow uplink.
+const BODY_TIMEOUT = 15_000;
+export const LARGE_BODY_TIMEOUT = 5 * 60_000;
+export async function readJson(
+  req,
+  limit = 512 * 1024,
+  timeout = limit > 1024 * 1024 ? LARGE_BODY_TIMEOUT : BODY_TIMEOUT,
+) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json')
     throw new InputError('需要 application/json');
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    bytes += chunk.length;
-    if (bytes > limit) {
-      req.resume();
-      throw new ServiceError(413, '请求体过大', 'PAYLOAD_TOO_LARGE');
+  const iterator = req.iterator({ destroyOnReturn: false });
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new ServiceError(408, '上传超时，请检查网络后重试', 'REQUEST_TIMEOUT')),
+      timeout,
+    );
+  });
+  try {
+    while (true) {
+      const next = iterator.next();
+      next.catch(() => {});
+      const { done, value: chunk } = await Promise.race([next, late]);
+      if (done) break;
+      bytes += chunk.length;
+      if (bytes > limit) {
+        req.resume();
+        throw new ServiceError(413, '请求体过大', 'PAYLOAD_TOO_LARGE');
+      }
+      chunks.push(chunk);
     }
-    chunks.push(chunk);
+  } finally {
+    clearTimeout(timer);
   }
   try {
     return JSON.parse(
@@ -110,8 +158,11 @@ export function createApp({
   authOptions,
   bangumiOptions,
   emailOptions,
+  releaseNotes,
 }) {
   const runtime = completeRuntimeConfig(config);
+  const desktop = desktopService(db, runtime.mode);
+  const ops = runtime.mode === 'invite' ? monitor(db) : null;
   const auth = createAuthService(db, { ...authOptions, config: runtime });
   const accountEmail = accountEmailService(db, auth, emailOptions);
   const communityEnabled = runtime.mode === 'invite' && runtime.communityEnabled;
@@ -124,12 +175,36 @@ export function createApp({
   const calendar = calendarService(db, client);
   const bangumiConnection = bangumiConnectionService(db, {
     ...bangumiOptions,
+    onWatched: ops?.onWatched,
+    onDelivery: ops?.onDelivery,
     origin: runtime.appOrigin,
   });
+  const restores = restoreQueue(db, bangumiConnection);
+  const parts = restoreParts();
   const bangumiImport = bangumiImportService(db, client, bangumiConnection);
   const poster = posterService(db, posterOptions);
+  try {
+    messages.syncReleaseNotes(db, releaseNotes ?? messages.loadReleaseNotes());
+  } catch (error) {
+    console.error(`Release notes skipped: ${error.message}`);
+  }
   let cleanupTimer;
   const send = (res, status, data, headers = {}) => {
+    if (status >= 400) {
+      if (data?.code === 'AUTH_REQUIRED')
+        res.operationCode = requestSessionToken(res.req, runtime)
+          ? 'SESSION_INVALID'
+          : 'SESSION_MISSING';
+      res.operationCode ??= AUTH_ERROR_CODES.has(data?.code)
+        ? data.code
+        : {
+            413: 'PAYLOAD_TOO_LARGE',
+            405: 'METHOD_NOT_ALLOWED',
+            500: 'INTERNAL_ERROR',
+            502: 'UPSTREAM_ERROR',
+          }[status];
+      if (Number.isInteger(data?.upstreamStatus)) res.operationUpstream = data.upstreamStatus;
+    }
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
@@ -174,7 +249,12 @@ export function createApp({
       throw new ServiceError(400, '缺少当前用户标识', 'EXPECTED_USER_REQUIRED');
     if (expected !== session.user.id)
       throw new ServiceError(409, '账号已切换，请重新检查会话', 'ACCOUNT_CHANGED');
-    return { userId: session.user.id, mode: 'invite', token: requestSessionToken(req, runtime) };
+    return {
+      userId: session.user.id,
+      mode: 'invite',
+      token: requestSessionToken(req, runtime),
+      sessionId: session.sessionId,
+    };
   }
   function revalidatePersonal(req, context) {
     if (context.mode === 'local') return;
@@ -242,7 +322,9 @@ export function createApp({
   }
 
   const server = createServer(
-    { requestTimeout: 15000, headersTimeout: 10000 },
+    // Node only has one whole-request limit, checked every 30 seconds. It used to cut
+    // slow capture uploads at random; readJson now enforces the limit per route.
+    { requestTimeout: LARGE_BODY_TIMEOUT + 30_000, headersTimeout: 10000 },
     async (req, res) => {
       try {
         const host = req.headers.host;
@@ -273,6 +355,34 @@ export function createApp({
           return;
         }
         const url = new URL(req.url, `http://${host}`);
+        const identify = ops?.observe(req, res, url.pathname);
+        const device = url.pathname.match(
+          /^\/api\/desktop\/(start|state|upload|status|disconnect)$/,
+        );
+        if (device && req.method === 'POST') {
+          res.setHeader('Cache-Control', 'no-store');
+          if (
+            device[1] === 'upload' &&
+            !desktop.request('state', req.headers.authorization, {}).connected
+          )
+            throw new ServiceError(401, '请先连接客户端');
+          const body = await readJson(req, device[1] === 'upload' ? companionBatchBytes : 4096);
+          send(res, 200, desktop.request(device[1], req.headers.authorization, body));
+          return;
+        }
+        const avatar = url.pathname.match(/^\/api\/avatars\/([a-zA-Z0-9_-]+)$/);
+        if (avatar && req.method === 'GET') {
+          const data = db
+            .prepare('SELECT png FROM avatars WHERE user_id=? AND hidden=0')
+            .get(avatar[1]);
+          res.writeHead(data ? 200 : 204, {
+            'Content-Type': 'image/png',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(data?.png);
+          return;
+        }
         if (req.method === 'GET' && url.pathname === bangumiCallbackPath) {
           const session = auth.sessionFromRequest(req);
           const token = requestSessionToken(req, runtime);
@@ -301,6 +411,7 @@ export function createApp({
             return;
           }
           const payload = auth.sessionResponse(req);
+          if (payload.user) identify?.(payload.user.id);
           send(res, 200, payload);
           return;
         }
@@ -319,13 +430,15 @@ export function createApp({
           const [, flow, action] = publicEmail;
           const body = await readJson(req, AUTH_BODY);
           if (action === 'request') {
-            if (flow === 'register') await accountEmail.requestRegistration(body);
-            else await accountEmail.requestReset(body);
+            if (flow === 'register')
+              await accountEmail.requestRegistration(body, requestSource(req));
+            else await accountEmail.requestReset(body, requestSource(req));
             send(res, 202, { accepted: true });
           } else if (flow === 'register') {
             const result = await accountEmail.confirmRegistration(
               body,
               requestSessionToken(req, runtime),
+              requestSource(req),
             );
             res.setHeader('Set-Cookie', auth.cookieFor(result.token));
             send(res, 201, { mode: 'invite', user: result.user });
@@ -350,8 +463,8 @@ export function createApp({
           const oldToken = requestSessionToken(req, runtime);
           const result =
             url.pathname === '/api/auth/redeem'
-              ? await auth.redeem(body, oldToken)
-              : await auth.login(body, oldToken);
+              ? await auth.redeem(body, oldToken, requestSource(req))
+              : await auth.login(body, oldToken, requestSource(req));
           res.setHeader('Set-Cookie', auth.cookieFor(result.token));
           send(res, url.pathname === '/api/auth/redeem' ? 201 : 200, {
             mode: 'invite',
@@ -368,6 +481,7 @@ export function createApp({
           object(body, []);
           if (runtime.mode === 'local') {
             const payload = auth.sessionResponse(req);
+            if (payload.user) identify?.(payload.user.id);
             send(res, 200, payload);
             return;
           }
@@ -459,6 +573,137 @@ export function createApp({
           me = personalContext(req, res);
           if (!me) return;
         }
+        if (me) identify?.(me.userId);
+        if (req.method === 'POST' && url.pathname === '/api/me/desktop/approve') {
+          const body = await readPersonalJson(req, me, 1024);
+          send(
+            res,
+            200,
+            desktop.approve(me.userId, auth.sessionFromRequest(req)?.sessionId ?? null, body),
+          );
+          return;
+        }
+        if (url.pathname === '/api/me/avatar' && req.method === 'POST') {
+          const body = await readPersonalJson(req, me, 70000);
+          object(body, ['rgb']);
+          if (body.rgb === null) db.prepare('DELETE FROM avatars WHERE user_id=?').run(me.userId);
+          else {
+            const png = avatarPng(body.rgb);
+            if (!png) throw new InputError('头像格式有误');
+            db.prepare('INSERT OR REPLACE INTO avatars(user_id,png,updated) VALUES(?,?,?)').run(
+              me.userId,
+              png,
+              Date.now(),
+            );
+          }
+          send(res, 200, { ok: true });
+          return;
+        }
+        if (url.pathname === '/api/me/series-feedback' && req.method === 'POST') {
+          const body = await readPersonalJson(req, me, 12 * 1024);
+          send(res, 201, seriesAdmin.feedback(db, me.userId, body));
+          return;
+        }
+        const book = url.pathname.match(/^\/api\/me\/admin\/handbooks(?:\/([a-z0-9-]+))?$/);
+        if (book) {
+          if (!requireAdmin(req, res)) return;
+          const key = book[1];
+          if (req.method === 'GET') {
+            const at = url.searchParams.get('version');
+            send(
+              res,
+              200,
+              key
+                ? handbooks.readBook(db, key, at === null ? undefined : Number(at))
+                : handbooks.books(db),
+            );
+          } else if (key && req.method === 'PUT') {
+            const body = await readPersonalJson(req, me, 256 * 1024);
+            revalidateAdmin(req);
+            send(res, 200, handbooks.saveBook(db, key, body));
+          } else send(res, 405, { error: '请求方法不允许' });
+          return;
+        }
+        const searchTerm = url.pathname.match(
+          /^\/api\/me\/admin\/search-terms(?:\/(preview|[1-9]\d{0,9}))?$/,
+        );
+        if (searchTerm) {
+          if (!requireAdmin(req, res)) return;
+          const target = searchTerm[1];
+          if (req.method === 'GET' && !target) send(res, 200, searchTerms.listTerms(db));
+          else if (req.method === 'GET' && target === 'preview')
+            send(res, 200, searchTerms.previewTerm(db, url.searchParams));
+          else if (req.method === 'PUT' && !target) {
+            const body = await readPersonalJson(req, me, 16 * 1024);
+            revalidateAdmin(req);
+            send(res, 200, searchTerms.saveTerm(db, body));
+          } else if (req.method === 'DELETE' && target && target !== 'preview') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            send(res, 200, searchTerms.deleteTerm(db, Number(target), body));
+          } else send(res, 405, { error: '请求方法不允许' });
+          return;
+        }
+        const seriesTool = url.pathname.match(
+          /^\/api\/me\/admin\/series\/(search|guides|feedback)$/,
+        );
+        if (seriesTool) {
+          if (!requireAdmin(req, res)) return;
+          const action = seriesTool[1];
+          if (req.method === 'GET' && action === 'search')
+            send(res, 200, seriesAdmin.searchWorks(db, url.searchParams.get('q')));
+          else if (req.method === 'GET' && action === 'guides')
+            send(res, 200, seriesAdmin.directory(db));
+          else if (req.method === 'GET' && action === 'feedback')
+            send(res, 200, seriesAdmin.inbox(db, url.searchParams));
+          else if (req.method === 'PUT' && action !== 'search') {
+            const body = await readPersonalJson(req, me, 256 * 1024);
+            revalidateAdmin(req);
+            send(
+              res,
+              200,
+              action === 'guides'
+                ? seriesAdmin.saveGuide(db, body)
+                : seriesAdmin.resolveFeedback(db, body),
+            );
+          } else send(res, 405, { error: '请求方法不允许' });
+          return;
+        }
+        const adminSeries = url.pathname.match(
+          /^\/api\/me\/admin\/series\/(subject_[a-f0-9-]+)(?:\/(subject_[a-f0-9-]+))?$/,
+        );
+        if (adminSeries) {
+          if (!requireAdmin(req, res)) return;
+          const [, id, target] = adminSeries;
+          if (req.method === 'GET' && !target) {
+            const data = series(db, id, { admin: true });
+            data.guides = data.guides.map((g) => seriesAdmin.editable(db, g));
+            send(res, 200, data);
+          } else if (req.method === 'PUT' && target) {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            send(res, 200, overrideSeries(db, id, target, body));
+          } else send(res, 405, { error: '请求方法不允许' });
+          return;
+        }
+        if (url.pathname === '/api/me/admin/dashboard') {
+          if (!ops) throw new ServiceError(403, '仅管理员可用', 'FORBIDDEN');
+          if (!requireAdmin(req, res)) return;
+          if (req.method === 'GET') {
+            const page = (k) =>
+              Math.min(100000, Math.max(0, parseInt(url.searchParams.get(k), 10) || 0));
+            send(res, 200, ops.dashboard(page('page'), page('log'), url.searchParams.get('tag')));
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            object(body, ['id', 'kind', 'actor']);
+            if (!restrict(db, body)) throw new ServiceError(409, '内容已变更，请刷新', 'CONFLICT');
+            send(res, 200, { ok: true });
+            return;
+          }
+        }
         const adminInvite = url.pathname.match(
           /^\/api\/me\/admin\/invites(?:\/(invite_[A-Za-z0-9-]+))?$/,
         );
@@ -486,6 +731,87 @@ export function createApp({
             return;
           }
         }
+        if (url.pathname === '/api/me/announcements') {
+          if (req.method === 'GET') {
+            send(res, 200, messages.announcements(db, me.userId));
+            return;
+          }
+          if (req.method === 'PUT') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            send(res, 200, messages.markAnnouncements(db, me.userId, body));
+            return;
+          }
+        }
+        if (url.pathname === '/api/me/feedback') {
+          if (runtime.mode === 'local')
+            throw new ServiceError(
+              403,
+              '本机模式无法提交反馈，请在正式站登录后提交',
+              'FEATURE_DISABLED',
+            );
+          if (req.method === 'GET') {
+            send(res, 200, messages.myFeedback(db, me.userId));
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readPersonalJson(req, me, 16 * 1024);
+            if (body?.kind === 'report') {
+              requireCommunity();
+              send(res, 201, messages.reportContent(db, me.userId, body));
+            } else {
+              send(
+                res,
+                201,
+                messages.submitFeedback(db, me.userId, body, {
+                  userAgent: req.headers['user-agent'],
+                }),
+              );
+            }
+            return;
+          }
+        }
+        const adminMessage = url.pathname.match(
+          /^\/api\/me\/admin\/(announcements|feedback)(?:\/((?:ann|fb)_[a-f0-9-]{36}|release-v\d+\.\d+\.\d+))?$/,
+        );
+        if (adminMessage) {
+          if (!requireAdmin(req, res)) return;
+          const [, resource, itemId] = adminMessage;
+          if (req.method === 'GET' && !itemId) {
+            send(
+              res,
+              200,
+              resource === 'feedback'
+                ? messages.adminFeedback(db, url.searchParams, communityEnabled)
+                : messages.adminAnnouncements(db),
+            );
+            return;
+          }
+          if (req.method === 'POST' && !itemId && resource === 'announcements') {
+            const body = await readPersonalJson(req, me, 64 * 1024);
+            revalidateAdmin(req);
+            send(res, 201, messages.createAnnouncement(db, body));
+            return;
+          }
+          if (req.method === 'PUT' && itemId) {
+            const body = await readPersonalJson(req, me, 64 * 1024);
+            revalidateAdmin(req);
+            send(
+              res,
+              200,
+              resource === 'feedback'
+                ? messages.updateFeedback(db, itemId, body)
+                : messages.updateAnnouncement(db, itemId, body),
+            );
+            return;
+          }
+          if (req.method === 'DELETE' && itemId && resource === 'announcements') {
+            const body = await readPersonalJson(req, me, MAX_BODY);
+            revalidateAdmin(req);
+            object(body, []);
+            send(res, 200, messages.deleteAnnouncement(db, itemId));
+            return;
+          }
+        }
         if (req.method === 'POST' && url.pathname === '/api/me/share-card') {
           if (!runtime.shareCardsEnabled)
             throw new ServiceError(403, '分享卡片暂未开放', 'FEATURE_DISABLED');
@@ -503,10 +829,18 @@ export function createApp({
         if (req.method === 'POST' && quickEpisode) {
           const [, subjectId, episodeId] = quickEpisode;
           const body = await readPersonalJson(req, me);
-          const result = quickRecordEpisode(db, me.userId, subjectId, episodeId, body);
-          const bangumiSync = result.replayed && !bangumiConnection.pendingWatched(me.userId, episodeId)
-            ? null
-            : await bangumiConnection.syncEpisodes(me.userId, subjectId, { episodeId });
+          const { progressChanged, ...result } = quickRecordEpisode(
+            db,
+            me.userId,
+            subjectId,
+            episodeId,
+            body,
+          );
+          const bangumiSync =
+            !progressChanged &&
+            !(result.replayed && bangumiConnection.pendingWatched(me.userId, episodeId))
+              ? null
+              : await bangumiConnection.syncEpisodes(me.userId, subjectId, { episodeId });
           if (bangumiSync) revalidatePersonal(req, me);
           send(res, result.replayed ? 200 : 201, {
             ...result,
@@ -532,6 +866,11 @@ export function createApp({
             return;
           }
         }
+        const writeStatus = url.pathname.match(/^\/api\/me\/bangumi\/writes\/([a-f0-9-]+)$/);
+        if (writeStatus && req.method === 'GET') {
+          send(res, 200, bangumiConnection.writeResult(me.userId, writeStatus[1]));
+          return;
+        }
         const reviewSync = url.pathname.match(/^\/api\/me\/bangumi\/reviews\/([A-Za-z0-9_-]+)$/);
         if (reviewSync && req.method === 'GET') {
           const result = await bangumiConnection.previewReview(me.userId, reviewSync[1]);
@@ -541,13 +880,8 @@ export function createApp({
         }
         if (reviewSync && req.method === 'POST') {
           const body = await readPersonalJson(req, me, MAX_BODY);
-          send(
-            res,
-            200,
-            await bangumiConnection.syncReview(me.userId, reviewSync[1], body, () =>
-              revalidatePersonal(req, me),
-            ),
-          );
+          send(res, 202, bangumiConnection.queueReview(me.userId, reviewSync[1], body));
+          startWrites();
           return;
         }
         const ratingSync = url.pathname.match(/^\/api\/me\/bangumi\/ratings\/([A-Za-z0-9_-]+)$/);
@@ -555,12 +889,10 @@ export function createApp({
           object(await readPersonalJson(req, me, MAX_BODY), []);
           const current = ratingHistory(db, me.userId, ratingSync[1]).current;
           if (!current) throw new InputError('请先保存团子手记评分');
-          const result = await bangumiConnection.syncRating(me.userId, ratingSync[1], current.id, {
-            manual: true,
-          });
-          revalidatePersonal(req, me);
+          const result = bangumiConnection.queueRating(me.userId, ratingSync[1], current.id, true);
           if (!result) throw new ServiceError(409, '请检查 Bangumi 绑定与当前评分后再试');
-          send(res, 200, result);
+          send(res, 202, result);
+          startWrites();
           return;
         }
         const episodeSync = url.pathname.match(/^\/api\/me\/bangumi\/episodes\/([A-Za-z0-9_-]+)$/);
@@ -717,15 +1049,32 @@ export function createApp({
           send(res, 200, listTrash(db, me.userId, url.searchParams));
           return;
         }
-        if(req.method==='POST' && url.pathname==='/api/me/companion'){
-          const body=await readPersonalJson(req,me,5*1024*1024);
-          send(res,201,importCompanion(db,me.userId,body));
+        if (req.method === 'POST' && url.pathname === '/api/me/companion') {
+          const body = await readPersonalJson(req, me, companionBatchBytes);
+          send(
+            res,
+            201,
+            importCompanion(
+              db,
+              me.userId,
+              body,
+              ops
+                ? () => {
+                    db.prepare(
+                      "INSERT INTO operations(actor,action,status,at,method,route,items) VALUES(?,'陪看回传',201,?,'POST','/api/me/companion',?)",
+                    ).run(me.userId, Date.now(), body.rows.length);
+                  }
+                : undefined,
+            ),
+          );
           return;
         }
-        const captureImages=url.pathname.match(/^\/api\/me\/companion\/(note_[a-f0-9-]+)\/images$/);
-        if(req.method==='GET' && captureImages){
-          res.setHeader('Cache-Control','no-store');
-          send(res,200,companionImages(db,me.userId,captureImages[1]));
+        const captureImages = url.pathname.match(
+          /^\/api\/me\/companion\/(note_[a-f0-9-]+)\/images$/,
+        );
+        if (req.method === 'GET' && captureImages) {
+          res.setHeader('Cache-Control', 'no-store');
+          send(res, 200, companionImages(db, me.userId, captureImages[1]));
           return;
         }
         if (url.pathname === '/api/me/notes') {
@@ -771,6 +1120,10 @@ export function createApp({
             const body = await readPersonalJson(req, me);
             const previous = getNote(db, me.userId, id);
             const saved = saveDraft(db, me.userId, id, body);
+            identify?.(
+              me.userId,
+              saved.episodeId ? ['episode', saved.subjectId, saved.episodeId] : ['overall', id],
+            );
             const bangumiSync =
               !saved.companion &&
               saved.episodeId &&
@@ -794,10 +1147,26 @@ export function createApp({
               ON p.user_id=n.user_id AND p.episode_id=n.episode_id WHERE n.id=? AND n.user_id=?`,
               )
               .get(id, me.userId)?.watched;
-            const saved = publishNote(db, me.userId, id, body, {
+            object(body, ['syncReview', 'expectedVersion', 'spoiler', 'score', 'ratingSnapshot']);
+            const { syncReview, ...publication } = body;
+            let reviewSync;
+            const saved = publishNote(db, me.userId, id, publication, {
               allowPublic: runtime.mode === 'local' || communityEnabled,
               allowFollowers: communityEnabled,
+              onPublished(publishedRevisionId) {
+                if (syncReview !== true) return;
+                try {
+                  reviewSync = bangumiConnection.queueReview(me.userId, id, {
+                    publishedRevisionId,
+                  });
+                } catch (error) {
+                  if (!(error instanceof ServiceError || error instanceof InputError)) throw error;
+                  reviewSync = { ok: false, message: '总评同步失败' };
+                }
+              },
             });
+            if (reviewSync) saved.reviewSync = reviewSync;
+            if (reviewSync?.pending) startWrites();
             const bangumiSync =
               saved.episodeId &&
               (!wasWatched ||
@@ -836,9 +1205,24 @@ export function createApp({
             send(res, 200, progress(db, me.userId, id));
             return;
           }
+          if (req.method === 'GET' && action === 'collection') {
+            const requestId = url.searchParams.get('requestId');
+            if (!requestId) throw new InputError('缺少同步编号');
+            send(res, 200, bangumiConnection.collectionResult(me.userId, id, requestId));
+            return;
+          }
           if (req.method === 'PUT' && action === 'collection') {
             const body = await readPersonalJson(req, me);
-            send(res, 200, setCollection(db, me.userId, id, body));
+            const saved = transaction(db, () => {
+              const progress = setCollection(db, me.userId, id, body);
+              const bangumiSync = body.status && bangumiConnection.queueCollection(me.userId, id);
+              return bangumiSync ? { ...progress, bangumiSync } : progress;
+            });
+            send(res, 200, saved);
+            if (saved.bangumiSync?.pending)
+              void bangumiConnection
+                .deliverCollections()
+                .catch(() => console.error('Bangumi collection queue unavailable'));
             return;
           }
           if (req.method === 'GET' && action === 'ratings') {
@@ -847,10 +1231,12 @@ export function createApp({
           }
           if (req.method === 'POST' && action === 'ratings') {
             const body = await readPersonalJson(req, me);
-            const saved = addRating(db, me.userId, id, body);
-            const bangumiSync = await bangumiConnection.syncRating(me.userId, id, saved.current.id);
-            if (bangumiSync) revalidatePersonal(req, me);
+            let bangumiSync;
+            const saved = addRating(db, me.userId, id, body, (ratingId) => {
+              bangumiSync = bangumiConnection.queueRating(me.userId, id, ratingId);
+            });
             send(res, 201, bangumiSync ? { ...saved, bangumiSync } : saved);
+            if (bangumiSync) startWrites();
             return;
           }
         }
@@ -917,21 +1303,36 @@ export function createApp({
           send(res, 200, exportPersonal(db, me.userId));
           return;
         }
-        if (req.method === 'POST' && url.pathname === '/api/me/backup/restore') {
-          if (runtime.mode === 'invite')
-            throw new ServiceError(403, '邀请制内测请由维护者导入旧记录', 'FEATURE_DISABLED');
+        if (url.pathname === '/api/me/backup/sync' && req.method === 'POST') {
+          const payload = await readPersonalJson(req, me, MAX_BODY);
+          object(payload, ['batch']);
+          restores.retry(me.userId, payload.batch);
+          send(res, 200, restores.status(me.userId));
+          return;
+        }
+        if (url.pathname === '/api/me/backup/sync' && req.method === 'GET') {
+          send(res, 200, restores.status(me.userId));
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/backup/parts') {
           const payload = await readPersonalJson(req, me, 16 * 1024 * 1024);
-          object(payload, ['backup', 'dryRun']);
-          if (payload.dryRun !== undefined && typeof payload.dryRun !== 'boolean')
-            throw new InputError('dryRun 必须为布尔值');
-          send(
-            res,
-            200,
-            restorePersonal(db, payload.backup, {
-              dryRun: payload.dryRun ?? false,
-              userId: me.userId,
-            }),
+          send(res, 200, parts.receive(me, payload));
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/me/backup/restore') {
+          const payload = await readPersonalJson(req, me, 17 * 1024 * 1024);
+          object(payload, ['backup', 'dryRun', 'choices', 'token', 'upload']);
+          const result = parts.restore(me, payload, (assembled) =>
+            restoreUpload(
+              db,
+              me.userId,
+              runtime.mode === 'invite',
+              assembled,
+              bangumiConnection.status(me.userId).connection,
+            ),
           );
+          send(res, 200, result);
+          if (result.pending) restores.start();
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -961,11 +1362,16 @@ export function createApp({
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/catalog/companion') {
-          send(res,200,searchCompanionCatalog(db,url.searchParams));
+          send(res, 200, searchCompanionCatalog(db, url.searchParams));
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/catalog/tags') {
           send(res, 200, listCatalogTags(db, url.searchParams));
+          return;
+        }
+        const related = url.pathname.match(/^\/api\/catalog\/(subject_[a-f0-9-]+)\/series$/);
+        if (req.method === 'GET' && related) {
+          send(res, 200, series(db, related[1]));
           return;
         }
         const detail = url.pathname.match(/^\/api\/catalog\/(subject_[a-f0-9-]+)$/);
@@ -1056,6 +1462,7 @@ export function createApp({
           }
           return;
         }
+        res.operationCode = 'ROUTE_NOT_FOUND';
         send(res, 404, { error: '接口不存在', code: 'NOT_FOUND' });
       } catch (error) {
         const status =
@@ -1069,20 +1476,34 @@ export function createApp({
         const code = errorCode(error);
         if (status === 500) console.error('API error:', error.message);
         if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
+        // Don't keep draining an upload that has already timed out.
+        if (status === 408) res.setHeader('Connection', 'close');
         send(res, status, {
           error: status === 500 ? '服务器内部错误' : error.message,
           ...(code ? { code } : {}),
-          ...(error instanceof UpstreamError ? { upstreamStatus: error.upstreamStatus } : {}),
+          ...(Number.isInteger(error.upstreamStatus)
+            ? { upstreamStatus: error.upstreamStatus }
+            : {}),
         });
       }
     },
   );
+  function startWrites() {
+    void bangumiConnection
+      .deliverWrites()
+      .catch(() => console.error('Bangumi write queue unavailable'));
+  }
   let watchedTimer;
   server.on('listening', () => {
+    restores.start();
     watchedTimer = setInterval(() => {
-      Promise.all([bangumiConnection.retryDueWatched(), bangumiConnection.retryDueRating()]).catch(
-        () => console.error('Bangumi retry unavailable'),
-      );
+      restores.start();
+      Promise.all([
+        bangumiConnection.retryDueWatched(),
+        bangumiConnection.retryDueRating(),
+        bangumiConnection.deliverCollections(),
+        bangumiConnection.deliverWrites(),
+      ]).catch(() => console.error('Bangumi retry unavailable'));
     }, 30000);
     watchedTimer.unref();
     try {
@@ -1095,7 +1516,7 @@ export function createApp({
       () => {
         try {
           auth.cleanup();
-        accountEmail.cleanup();
+          accountEmail.cleanup();
         } catch (error) {
           console.error('Auth cleanup failed:', error.message);
         }
@@ -1108,6 +1529,8 @@ export function createApp({
   server.on('close', () => {
     clearInterval(watchedTimer);
     clearInterval(cleanupTimer);
+    restores.close();
+    parts.close();
     backups?.close();
     poster.close();
   });

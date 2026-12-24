@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { storeBundle } from './catalog.mjs';
 import { createApp } from './app.mjs';
@@ -13,8 +13,7 @@ test('个人接口端到端：草稿、发布、冲突、软删除、进度、�
     persons: [],
   });
   const app = createApp({ db, client: {} });
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
+  await listenLoopback(app);
   const base = `http://127.0.0.1:${app.address().port}`;
   const request = async (method, path, body) => {
     const response = await fetch(base + path, {
@@ -25,6 +24,11 @@ test('个人接口端到端：草稿、发布、冲突、软删除、进度、�
     return { status: response.status, body: await response.json() };
   };
   try {
+    assert.equal(
+      (await request('POST', '/api/me/feedback', { kind: 'bug', body: 'test' })).status,
+      403,
+    );
+    assert.equal(db.prepare('SELECT count(*) n FROM feedback').get().n, 0);
     assert.equal((await request('POST', '/api/me/notes', { userId: 'other' })).status, 400);
     let result = await request('POST', '/api/me/notes', {
       subjectId: sid,
@@ -92,12 +96,25 @@ test('个人接口端到端：草稿、发布、冲突、软删除、进度、�
     );
     const backup = await request('GET', '/api/me/backup');
     assert.equal(backup.body.format, 'paper-screen-personal');
-    // Existing published note conflicts with a private restore: no automatic withdrawal or overwrite.
+    // Unchanged notes retain their existing publication. Preview must never withdraw them.
+    const preview = await request('POST', '/api/me/backup/restore', {
+      backup: backup.body,
+      dryRun: true,
+    });
+    assert.equal(preview.status, 200);
+    assert.deepEqual(preview.body.conflicts, []);
     assert.equal(
-      (await request('POST', '/api/me/backup/restore', { backup: backup.body, dryRun: true }))
-        .status,
-      409,
+      (
+        await request('POST', '/api/me/backup/restore', {
+          backup: backup.body,
+          dryRun: false,
+          choices: '',
+          token: preview.body.token,
+        })
+      ).status,
+      200,
     );
+    assert.ok((await request('GET', `/api/me/notes/${note.id}`)).body.published);
     result = await request('DELETE', `/api/me/notes/${note.id}`, { expectedVersion: note.version });
     assert.equal(result.status, 200);
     assert.equal((await request('GET', `/api/me/notes/${note.id}`)).status, 404);

@@ -8,6 +8,42 @@ import { openDatabase } from './database.mjs';
 import { BangumiClient, UpstreamError } from './bangumi.mjs';
 import { getSubject, storeBundle, upsertSubject } from './catalog.mjs';
 import { detailSyncStatus, syncCatalogDetails } from './catalog-detail-sync.mjs';
+import { monitor } from './operations.mjs';
+
+test('目录条目跳到另一编号时保留原作品，单独延期，恢复后清除失败记录', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const original = storeBundle(db, refreshBundle(101));
+  let time = 86400000;
+  const opts = { refreshMs: 3600000, now: () => time };
+  const calls = [];
+  const client = new BangumiClient({
+    intervalMs: 0,
+    retryCatalogReads: true,
+    fetchImpl: async (url, options) => {
+      calls.push([new URL(url).pathname, options.redirect]);
+      return new Response(null, { status: 302, headers: { Location: '/v0/subjects/102' } });
+    },
+  });
+  const result = await syncCatalogDetails(db, db, client, opts);
+  assert.equal(result.unavailable, 1);
+  assert.ok(!result.cooldown);
+  assert.deepEqual(calls, [['/v0/subjects/101', 'manual']]);
+  assert.equal(getSubject(db, original).name, '作品 101');
+  assert.equal(db.prepare('SELECT count(*) n FROM subjects').get().n, 1);
+  const [failure] = monitor(db).dashboard(0, 0).catalogErrors;
+  assert.equal(failure.reason, '上游条目已重定向，保留原资料');
+  assert.equal(failure.retry, time + 7 * 86400000);
+  time = failure.retry - 1;
+  assert.equal((await syncCatalogDetails(db, db, client, opts)).processed, 0);
+  time++;
+  assert.equal(
+    (await syncCatalogDetails(db, db, { subjectBundle: async (id) => refreshBundle(id) }, opts))
+      .succeeded,
+    1,
+  );
+  assert.equal(db.prepare('SELECT count(*) n FROM detail_failures').get().n, 0);
+});
 
 function raw(id, votes) {
   return { id, type: 2, name: `作品 ${id}`, rating: { total: votes } };

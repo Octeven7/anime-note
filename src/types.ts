@@ -64,7 +64,11 @@ export interface Subject {
   }[];
   persons?: { id: string; name: string; relation: string }[];
 }
+export type WriteSync =
+  | { requestId: string; pending: true; message: string; ok?: never }
+  | { ok: boolean; message: string; requestId?: never };
 export interface Note {
+  reviewSync?: WriteSync;
   companion?: boolean;
   id: string;
   subjectId: string;
@@ -103,9 +107,10 @@ export interface Progress {
 export interface Ratings {
   current: { id: string; score: number; rated_at: string } | null;
   items: { id: string; score: number; rated_at: string }[];
-  bangumiSync?: { ok: boolean; message: string };
+  bangumiSync?: WriteSync;
 }
 export interface Impression {
+  visibility?: 'public' | 'followers';
   title?: string;
   noteId: string;
   scope: string;
@@ -140,6 +145,7 @@ export interface CalendarData {
   fetchedAt: string | null;
   warning: string | null;
   sourceTimeZone: string;
+  scheduleFetchedAt?: string | null;
   notice: string;
   items: CalendarItem[];
   otherReleases: {

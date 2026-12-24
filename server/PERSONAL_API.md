@@ -81,6 +81,18 @@ JSON备份格式现为版本2，保存标题及评分快照；版本1旧备份�
 
 `GET /api/me/collections` 的 `watched` 计算已看的正篇集数，`totalEpisodes` 优先使用资料声明的总集数，缺失时使用已收录的正篇集数。连续编号的续作按本作品的正篇条目计数。
 
+## Bangumi 收藏同步
+
+v25 中，保存评分开启自动同步时返回 `bangumiSync`。发布总评时显式传 `syncReview: true` 会返回 `reviewSync`。任务和本地保存一起提交。手动同步评分或确认总评短评的 POST 接口返回 202。以上入队结果包含 `pending: true` 和 `requestId`，通过同账号的 `GET /api/me/bangumi/writes/:requestId` 查询 pending、success、failed 或 unknown。仅在远端内容一致后报告成功，完成结果保留两分钟。自动评分临时错误会退避重试，短评覆盖失败需要重新确认。
+
+收藏入队时返回 `bangumiSync.requestId`。同一账号读取 `GET /api/me/subjects/:id/collection?requestId=…` 可得到 `state`，取值为 pending、success、failed 或 unknown。任务完成后当前服务进程保留结果两分钟。取消、被替代、过期或无法确认时返回 unknown。只有核实远端状态一致后才返回 success。
+
+v24 将书架修改与收藏同步任务一起提交。返回的 `bangumiSync.pending: true` 表示本地已保存，后台将向 Bangumi 写入。重复设置合并为最后一次，移出书架、关闭同步或解绑会清除待办。未收藏时直接打分会在一次 POST 内创建私密收藏并提交评分，随后读回确认。
+
+绑定设置新增布尔字段 `syncCollection`，默认关闭，重新授权后重置。开启后，显式设置书架状态会同步到 Bangumi，响应中的 `bangumiSync` 提供结果。移出书架仅在本站生效。状态对应想看 1、看过 2、在看 3、搁置 4、抛弃 5。
+
+发送评分或总评时，若已开启收藏同步且远端查询返回 404，按本站书架状态创建私密收藏，缺少状态时使用在看。已有收藏的状态只随显式书架操作更新。总评预览的 `missing` 表示确认发送时需新建收藏，预览本身只读。评分开关和总评确认独立生效。
+
 ## 社区通知
 
 邀请制开启 `APP_COMMUNITY_ENABLED` 后，登录账号可以读取和标记自己收到的点赞与回复通知。所有请求沿用个人 API 的账号绑定。被撤回、删除或已替换发布版本的感想，其旧通知不参与列表和计数。
@@ -99,7 +111,8 @@ JSON备份格式现为版本2，保存标题及评分快照；版本1旧备份�
 | ---- | ------------------------ | ------------------------------------------------------------- |
 | GET  | `/api/me/backup`         | 下载当前账号的个人 JSON 备份，包含私密内容和历史              |
 | GET  | `/api/me/backup/status`  | 本机模式返回自动备份状态；邀请模式返回 `403 FEATURE_DISABLED` |
-| POST | `/api/me/backup/restore` | 本机模式预检/恢复；邀请模式返回 `403 FEATURE_DISABLED`        |
+| POST | `/api/me/backup/restore` | 本机及登录账号预检、按选择恢复        |
+| POST | `/api/me/backup/parts` | 分批暂存或取消个人备份截图，不写入手记 |
 
 ```sh
 # 本机模式（默认 local-user）
@@ -119,24 +132,31 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 
 恢复规则：
 
-- 可恢复到空库；作品/章节通过 Bangumi ID 重新映射，本地缺少时补最小资料，不覆盖已有完整资料。
+- 按 Bangumi ID 映射作品和章节。本机或 CLI 可补最小资料。登录站点网页恢复仅使用站内已有的作品和章节。
 - 恢复后的所有笔记均私密，不自动激活备份中的公开发布指针；保留历史剧透声明和历史文本。
-- 同内容已存在则跳过；不同内容返回409，整个事务回滚，不覆盖本地编辑。即使是同一份备份，如果本地笔记仍公开，也可能因“恢复默认私密”产生冲突，不会自动撤回本地记录。
+- CLI 遇到冲突仍会回滚。网页先提交 `{backup,dryRun:true}`，再提交 `{backup,dryRun:false,token,choices}`。choices 按 conflicts 顺序编码，0 保留当前项，1 使用备份，无冲突传空字符串。文件、账号数据或绑定设置变更后需重新预检。相同内容保持原发布状态。
 - 支持 dryRun，在事务中校验后回滚，确认引用、格式和冲突都可恢复。
-- HTTP恢复最大16MiB，最多100000条记录；更大文件使用CLI（记录上限仍适用）。备份是明文JSON，包含私密笔记。
-- 邀请模式的网页恢复和自动备份状态已关闭；维护者先导入资料库，再用 CLI 的显式 `--user` 将旧备份导入指定账号。验收路径见 [后端说明](README.md#旧记录迁移)。
+- 网页可选最高 128 MiB 的个人 JSON 文件，最多 100000 条记录。16 MiB 以内走原流程。大文件将截图与其余数据分开发送，截图累计最多 100 MiB，去掉图片字符串后的清单最多 16 MiB。恢复后账号总附件仍受 100 MiB 限制。单个恢复请求体上限保持 17 MiB。超出网页范围请保留原件，具备本机管理权限时可用 CLI 预检。备份含私密明文，不要公开分享。
+- 分批时按文件原序向 `/api/me/backup/parts` 发送 `{start:0,batches:[{note_id,images},…]}`，每次至多 1000 个批次、请求体至多 16 MiB。返回 `{upload,next}`。后续必须携带同一个 upload，start 取上次的 next。预检与确认仍走 restore，顶层增加 upload，backup.data.companionBatches 改为同序的 `[{note_id},…]`，其余字段不变。预检后不可追加，确认绑定同一次上传。确认仍在单个事务内执行，预检回滚，不做逐批恢复。
+- 暂存仅限原账号和会话，单个服务实例在内存中最多暂存 16 份、合计预算 128 MiB（含每批 1 KiB 预留），繁忙返回 503。取消时发 `{upload,cancel:true}` 到 parts。取消、成功提交、闲置 15 分钟或进程重启即清除。上传中断、过期、数据变化或切换实例需重新预检。多实例部署需保证同一次恢复发往原实例。
+- 登录站点按当前绑定开关核对收藏、评分及已看进度。GET `/api/me/backup/sync` 返回最近批次和至多 20 条未确认原因，POST 同路径传 `{batch}` 重试未确认项。无自动短评写回。自动备份状态仅本机可用。
 - CLI 导出默认创建新文件并拒绝覆盖已有文件。自动备份仅在本机模式通过 `PERSONAL_BACKUP_DIR` 启用，使用同一种 JSON 格式。服务启动时检查，运行期间每 15 分钟检查一次。上次成功距今满 24 小时才更新单份备份，通过恢复预检并完成写入后才替换上一份。
 
 ## 团子陪看
 
+- `GET /api/me/admin/search-terms`、`PUT /api/me/admin/search-terms`、`DELETE /api/me/admin/search-terms/:id` 供管理员维护关联搜索词。`PUT` 提交 `{id, revision, term, note, enabled, works:[{bgm, position}]}`，新建时 `id` 与 `revision` 为 null，整组覆盖。版本不符或词已存在返回 409。`GET …/preview?q=…&works=bgm:名次,bgm&limit=100` 按正式排序返回未保存的效果，不写入。
 - `GET /api/catalog/companion?q=…` 用现有公开目录返回番剧候选。完整标题或别名没有结果时，长标题可按重合的字词片段匹配。候选由用户确认，之后才绑定对应章节。
 
 扩展在用户授权的播放页记录，观看结束后打开绑定的团子手记页面。网页沿用现有会话、来源检查和当前账号头提交私密草稿。首次或不确定的分集交给用户确认。草稿和截图通过本次观看的批次 ID 幂等保存。
 
-- `POST /api/me/companion` 接收 `id`、`subjectId`、`episodeId` 和 `rows`。每批 1 至 25 条，每条含播放秒数 `seconds`、文字 `text`、可选 JPEG 数据 URL `image`。单图编码上限 180000 字符，账号附件配额 100 MiB。保存返回私密手记，观看进度通过独立操作更新。
+- `POST /api/me/companion` 接收 `id`、`subjectId`、`episodeId` 和 `rows`。每批 1 至 25 条，每条含播放秒数 `seconds`、文字 `text`、可选 JPEG 数据 URL `image`。单图含前缀上限 512000 字符，请求体最多 13 MiB，个人备份恢复使用同一单图校验。保留原有 100 MiB 账号附件保护。保存返回私密手记，观看进度通过独立操作更新。
 - `GET /api/me/companion/:noteId/images` 按笔记归属读取截图、原始捕捉时间及对应的 `sceneId`。插件导入后从作品详情进入原编辑器，私密截图随名场面显示。保存草稿不改变观看进度，用户在编辑器主动完成保存时沿用已看与 Bangumi 回写。SQLite v17、个人 JSON 和整库备份保留附件。超过网页恢复上限的个人备份可使用现有 CLI 恢复。
 - `GET /api/me/notes/:noteId/images` 供「追番 → 笔记」按需加载当前草稿名场面的截图，返回 `{ items: [{ sceneId, time, image }] }`。字段 `image` 是可直接预览的 JPEG data URL，`time` 是原截取时间。使用 `sceneId` 与同一笔记详情的 `draft.scenes` 关联，显示时间优先使用名场面上已编辑的时间。仅记时间、已从草稿移除或没有匹配场景的截图不会出现在返回值中，无图返回 `{ items: [] }`。匿名请求返回 401，其他账号或已删除笔记返回 404。接口沿用站内会话及账号头，响应不缓存，公开笔记的截图也只向本人提供。列表和笔记详情不内嵌截图。
 
 ## 验证
 
 回归测试覆盖资料检索、迁移、放送缓存、笔记/评分隔离、标题与历史快照、公开版本隔离、冲突/幂等、软删除、个人权限及新旧备份恢复。
+
+## 曲线快速记录
+
+`POST /api/me/subjects/:subjectId/episodes/:episodeId/quick-record` 接受 feeling、idempotencyKey、可选 body 和可选布尔值 allowWatched。默认已看话返回 409 EPISODE_ALREADY_WATCHED。曲线入口传 true，服务端在事务内检查该话状态。未看时只标本话并按设置同步本话，已看时只新增私密笔记，不补标前序，不新建进度同步。相同内容重试沿用同一个键，返回原笔记，已有的本话同步待办仍可重试。普通笔记接口行为不变。

@@ -67,11 +67,11 @@ export function Onboarding({ onChanged }: { onChanged: () => void }) {
               ? `${account.user.displayName}，欢迎来到团子手记`
               : '欢迎来到团子手记'}
           </h2>
-          <p className="side-sub">书架还空着。选一种方式开始，加一部就能记第一集。</p>
+          <p className="side-sub">书架还空着，先加一部吧。</p>
         </div>
       </header>
       <div className="onboarding-paths">
-        <a className="onboarding-path" href="#/settings?section=bangumi-import">
+        <a className="onboarding-path" href="#/settings/bangumi?section=bangumi-import">
           <span className="onboarding-icon" aria-hidden="true">
             <Download size={22} />
           </span>
@@ -129,11 +129,15 @@ function SeasonPicker({ onDone }: { onDone: () => void }) {
     setBusy(id);
     setError('');
     try {
-      await api(`/api/me/subjects/${encodeURIComponent(id)}/collection`, {
-        method: 'PUT',
-        body: { status: on ? null : 'doing' },
-        accountId: account.accountId,
-      });
+      const saved = await api<{ bangumiSync?: { ok: boolean; message: string } }>(
+        `/api/me/subjects/${encodeURIComponent(id)}/collection`,
+        {
+          method: 'PUT',
+          body: { status: on ? null : 'doing' },
+          accountId: account.accountId,
+        },
+      );
+      if (saved.bangumiSync?.ok === false) setError(saved.bangumiSync.message);
       setPicked((list) => (on ? list.filter((x) => x !== id) : [...list, id]));
     } catch (e) {
       setError((e as Error).message);
@@ -145,7 +149,7 @@ function SeasonPicker({ onDone }: { onDone: () => void }) {
   return (
     <div id="onboarding-season" className="season-picker drop-in">
       <p className="season-picker-title">
-        {year} 年{SEASONS[quarter - 1]}季新番 · 点海报加入在追，再点一次取消
+        {year} 年{SEASONS[quarter - 1]}季新番 · 点海报加入在追
       </p>
       {error && <ErrorNotice message={error} />}
       {remote.error ? (

@@ -467,7 +467,12 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       previous.bindingId === rt.bindingId ? { ...previous, content: next } : previous,
     );
   };
-  const publish = async (spoiler: boolean | null, score?: number, ratingSnapshot?: number) => {
+  const publish = async (
+    spoiler: boolean | null,
+    score?: number,
+    ratingSnapshot?: number,
+    syncReview = false,
+  ) => {
     const rt = runtime.current;
     if (!rt || rt.bindingId !== bindingId) throw new Error('编辑器尚未初始化');
     try {
@@ -477,7 +482,17 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       const shared = rt.content.isPublic || rt.content.visibility === 'followers';
       if (shared && spoiler === null) throw new Error('公开发布前请选择含剧透或不含剧透。');
       const signature = contentHash(rt.content) + JSON.stringify([spoiler, score, ratingSnapshot]);
-      if (rt.publishSignature === signature) return n;
+      if (rt.publishSignature === signature) {
+        if (!syncReview || !n.published) return n;
+        const reviewSync = await api<Note['reviewSync']>(`/api/me/bangumi/reviews/${n.id}`, {
+          method: 'POST',
+          body: { publishedRevisionId: n.published.id },
+          signal: rt.controller.signal,
+          ...accountOptions(rt),
+        });
+        ensureCurrent(rt);
+        return { ...n, reviewSync };
+      }
       update(rt, { status: '发布中' });
       const result = await api<Note>(`/api/me/notes/${n.id}/publish`, {
         method: 'POST',
@@ -485,6 +500,7 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
           expectedVersion: n.version,
           ...(shared ? { spoiler } : {}),
           ...(score === undefined ? {} : { score }),
+          ...(syncReview ? { syncReview: true } : {}),
           ...(ratingSnapshot === undefined ? {} : { ratingSnapshot }),
         },
         signal: rt.controller.signal,
@@ -559,7 +575,9 @@ export function useDraft(target: DraftTarget, onSaved: () => void, accountInput?
       keepRecovery(rt);
       if (!rt.blocked) {
         await flush();
-        if (!rt.note || (!hasNoteContent(rt.content) && !rt.note.published)) {
+        // A companion scene can consist solely of a timestamp and a private image.
+        const hasCapture = rt.note?.companion && rt.content.scenes.length > 0;
+        if (!rt.note || (!hasCapture && !hasNoteContent(rt.content) && !rt.note.published)) {
           if (rt.note) {
             await api(`/api/me/notes/${rt.note.id}`, {
               method: 'DELETE',

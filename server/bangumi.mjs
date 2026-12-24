@@ -15,6 +15,8 @@ export class BangumiClient {
     token = process.env.BANGUMI_TOKEN,
     intervalMs = 1100,
     pipeline = false,
+    retryCatalogReads = false,
+    onReadRetry = () => {},
   } = {}) {
     this.baseUrl = baseUrl;
     this.fetch = fetchImpl;
@@ -22,10 +24,12 @@ export class BangumiClient {
     this.token = token;
     this.intervalMs = intervalMs;
     this.pipeline = pipeline;
+    this.retryCatalogReads = retryCatalogReads;
+    this.onReadRetry = onReadRetry;
     this.queue = Promise.resolve();
     this.last = -Infinity;
   }
-  request(path, { method = 'GET', body, signal, anonymous = false } = {}) {
+  request(path, { method = 'GET', body, signal, anonymous = false, retried = false } = {}) {
     const slot = this.queue.then(async () => {
       signal?.throwIfAborted();
       let delay = this.last + this.intervalMs - performance.now();
@@ -41,6 +45,7 @@ export class BangumiClient {
         const headers = { 'User-Agent': this.ua, Accept: 'application/json' };
         if (this.token && !anonymous) headers.Authorization = `Bearer ${this.token}`;
         if (body !== undefined) headers['Content-Type'] = 'application/json';
+        const subjectRead = method === 'GET' && /^\/v0\/subjects\/[1-9]\d*$/.test(path);
         const response = await this.fetch(`${this.baseUrl}${path}`, {
           method,
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -48,9 +53,23 @@ export class BangumiClient {
           signal: signal
             ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
             : AbortSignal.timeout(15000),
-          redirect: 'error',
+          redirect: subjectRead ? 'manual' : 'error',
         });
         if (!response.ok) {
+          // Don't follow a merge or silently change the identity of a local work.
+          if (subjectRead && [301, 302, 307, 308].includes(response.status)) {
+            const location = response.headers.get('location');
+            const target = location && URL.canParse(location, this.baseUrl)
+              ? new URL(location, this.baseUrl)
+              : null;
+            if (target && target.origin === new URL(this.baseUrl).origin &&
+                !target.username && !target.password && !target.search && !target.hash &&
+                /^\/v0\/subjects\/[1-9]\d*$/.test(target.pathname) && target.pathname !== path) {
+              throw new UpstreamError('Bangumi 条目已重定向', response.status, {
+                subjectUnavailable: true,
+              });
+            }
+          }
           const retry = response.headers.get('retry-after');
           const retryAt =
             retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
@@ -62,11 +81,54 @@ export class BangumiClient {
       } catch (e) {
         signal?.throwIfAborted();
         if (e instanceof UpstreamError) throw e;
-        throw new UpstreamError('无法连接 Bangumi，请稍后重试');
+        const reason =
+          e?.name === 'TimeoutError'
+            ? '超时'
+            : e instanceof SyntaxError
+              ? '响应格式异常'
+              : [
+                    'ECONNRESET',
+                    'ETIMEDOUT',
+                    'ENETUNREACH',
+                    'EAI_AGAIN',
+                    'ENOTFOUND',
+                    'UND_ERR_SOCKET',
+                    'UND_ERR_CONNECT_TIMEOUT',
+                    'ECONNREFUSED',
+                  ].includes(e?.cause?.code)
+                ? e.cause.code
+                : '网络异常';
+        if (this.retryCatalogReads && !retried && method === 'GET' && !(e instanceof SyntaxError)) {
+          this.onReadRetry(reason);
+          await new Promise((resolve) => setTimeout(resolve, 750 + Math.random() * 500));
+          signal?.throwIfAborted();
+          return this.request(path, { method, signal, anonymous, retried: true });
+        }
+        throw new UpstreamError(
+          this.retryCatalogReads
+            ? '无法连接 Bangumi（' + reason + '）'
+            : '无法连接 Bangumi，请稍后重试',
+        );
       }
     });
-    this.queue = (this.pipeline ? slot : work).catch(() => {});
+    this.queue = (this.pipeline || this.retryCatalogReads ? slot : work).catch(() => {});
     return work;
+  }
+  async broadcastData() {
+    // Public bangumi-data feed. Never forward a Bangumi access token or user information.
+    const response = await this.fetch(
+      'https://cdn.jsdelivr.net/npm/bangumi-data@latest/dist/data.json',
+      { redirect: 'error', signal: AbortSignal.timeout(12000) },
+    );
+    if (!response.ok) throw new Error('排程源不可用');
+    const parts = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > 24 * 1024 * 1024) throw new Error('排程数据过大');
+      parts.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(parts).toString('utf8')).items;
   }
   calendar() {
     return this.request('/calendar');
@@ -122,8 +184,9 @@ export class BangumiClient {
       if (new Set(episodes.map((episode) => episode?.id)).size !== episodes.length)
         throw new UpstreamError('Bangumi 章节分页返回重复记录');
       if (
-        characters.some((item) => !validId(item) || !Array.isArray(item.actors) ||
-          !item.actors.every(validId)) ||
+        characters.some(
+          (item) => !validId(item) || !Array.isArray(item.actors) || !item.actors.every(validId),
+        ) ||
         !persons.every(validId)
       )
         throw new UpstreamError('Bangumi 关联资料格式不符合预期');

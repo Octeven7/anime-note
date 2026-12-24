@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { storeBundle } from './catalog.mjs';
 import { createApp } from './app.mjs';
@@ -254,7 +254,7 @@ test('note image preview returns only the owner’s current captured scenes', as
     const b = await register('image_outsider');
     const image = 'data:image/jpeg;base64,/9j/2Q==';
     const secondImage = 'data:image/jpeg;base64,/9j/2g==';
-    const capture = await a.call('/api/me/companion', 'POST', {
+    const batch = {
       id: crypto.randomUUID(),
       subjectId: sid,
       episodeId: 'bgm-episode-10',
@@ -263,8 +263,10 @@ test('note image preview returns only the owner’s current captured scenes', as
         { seconds: 3, text: '', image },
         { seconds: 3, text: '', image: secondImage },
       ],
-    });
+    };
+    const capture = await a.call('/api/me/companion', 'POST', batch);
     assert.equal(capture.status, 201);
+    assert.equal((await a.call('/api/me/companion', 'POST', batch)).body.id, capture.body.id);
     const notePath = `/api/me/notes/${capture.body.id}`;
     const imagesPath = notePath + '/images';
     const [timeOnlyScene, firstScene, secondScene] = capture.body.draft.scenes;
@@ -303,6 +305,45 @@ test('note image preview returns only the owner’s current captured scenes', as
       scenes: [timeOnlyScene],
     });
     assert.equal(timeOnly.status, 200);
+    const admin = await request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'root_admin', password: PASSWORD },
+    });
+    const dashboard = '/api/me/admin/dashboard';
+    assert.equal((await request(dashboard)).status, 401);
+    assert.equal(
+      (await request(dashboard, { headers: { Cookie: cookie(admin).split('=')[0] + '=invalid' } }))
+        .status,
+      401,
+    );
+    assert.equal((await request('/api/unknown-secret?code=secret')).status, 404);
+    await request('/api/posters/secret?code=secret');
+    const snapshot = await request(dashboard, {
+      headers: { Cookie: cookie(admin), 'X-Expected-User-Id': admin.body.user.id },
+    });
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(snapshot.body.companion, { today: 1, users: 1, records: 3, month: 1 });
+    const edits = snapshot.body.logs.filter((x) => x.action === '编辑草稿');
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].times, 2);
+    assert.ok(
+      snapshot.body.errors.some((x) => x.route === dashboard && x.code === 'SESSION_INVALID'),
+    );
+    assert.ok(
+      snapshot.body.errors.some((x) => x.route === '其他接口' && x.code === 'ROUTE_NOT_FOUND'),
+    );
+    const denied = snapshot.body.errors.find(
+      (x) => x.route === dashboard && x.code === 'SESSION_MISSING',
+    );
+    assert.equal(denied.method, 'GET');
+    assert.equal(denied.status, 401);
+    assert.equal(denied.action, '查看管理后台');
+    assert.ok(
+      !snapshot.text.includes('secret') &&
+        !snapshot.text.includes(capture.body.id) &&
+        !snapshot.text.includes(image),
+    );
     assert.deepEqual((await a.call(imagesPath)).body, { items: [] });
     assert.equal(
       (await a.call(notePath, 'DELETE', { expectedVersion: timeOnly.body.version })).status,
@@ -562,6 +603,7 @@ async function setup({
     db,
     client,
     config: { ...config(), communityEnabled, publicSignupEnabled },
+    releaseNotes: { notes: [], appVersion: '0.3.7' },
     authOptions: { kdfOptions: FAST_KDF },
     bangumiOptions,
     emailOptions,
@@ -572,8 +614,7 @@ async function setup({
       },
     },
   });
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
+  await listenLoopback(app);
   const port = app.address().port;
   const request = (path, { method = 'GET', body, headers = {}, host = 'notes.example.com' } = {}) =>
     new Promise((resolve, reject) => {
@@ -804,9 +845,12 @@ test('ordinary members can preview and apply public Bangumi imports only to thei
   }
 });
 
-test('Bangumi OAuth sync covers manual progress, first impressions, and repair for the active account', async () => {
+test('Bangumi OAuth sync covers manual progress, first impressions, and repair for the active account', async (t) => {
   const writes = [];
   let failNext = false;
+  let slowCollection = false;
+  const remote = { private: true, type: 3, comment: '', rate: 0 };
+  let slowWrites = false;
   const { request, cookie, close, db } = await setup({
     bangumiOptions: {
       clientId: 'test-client',
@@ -820,6 +864,18 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
             expires_in: 3600,
           });
         if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'bgm-user' });
+        if (slowCollection) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          return Response.json({ private: true, type: 3 });
+        }
+        if (slowWrites) {
+          if (options.method === 'PATCH') {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            Object.assign(remote, JSON.parse(options.body));
+            return new Response(null, { status: 204 });
+          }
+          return Response.json(remote);
+        }
         if (options.method !== 'PATCH') {
           const ids = writes.at(-1)?.episode_id || [];
           return Response.json({
@@ -864,7 +920,13 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     const status = await request('/api/me/bangumi/connection', { headers });
     assert.deepEqual(status.body, {
       enabled: true,
-      connection: { username: 'bgm-user', bangumiId: 42, syncWatched: false, syncRating: false },
+      connection: {
+        username: 'bgm-user',
+        bangumiId: 42,
+        syncWatched: false,
+        syncCollection: false,
+        syncRating: false,
+      },
     });
     const mark = (id, watched) =>
       request(`/api/me/subjects/${sid}/episodes/bgm-episode-${id}`, {
@@ -912,6 +974,16 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
       body: { feeling: 'good', idempotencyKey: 'oauth-quick' },
     });
     assert.equal(quick.body.bangumiSync.ok, true);
+    const supplement = () =>
+      request(`/api/me/subjects/${sid}/episodes/bgm-episode-110/quick-record`, {
+        method: 'POST',
+        headers,
+        body: { feeling: 'good', idempotencyKey: 'oauth-supplement', allowWatched: true },
+      });
+    const extra = await supplement();
+    assert.equal(extra.status, 201);
+    assert.equal(extra.body.bangumiSync, undefined);
+    assert.equal((await supplement()).status, 200);
     assert.equal((await mark(108, false)).body.bangumiSync, undefined);
     const repair = await request(`/api/me/bangumi/episodes/${sid}`, {
       method: 'POST',
@@ -941,6 +1013,66 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
       episode_id: [100, 103, 104, 105, 106, 107, 109, 110, 111],
       type: 2,
     });
+    await request('/api/me/bangumi/connection', {
+      method: 'PUT',
+      headers,
+      body: { syncCollection: true },
+    });
+    slowCollection = true;
+    const startTime = performance.now();
+    const collectionResponse = await request(`/api/me/subjects/${sid}/collection`, {
+      method: 'PUT',
+      headers,
+      body: { status: 'doing' },
+    });
+    const elapsed = performance.now() - startTime;
+    t.diagnostic('collection API ms: ' + elapsed.toFixed(2));
+    assert.equal(collectionResponse.body.bangumiSync.pending, true);
+    assert.equal(collectionResponse.body.collection.status, 'doing');
+    assert.ok(elapsed < 800);
+    const resultUrl = `/api/me/subjects/${sid}/collection?requestId=${collectionResponse.body.bangumiSync.requestId}`;
+    assert.equal((await request(resultUrl, { headers })).body.state, 'pending');
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal((await request(resultUrl, { headers })).body.state, 'success');
+    assert.equal((await request(resultUrl + 'x', { headers })).body.state, 'unknown');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM bangumi_collection_jobs').get().n, 0);
+    slowCollection = false;
+    slowWrites = true;
+    await request('/api/me/bangumi/connection', {
+      method: 'PUT',
+      headers,
+      body: { syncRating: true },
+    });
+    const post = (path, body) => request(path, { method: 'POST', headers, body });
+    const overall = await post('/api/me/notes', {
+      subjectId: sid,
+      scope: 'overall',
+      body: '后台短评',
+      visibility: 'private',
+    });
+    const started = performance.now();
+    const scored = await post(`/api/me/subjects/${sid}/ratings`, { score: 9 });
+    const scoreTime = performance.now();
+    const review = await post(`/api/me/notes/${overall.body.id}/publish`, {
+      expectedVersion: overall.body.version,
+      syncReview: true,
+    });
+    t.diagnostic(
+      `rating ${(scoreTime - started).toFixed(2)} ms, review ${(performance.now() - scoreTime).toFixed(2)} ms`,
+    );
+    const pending = [scored.body.bangumiSync, review.body.reviewSync];
+    const jobState = async (job) =>
+      (await request('/api/me/bangumi/writes/' + job.requestId, { headers })).body.state;
+    for (const job of pending) assert.equal(await jobState(job), 'pending');
+    assert.equal(remote.rate, 0);
+    assert.equal(remote.comment, '');
+    for (const job of pending) {
+      for (let i = 0; i < 40 && (await jobState(job)) === 'pending'; i++)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(await jobState(job), 'success');
+    }
+    assert.equal(remote.rate, 9);
+    assert.equal(remote.comment, '后台短评');
   } finally {
     await close();
   }
@@ -979,6 +1111,21 @@ test('invite management accepts administrators only and never lists plaintext co
       headers: { Origin: ADMIN_ORIGIN },
       body: { username: 'root_admin', password: PASSWORD },
     });
+    const panel = '/api/me/admin/dashboard';
+    assert.equal((await request(panel)).status, 401);
+    assert.equal((await requestFor(member, panel)).status, 403);
+    assert.equal((await requestFor(member, panel, 'POST', {})).status, 403);
+    assert.equal((await requestFor(member, '/api/me/avatar', 'POST', { rgb: 'bad' })).status, 400);
+    assert.equal(
+      (await requestFor(member, '/api/me/avatar', 'POST', { rgb: 'A'.repeat(65536) })).status,
+      200,
+    );
+    const dash = await requestFor(admin, panel);
+    assert.equal(dash.status, 200);
+    assert.ok(dash.body.active >= 1);
+    const { kind, id, actor } = dash.body.list.find((row) => row.kind === '头像');
+    assert.equal((await requestFor(admin, panel, 'POST', { kind, id, actor })).status, 200);
+    assert.equal((await requestFor(admin, panel, 'POST', { kind, id, actor })).status, 409);
     const issued = await requestFor(admin, path, 'POST', { days: 7 });
     assert.equal(issued.status, 201);
     assert.ok(issued.body.code);
@@ -1052,6 +1199,16 @@ test('quick record writes one private note and one watched episode, and share ca
       (await owner(record, { ...payload, idempotencyKey: 'new-key' })).body.code,
       'EPISODE_ALREADY_WATCHED',
     );
+    const fill = { feeling: 'good', allowWatched: true, idempotencyKey: 'fill' };
+    assert.equal((await owner(record, { ...fill, allowWatched: 'false' })).status, 400);
+    const responses = await Promise.all([owner(record, fill), owner(record, fill)]);
+    assert.deepEqual(responses.map((r) => r.status).sort(), [200, 201]);
+    for (const response of responses) {
+      assert.equal(response.body.note.id, responses[0].body.note.id);
+      assert.equal(response.body.note.draft.visibility, 'private');
+      assert.deepEqual(response.body.progress.episodes, saved.body.progress.episodes);
+      assert.equal(response.body.progress.history.length, 1);
+    }
     const share = '/api/me/share-card';
     const noteRequest = { kind: 'episode', noteId: saved.body.note.id };
     assert.equal((await other(share, noteRequest)).status, 404);
@@ -1420,11 +1577,38 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
           body: { backup: {} },
         })
       ).status,
-      403,
+      400,
     );
     const exported = await request('/api/me/backup', { headers: me });
     assert.equal(exported.status, 200);
     assert.equal(exported.body.owner, userA.id);
+    const part = (headers, body) =>
+      request('/api/me/backup/parts', {
+        method: 'POST',
+        headers: { ...headers, Origin: ADMIN_ORIGIN },
+        body,
+      });
+    const stage = { start: 0, batches: [{ note_id: noteA.body.id, images: '[]' }] };
+    assert.equal((await part({}, stage)).status, 401);
+    const started = await part(me, stage);
+    assert.equal(started.status, 200);
+    const cancel = { upload: started.body.upload, cancel: true };
+    assert.equal((await part(meB, cancel)).status, 409);
+    assert.equal((await part(meB, { ...stage, upload: cancel.upload, start: 1 })).status, 409);
+    assert.equal((await part(me, cancel)).status, 200);
+    const upload = (headers, body) =>
+      request('/api/me/backup/restore', {
+        method: 'POST',
+        headers: { ...headers, Origin: ADMIN_ORIGIN },
+        body: { backup: exported.body, ...body },
+      });
+    const preflight = await upload(me, { dryRun: true });
+    assert.equal(preflight.status, 200, preflight.text);
+    assert.equal((await upload(meB, { dryRun: true })).status, 400);
+    assert.equal(
+      (await upload(me, { dryRun: false, choices: '', token: preflight.body.token })).status,
+      200,
+    );
     assert.ok(exported.body.data.notes.every((note) => note.user_id === userA.id));
     assert.equal(JSON.stringify(exported.body).includes(PASSWORD), false);
 
@@ -1602,7 +1786,407 @@ test('invite HTTP contract, isolation, admin gates and closed features', async (
     assert.equal(limited.status, 429);
     assert.equal(limited.body.code, 'RATE_LIMITED');
     assert.ok(Number(limited.headers['retry-after']) >= 1);
+
+    // 一个来源的垃圾登录只拦自己，其他来源的正常用户仍可登录。
+    const loginFrom = (address, username) =>
+      request('/api/auth/login', {
+        method: 'POST',
+        headers: { Origin: ADMIN_ORIGIN, 'X-Forwarded-For': address },
+        body: { username, password: PASSWORD },
+      });
+    const junk = [];
+    for (let i = 0; i < 31; i++) junk.push((await loginFrom('203.0.113.1', 'junk_' + i)).status);
+    assert.deepEqual([junk[0], junk[29], junk[30]], [401, 401, 429]);
+    assert.equal((await loginFrom('198.51.100.1', 'retry_user')).status, 200);
   } finally {
     await close();
   }
+});
+
+test('announcements and feedback reach admins only through the admin routes', async () => {
+  const { db, request, cookie, close } = await setup();
+  try {
+    const as = (session, path, method = 'GET', body) =>
+      request(path, {
+        method,
+        body,
+        headers: {
+          Origin: ADMIN_ORIGIN,
+          Cookie: cookie(session),
+          'X-Expected-User-Id': session.body.user.id,
+          'User-Agent': 'TestAgent/1.0',
+        },
+      });
+    const admin = await request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'root_admin', password: PASSWORD },
+    });
+    const sid = db.prepare('SELECT id FROM subjects LIMIT 1').get().id;
+    const linked = storeBundle(db, {
+      subject: { id: 654321, name: '续作', type: 2 },
+      episodes: [],
+      characters: [],
+      persons: [],
+    });
+    const seriesPath = '/api/me/admin/series/' + sid + '/' + linked;
+    assert.equal((await as(admin, seriesPath, 'PUT', { kind: 'sequel' })).status, 200);
+    assert.equal(
+      (await request('/api/catalog/' + linked + '/series')).body.items[0].kind,
+      'prequel',
+    );
+    const created = await as(admin, '/api/me/admin/announcements', 'POST', {
+      title: '更新',
+      body: '- 新功能',
+      version: 'v0.3.7',
+      publish: true,
+    });
+    assert.equal(created.status, 201);
+    const member = await request('/api/auth/redeem', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: {
+        inviteCode: issueInvite(db).code,
+        username: 'feedback_member',
+        displayName: '会员',
+        password: PASSWORD,
+        confirmPassword: PASSWORD,
+      },
+    });
+    const booksPath = '/api/me/admin/handbooks';
+    assert.equal((await as(admin, booksPath)).status, 200);
+    assert.equal((await as(member, booksPath)).status, 403);
+    assert.equal((await as(member, booksPath + '/evangelion')).status, 403);
+    assert.equal((await as(member, booksPath + '/evangelion', 'PUT', {})).status, 403);
+    assert.equal((await as(member, seriesPath, 'PUT', { kind: 'hidden' })).status, 403);
+    // Registered after publication: no unread, no popup.
+    assert.equal((await as(member, '/api/me/announcements')).body.unreadCount, 0);
+    db.prepare("UPDATE users SET created_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(
+      member.body.user.id,
+    );
+    const list = await as(member, '/api/me/announcements');
+    assert.equal(list.body.unreadCount, 1);
+    assert.equal(list.body.items[0].version, '0.3.7');
+    const read = await as(member, '/api/me/announcements', 'PUT', {
+      ids: [created.body.id],
+      mark: 'read',
+    });
+    assert.equal(read.body.unreadCount, 0);
+
+    for (const path of ['/api/me/admin/feedback', '/api/me/admin/announcements'])
+      assert.equal((await as(member, path)).status, 403);
+    assert.equal(
+      (await as(member, '/api/me/admin/announcements', 'POST', { title: 'x', body: 'y' })).status,
+      403,
+    );
+    const sent = await as(member, '/api/me/feedback', 'POST', {
+      kind: 'bug',
+      body: '笔记保存失败',
+      page: '/library',
+      appVersion: 'v0.3.7',
+    });
+    assert.equal(sent.status, 201);
+    const pendingCount = async () => (await as(admin, '/api/me/admin/dashboard')).body.openFeedback;
+    assert.equal(await pendingCount(), 1);
+    const inbox = await as(admin, '/api/me/admin/feedback?status=open');
+    assert.equal(inbox.body.open, 1);
+    assert.equal(inbox.body.items[0].user.username, 'feedback_member');
+    assert.equal(inbox.body.items[0].userAgent, 'TestAgent/1.0');
+    assert.equal(
+      (await as(member, `/api/me/admin/feedback/${sent.body.id}`, 'PUT', { status: 'done' }))
+        .status,
+      403,
+    );
+    const handled = await as(admin, `/api/me/admin/feedback/${sent.body.id}`, 'PUT', {
+      status: 'done',
+      reply: '已修复，谢谢',
+    });
+    assert.equal(handled.status, 200);
+    assert.equal(await pendingCount(), 0);
+    await as(admin, `/api/me/admin/feedback/${sent.body.id}`, 'PUT', { status: 'open' });
+    assert.equal(await pendingCount(), 1);
+    const mine = await as(member, '/api/me/feedback');
+    assert.equal(mine.body.items[0].reply, '已修复，谢谢');
+    assert.equal(mine.body.items[0].userAgent, undefined);
+    assert.equal(
+      (await as(admin, `/api/me/admin/announcements/${created.body.id}`, 'DELETE', {})).status,
+      200,
+    );
+  } finally {
+    await close();
+  }
+});
+
+async function auditSession(lab, username = 'root_admin') {
+  const isAdmin = username === 'root_admin';
+  const login = await lab.request('/api/auth/' + (isAdmin ? 'login' : 'redeem'), {
+    method: 'POST',
+    headers: { Origin: ADMIN_ORIGIN },
+    body: {
+      username,
+      password: PASSWORD,
+      ...(isAdmin
+        ? {}
+        : {
+            displayName: username,
+            inviteCode: issueInvite(lab.db).code,
+            confirmPassword: PASSWORD,
+          }),
+    },
+  });
+  assert.ok([200, 201].includes(login.status));
+  const id = login.body.user.id;
+  return {
+    id,
+    call: (path, method = 'GET', body) =>
+      lab.request('/api/me/' + path, {
+        method,
+        body,
+        headers: {
+          Origin: ADMIN_ORIGIN,
+          Cookie: lab.cookie(login),
+          'X-Expected-User-Id': id,
+          'User-Agent': 'private-browser-test',
+        },
+      }),
+  };
+}
+
+test('ADM-01 同一账号网页和设备各成功一批，重试、失败及恢复不多计，后台分来源可对账', async (t) => {
+  const lab = await setup();
+  t.after(lab.close);
+  const admin = await auditSession(lab),
+    user = await auditSession(lab, 'capture_audit');
+  const device = (action, body) =>
+    lab.request('/api/desktop/' + action, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + 'a'.repeat(64), Origin: ADMIN_ORIGIN },
+      body,
+    });
+  const start = await device('start', {});
+  assert.equal((await user.call('desktop/approve', 'POST', start.body)).status, 200);
+  const web = {
+    subjectId: lab.sid,
+    episodeId: 'bgm-episode-10',
+    id: crypto.randomUUID(),
+    rows: [{ seconds: 1, text: '网页' }],
+  };
+  const native = {
+    account: user.id,
+    batch: { ...web, id: crypto.randomUUID(), rows: [...web.rows, { seconds: 2, text: '设备' }] },
+  };
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await user.call('companion', 'POST', web)).status, 201);
+    assert.equal((await device('upload', native)).status, 200);
+  }
+  assert.equal((await device('upload', { ...native, account: 'another' })).status, 409);
+  const { exportPersonal, restorePersonal } = await import('./backup.mjs');
+  const copy = exportPersonal(lab.db, user.id);
+  restorePersonal(lab.db, copy, { userId: user.id });
+  assert.equal((await user.call('companion', 'POST', web)).status, 201);
+  const dashboard = await admin.call('admin/dashboard');
+  assert.equal(dashboard.status, 200);
+  assert.deepEqual(dashboard.body.companion, { today: 2, users: 1, records: 3, month: 2 });
+  assert.deepEqual(dashboard.body.companionSources, {
+    web: { batches: 1, records: 1 },
+    desktop: { batches: 1, records: 2 },
+  });
+  assert.equal((await user.call('admin/dashboard')).status, 403);
+});
+
+test('RISK-14 举报绑定公开版本和回复，区分已撤回内容，不采集上下文，处理结果仅举报人能看', async (t) => {
+  const lab = await setup({ communityEnabled: true });
+  t.after(lab.close);
+  const admin = await auditSession(lab),
+    a = await auditSession(lab, 'author_alpha'),
+    b = await auditSession(lab, 'reader_beta');
+  const { createNote, publishNote, saveDraft } = await import('./personal.mjs');
+  function make(visibility) {
+    const n = createNote(lab.db, a.id, {
+      scope: 'overall',
+      subjectId: lab.sid,
+      body: visibility + '原版内容',
+      visibility,
+    });
+    return publishNote(
+      lab.db,
+      a.id,
+      n.id,
+      { expectedVersion: n.version, spoiler: false, score: 8 },
+      { allowFollowers: true },
+    );
+  }
+  const pub = make('public');
+  lab.db.exec(
+    "CREATE TEMP TRIGGER reject_report BEFORE INSERT ON feedback_reports BEGIN SELECT RAISE(ABORT,'write failed'); END",
+  );
+  const { reportContent } = await import('./messages.mjs');
+  assert.throws(
+    () =>
+      reportContent(lab.db, b.id, {
+        kind: 'report',
+        body: '撤销测试',
+        target: { noteId: pub.id, version: pub.version },
+      }),
+    /write failed/,
+  );
+  assert.equal(lab.db.prepare('SELECT count(*) n FROM feedback').get().n, 0);
+  lab.db.exec('DROP TRIGGER reject_report');
+  const reply = await a.call('impressions/' + pub.id + '/replies', 'POST', { body: '原版回复' });
+  assert.equal(reply.status, 201);
+  const report = (n, extra = {}) =>
+    b.call('feedback', 'POST', {
+      kind: 'report',
+      body: '举报测试',
+      target: { noteId: n.id, version: n.version, ...extra },
+    });
+  for (const n of [make('private'), make('followers'), { ...pub, version: pub.version + 1 }]) {
+    assert.equal((await report(n)).status, 404);
+  }
+  assert.equal((await report(pub, { replyId: crypto.randomUUID() })).status, 404);
+  const first = await report(pub);
+  assert.equal(first.status, 201);
+  const second = await report(pub, { replyId: reply.body.id });
+  assert.equal(second.status, 201);
+  assert.equal((await b.call('admin/feedback')).status, 403);
+  assert.equal((await a.call('feedback')).body.items.length, 0);
+  const mine = await b.call('feedback');
+  assert.equal(mine.body.items[0].kind, 'report');
+  assert.doesNotMatch(mine.text, /原版|private-browser-test|private|followers|revision_/);
+  const queue = async () => (await admin.call('admin/feedback')).body.items;
+  const items = await queue();
+  assert.equal(items.length, 2);
+  const version = items.find((f) => f.id === first.body.id).reviewVersion;
+  assert.equal(version, 1);
+  assert.ok(items.every((f) => !f.page && !f.userAgent && !f.appVersion));
+  const item = items.find((f) => f.id === second.body.id);
+  assert.equal(item.target.body, '原版回复');
+  const { kind, id, actor } = item.target;
+  assert.equal((await admin.call('admin/dashboard', 'POST', { kind, id, actor })).status, 200);
+  assert.equal((await admin.call('admin/dashboard', 'POST', { kind, id, actor })).status, 409);
+  assert.equal((await report(pub, { replyId: id })).status, 404);
+  const draft = saveDraft(lab.db, a.id, pub.id, {
+    expectedVersion: pub.version,
+    visibility: 'public',
+    body: '新版内容',
+  });
+  publishNote(lab.db, a.id, pub.id, { expectedVersion: draft.version, spoiler: false, score: 8 });
+  assert.ok((await queue()).every((f) => f.target === null));
+  const old = items.find((f) => f.id === first.body.id).target;
+  assert.equal(
+    (await admin.call('admin/dashboard', 'POST', { kind: old.kind, id: old.id, actor: old.actor }))
+      .status,
+    409,
+  );
+  assert.equal(
+    (
+      await admin.call('admin/feedback/' + first.body.id, 'PUT', {
+        status: 'done',
+        expectedReviewVersion: version,
+        reply: '管理员回复',
+      })
+    ).status,
+    200,
+  );
+  assert.match((await b.call('feedback')).text, /管理员回复/);
+  assert.equal(
+    (
+      await admin.call('admin/feedback/' + first.body.id, 'PUT', {
+        status: 'open',
+        reply: '另一窗口覆盖',
+        expectedReviewVersion: version,
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (await admin.call('admin/feedback/' + first.body.id, 'PUT', { reply: '未指定版本' })).status,
+    409,
+  );
+  assert.doesNotMatch((await b.call('feedback')).text, /另一窗口覆盖|未指定版本/);
+  assert.doesNotMatch((await a.call('feedback')).text, /管理员回复/);
+  const { deleteAccount } = await import('./community.mjs');
+  deleteAccount(lab.db, b.id);
+  assert.equal(lab.db.prepare('SELECT count(*) n FROM feedback_reports').get().n, 0);
+});
+test('RISK-14 举报重试按账号和意图区分，冲突不覆盖，满额后仍可找回原回执', async (t) => {
+  const lab = await setup({ communityEnabled: true });
+  t.after(lab.close);
+  const admin = await auditSession(lab);
+  const a = await auditSession(lab, 'owner_test');
+  const b = await auditSession(lab, 'reader_retry');
+  const c = await auditSession(lab, 'reader_other');
+  const { createNote, publishNote } = await import('./personal.mjs');
+  const note = createNote(lab.db, a.id, {
+    scope: 'overall',
+    subjectId: lab.sid,
+    body: '公开内容',
+    visibility: 'public',
+  });
+  const pub = publishNote(lab.db, a.id, note.id, {
+    expectedVersion: note.version,
+    spoiler: false,
+    score: 8,
+  });
+  const reply = await a.call('impressions/' + pub.id + '/replies', 'POST', { body: '回复' });
+  const target = { noteId: pub.id, version: pub.version };
+  const data = { kind: 'report', body: '理由甲', target, idempotencyKey: crypto.randomUUID() };
+  const send = (reader, extra = {}) => reader.call('feedback', 'POST', { ...data, ...extra });
+  const count = () => lab.db.prepare('SELECT count(*) n FROM feedback_reports').get().n;
+  const [first, again] = await Promise.all([send(b), send(b)]);
+  assert.equal(first.status, 201);
+  assert.equal(again.status, 201);
+  assert.equal(first.body.id, again.body.id);
+  assert.equal(count(), 1);
+  assert.equal((await send(b, { body: '理由乙' })).status, 409);
+  assert.equal((await send(b, { target: { ...target, replyId: reply.body.id } })).status, 409);
+  for (const idempotencyKey of ['', null, 42, 'x'.repeat(200)])
+    assert.equal((await send(b, { idempotencyKey })).status, 400);
+  assert.equal(count(), 1);
+  const independent = await send(c);
+  assert.equal(independent.status, 201);
+  assert.notEqual(independent.body.id, first.body.id);
+  assert.equal(
+    (
+      await admin.call('admin/feedback/' + first.body.id, 'PUT', {
+        status: 'done',
+        expectedReviewVersion: 1,
+        reply: '已处理',
+      })
+    ).status,
+    200,
+  );
+  for (let i = 0; i < 9; i++)
+    assert.equal((await send(b, { idempotencyKey: crypto.randomUUID() })).status, 201);
+  assert.equal((await send(b, { idempotencyKey: crypto.randomUUID() })).status, 429);
+  assert.equal((await send(b)).body.id, first.body.id);
+  assert.equal(count(), 11);
+  const mine = await b.call('feedback');
+  assert.equal(mine.body.items.find((item) => item.id === first.body.id).reply, '已处理');
+  assert.ok(!mine.text.includes(data.idempotencyKey));
+  assert.equal((await c.call('feedback')).body.items.length, 1);
+});
+
+test('RISK-14 社区关闭仍可反馈，拒绝举报，不接受伪造的目标', async (t) => {
+  const lab = await setup();
+  t.after(lab.close);
+  const user = await auditSession(lab);
+  assert.equal(
+    (
+      await user.call('feedback', 'POST', {
+        kind: 'report',
+        body: '测试',
+        target: { noteId: 'missing', version: 1 },
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await user.call('feedback', 'POST', { kind: 'bug', body: '测试', target: {} })).status,
+    400,
+  );
+  assert.equal(
+    (await user.call('feedback', 'POST', { kind: 'bug', body: '正常测试' })).status,
+    201,
+  );
 });

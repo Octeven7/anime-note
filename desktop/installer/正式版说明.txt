@@ -1,0 +1,3 @@
+﻿团子陪看 0.4.1 · https://dangonote.com/#/companion
+请先安装 PotPlayer。Alt+Shift+D 记录画面。首次同步请在默认浏览器核对账号并输入客户端的六位连接码。手记保存后自动确认。
+安装器直接从 https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2 下载 FFmpeg。微软 WebView2 许可见 LICENSE.txt 与 NOTICE.txt。

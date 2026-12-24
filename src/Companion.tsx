@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import './companion.css';
 import companionManifest from '../companion/manifest.json';
 import { Button } from './components/ui/button';
-import { api, ApiError, useRemote } from './lib/api';
+import { api, ApiError, UPLOAD_TIMEOUT_MS, useRemote } from './lib/api';
 import { useAccount, usePersonalScope } from './components/Account';
 import { DangoLogo } from './components/Brand';
 import CompanionGuide from './CompanionGuide';
@@ -12,11 +12,103 @@ export const companionDownload = `${import.meta.env.BASE_URL}dango-companion-${c
 
 type Batch = {
   id: string;
-  binding?: Binding & { account: string };
+  binding?: Binding & { account?: string };
+  owner?: string;
+  receipt?: { account?: string };
   meta: { raw: string; title: string; season: string; episode: string; key: string };
   rows: { seconds: number; text: string; image: string; id: string }[];
 };
 type Binding = { subjectId: string; episodeId: string };
+
+// Older extension versions can return a batch before checking the active account.
+function matchesAccount(batch: Batch, account: string) {
+  return [batch.owner, batch.binding?.account, batch.receipt?.account].every(
+    (owner) => !owner || owner === account,
+  );
+}
+
+function CompanionAccount() {
+  const account = useAccount();
+  if (!account.user) return null;
+  return (
+    <p>
+      当前账号 {account.user.displayName}{' '}
+      <a href="#/settings/account" target="_blank" rel="noreferrer">
+        切换账号
+      </a>
+    </p>
+  );
+}
+
+// The desktop host opens target=_blank in its only site window. Preserve the
+// batch or note route through login, without permitting arbitrary redirects.
+export function companionReturnPath(query: string) {
+  const pair = new URLSearchParams(query).get('desktopPair');
+  if (pair && /^[a-f0-9]{64}$/.test(pair)) return '/desktop?pair=' + pair;
+  const route = new URLSearchParams(query).get('companionReturn') || '';
+  return /^\/subject\/subject_[a-f0-9-]+\?(?:watchBatch=[a-f0-9-]{36}|note=note_[a-f0-9-]+)$/.test(
+    route,
+  )
+    ? route
+    : null;
+}
+function CompanionLogin() {
+  const desktop = !!(window as Window & { chrome?: { webview?: unknown } }).chrome?.webview;
+  if (desktop)
+    return (
+      <p>
+        请在此窗口
+        <a href={'#/login?companionReturn=' + encodeURIComponent(location.hash.slice(1))}>
+          登录原账号
+        </a>
+        ，登录成功后将自动返回并继续处理这批记录。
+      </p>
+    );
+  return (
+    <p>
+      请在新标签页
+      <a href="#/login" target="_blank" rel="noreferrer">
+        登录原账号
+      </a>
+      ，然后回到此页。
+    </p>
+  );
+}
+
+// Only the exact Note returned by a successful import can reuse these JPEGs.
+// Reopening a note, switching accounts or a legacy ID mismatch uses the server.
+type Capture = { time: string; image: string; sceneId?: string };
+const imported = new WeakMap<Note, { account: string | null; images: Capture[] }>();
+function retainImport(note: Note, batch: Batch, account: string | null) {
+  if (!note.companion || note.published || !batch.rows.length) return;
+  const scenes = note.draft.scenes;
+  if (
+    scenes.length !== batch.rows.length ||
+    scenes.some((s, i) => s.sceneId !== 'capture-' + batch.id.toLowerCase() + '-' + i)
+  )
+    return;
+  const images = batch.rows.flatMap(({ image }, i) =>
+    image?.startsWith('data:image/jpeg;base64,')
+      ? [{ image, time: scenes[i].time, sceneId: scenes[i].sceneId }]
+      : [],
+  );
+  if (!images.length) return;
+  imported.set(note, { account, images });
+  rememberImages(account, note.id, images);
+}
+
+// Screenshots of a note never change after import, but each read is one large
+// uncached response. Keep the last few in memory for this page only.
+const recentImages = new Map<string, Capture[]>();
+export function rememberImages(accountId: string | null, noteId: string, images: Capture[]) {
+  const key = (accountId || 'local') + ':' + noteId;
+  recentImages.delete(key);
+  recentImages.set(key, images);
+  if (recentImages.size > 4) recentImages.delete(recentImages.keys().next().value!);
+}
+export function recallImages(accountId: string | null, noteId: string) {
+  return recentImages.get((accountId || 'local') + ':' + noteId);
+}
 
 export function CompanionPrepare({
   episodeId,
@@ -70,7 +162,6 @@ export function CompanionPrepare({
         variant="outline"
         className="companion-entry-button"
         type="button"
-        title="在播放页用团子陪看边看边记这一集"
         onClick={() => {
           setStatus('正在连接团子陪看…');
           window.postMessage(
@@ -111,6 +202,7 @@ export function CompanionImport({
 }) {
   const account = useAccount();
   const [message, setMessage] = useState('');
+  const [uploading, setUploading] = useState<Batch['rows']>([]);
   const [retry, setRetry] = useState(0);
   const edit = useRef(onEdit);
   edit.current = onEdit;
@@ -128,25 +220,39 @@ export function CompanionImport({
         m.id !== id
       )
         return;
-      if (m.type === 'ack' && synced && m.ok) {
+      if (m.type === 'ack' && synced) {
+        if (!m.ok) {
+          setMessage('主站已收到记录，但陪看未确认回执。请先核对手记，再从待同步重新打开。');
+          return;
+        }
         const target = '#/subject/' + synced.subjectId + '?note=' + synced.id;
-        if (synced.subjectId === subjectId) history.replaceState(null, '', target);
+        if (synced.subjectId === subjectId) history.replaceState(history.state, '', target);
         else location.replace(target);
         return;
       }
       if (m.type !== 'read' || writing) return;
+      clearTimeout(waitingForClient);
       const batch = m.batch as Batch | undefined;
       if (!batch?.binding || batch.binding.subjectId !== subjectId) {
         setMessage(m.error || '无法读取对应单集，请从团子陪看重新打开。');
         return;
       }
-      if (batch.binding.account && batch.binding.account !== (account.accountId || 'local')) {
+      if (!matchesAccount(batch, account.accountId || 'local')) {
         setMessage('请切回选定本集时使用的账号。');
         return;
       }
       writing = true;
+      const shots = batch.rows.filter((r) => r.image);
+      setUploading(shots);
+      if (shots.length) {
+        const mb = shots.reduce((n, r) => n + r.image.length, 0) / 1048576;
+        setMessage(
+          `正在上传 ${shots.length} 张截图（${mb.toFixed(1)} MB），网络较慢时需要一两分钟，请不要关闭窗口…`,
+        );
+      }
       void api<Note>('/api/me/companion', {
         method: 'POST',
+        timeoutMs: UPLOAD_TIMEOUT_MS,
         accountId: account.accountId,
         signal: controller.signal,
         body: { id, rows: batch.rows, subjectId, episodeId: batch.binding.episodeId },
@@ -154,7 +260,9 @@ export function CompanionImport({
         .then((note) => {
           if (controller.signal.aborted) return;
           synced = note;
+          retainImport(note, batch, account.accountId);
           setMessage('');
+          setUploading([]);
           window.postMessage(
             {
               channel: 'dango-request',
@@ -173,35 +281,51 @@ export function CompanionImport({
           if (!controller.signal.aborted) setMessage(e.message);
         });
     }
-    setMessage('正在同步团子陪看草稿…');
+    setUploading([]);
+    setMessage('正在同步团子陪看私密草稿…');
+    const waitingForClient = window.setTimeout(() => {
+      setMessage('未收到陪看客户端或插件的响应，请回到原来的陪看窗口，从待同步重新打开。');
+    }, 16000);
     window.addEventListener('message', receive);
-    window.postMessage({ channel: 'dango-request', type: 'read', id }, location.origin);
+    window.postMessage(
+      { channel: 'dango-request', type: 'read', id, account: account.accountId || 'local' },
+      location.origin,
+    );
     return () => {
+      clearTimeout(waitingForClient);
       controller.abort();
       window.removeEventListener('message', receive);
     };
   }, [id, subjectId, account.canPersonal, account.accountId, retry]);
   if (account.status === 'checking') return null;
-  if (!account.canPersonal)
-    return (
-      <p>
-        请在新标签页
-        <a href="#/login" target="_blank" rel="noreferrer">
-          登录团子手记
-        </a>
-        ，然后回到此页完成同步。
-      </p>
-    );
+  if (!account.canPersonal) return <CompanionLogin />;
   return message ? (
-    <p role="status">
-      {message}{' '}
-      <button type="button" onClick={() => setRetry((n) => n + 1)}>
-        重试
-      </button>
-    </p>
+    <div className="companion-upload">
+      <CompanionAccount />
+      <p role="status">
+        {message}{' '}
+        <button type="button" onClick={() => setRetry((n) => n + 1)}>
+          重试
+        </button>
+      </p>
+      {uploading.length > 0 && (
+        <ul aria-label="正在上传的截图">
+          {uploading.map((row) => (
+            <li key={row.id}>
+              <img src={row.image} alt={row.text || '待上传的截图'} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   ) : null;
 }
 
+// Fetch while the editor loads the catalog. Only the same note object and account can reuse it.
+const prefetch = new WeakMap<
+  Note,
+  { account: string | null; request: Promise<Capture[] | null> }
+>();
 export function CompanionReturn({
   id,
   onEdit,
@@ -248,19 +372,18 @@ export function CompanionReturn({
         },
         location.origin,
       );
-    onEdit(state.data);
+    const note = state.data;
+    const accountId = account.accountId;
+    if (note.companion && !recallImages(accountId, id) && !prefetch.has(note)) {
+      const request = api<Capture[]>('/api/me/companion/' + id + '/images', { accountId }).catch(
+        () => null,
+      );
+      prefetch.set(note, { account: accountId, request });
+    }
+    onEdit(note);
   }, [state.data, subjectId, id, account.accountId]);
   if (subjectId) {
-    if (account.status === 'ready' && !account.canPersonal)
-      return (
-        <p>
-          请在新标签页
-          <a href="#/login" target="_blank" rel="noreferrer">
-            登录原账号
-          </a>
-          后回到此页。
-        </p>
-      );
+    if (account.status === 'ready' && !account.canPersonal) return <CompanionLogin />;
     return state.error ? (
       <p role="alert">
         {state.error} <a href="#/notes">我的笔记</a>
@@ -279,14 +402,33 @@ export function CompanionReturn({
   );
 }
 
-export function useCompanionImages(id?: string) {
+export function useCompanionImages(note?: Note) {
   const scope = usePersonalScope();
-  return useRemote<{ time: string; image: string; sceneId?: string }[]>(
+  const id = note?.companion ? note.id : undefined;
+  const local = note && imported.get(note);
+  const preview =
+    local && scope.enabled && local.account === scope.accountId
+      ? local.images
+      : id && scope.enabled
+        ? recallImages(scope.accountId, id)
+        : null;
+  const remote = useRemote<Capture[]>(
     id || '',
-    (signal, ctx) =>
-      api('/api/me/companion/' + id + '/images', { signal, accountId: ctx.accountId }),
-    { ...scope, enabled: !!id && scope.enabled },
+    async (signal, ctx) => {
+      const entry = note && prefetch.get(note);
+      const initial = entry?.account === ctx.accountId ? await entry?.request : null;
+      const images =
+        initial ??
+        (await api<Capture[]>('/api/me/companion/' + id + '/images', {
+          signal,
+          accountId: ctx.accountId,
+        }));
+      if (id) rememberImages(ctx.accountId, id, images);
+      return images;
+    },
+    { ...scope, enabled: !!id && scope.enabled && !preview },
   );
+  return preview ? { ...remote, data: preview, error: '', loading: false } : remote;
 }
 
 export default function Companion({ id, onEdit }: { id: string; onEdit: (note: Note) => void }) {
@@ -323,7 +465,7 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
     personal,
   );
   useEffect(() => {
-    if (!id) return;
+    if (!id || !account.canPersonal) return;
     function receive(e: MessageEvent) {
       const m = e.data;
       if (
@@ -335,29 +477,47 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
       )
         return;
       if (m.batch) {
+        if (!matchesAccount(m.batch, account.accountId || 'local')) {
+          setError('请切回这批记录原来的账号，刷新后重试。');
+          return;
+        }
         setBatch(m.batch);
         setQuery(m.batch.meta.title);
         setError('');
       } else setError(m.error || '读取记录失败，请从插件重新打开');
     }
     window.addEventListener('message', receive);
-    window.postMessage({ channel: 'dango-request', id, type: 'read' }, location.origin);
+    window.postMessage(
+      {
+        channel: 'dango-request',
+        id,
+        type: 'read',
+        account: account.accountId || 'local',
+      },
+      location.origin,
+    );
     return () => window.removeEventListener('message', receive);
-  }, [id]);
+  }, [id, account.canPersonal, account.accountId]);
   const accountKey = account.accountId || 'local';
   const bindingKey = batch?.meta.key ? 'dango-companion:' + accountKey + ':' + batch.meta.key : '';
   async function sync(binding: Binding) {
     if (!batch || running.current || !account.canPersonal) return;
+    if (!matchesAccount(batch, accountKey)) {
+      setError('请切回选定本集时使用的账号。');
+      return;
+    }
     running.current = true;
     setBusy(true);
     setError('');
     try {
       const note = await api<Note>('/api/me/companion', {
         method: 'POST',
+        timeoutMs: UPLOAD_TIMEOUT_MS,
         accountId: account.accountId,
         body: { id, rows: batch.rows, ...binding },
       });
       if (!mounted.current) return;
+      retainImport(note, batch, account.accountId);
       setSaved(note);
       try {
         if (bindingKey) localStorage.setItem(bindingKey, JSON.stringify(binding));
@@ -408,7 +568,11 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
   return (
     <section className="page-shell companion-page">
       <h1>团子陪看</h1>
-      {saved ? (
+      {account.status === 'checking' ? (
+        <p role="status">正在确认登录状态…</p>
+      ) : !account.canPersonal ? (
+        <CompanionLogin />
+      ) : saved ? (
         <>
           <p>本集草稿已同步</p>
           <button onClick={() => onEdit(saved)}>打开本集手记</button>
@@ -416,78 +580,71 @@ export default function Companion({ id, onEdit }: { id: string; onEdit: (note: N
       ) : (
         <>
           <h2>整理本集记录</h2>
+          <CompanionAccount />
           {batch ? (
             <>
               <p>
                 {batch.meta.raw} · {batch.rows.length} 个时间点 ·{' '}
                 {batch.rows.filter((r) => r.image).length} 张私密截图
               </p>
-              {account.canPersonal ? (
-                <>
-                  <p>保存到 {account.user?.displayName || '本机账号'} 的私密草稿</p>
-                  <label>
-                    搜索番名{' '}
-                    <input
-                      value={query}
-                      onChange={(e) => {
-                        setQuery(e.target.value);
-                        setSubject('');
-                        setEpisode('');
-                      }}
-                      placeholder="输入译名，留空看书架"
-                    />
-                  </label>
-                  <label>
-                    作品{' '}
-                    <select
-                      value={subject}
-                      onChange={(e) => {
-                        setSubject(e.target.value);
-                        setEpisode('');
-                      }}
-                    >
-                      <option value="">选择作品</option>
-                      {candidates?.map((s) => (
-                        <option value={s.id} key={s.id}>
-                          {s.name_cn || s.name} {s.air_date?.slice(0, 4)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    分集{' '}
-                    <select value={episode} onChange={(e) => setEpisode(e.target.value)}>
-                      <option value="">选择对应章节</option>
-                      {detail.data?.id === subject &&
-                        detail.data.episodes?.map((ep) => (
-                          <option key={ep.id} value={ep.id}>
-                            {ep.type === 0 ? '第' : '特别章节 '}
-                            {ep.sort} {ep.name_cn || ep.name}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  {batch.meta.episode && (
-                    <p>
-                      播放页标为 {batch.meta.season && '第 ' + batch.meta.season + ' 季 '}第{' '}
-                      {batch.meta.episode} 话
-                    </p>
-                  )}
-                  <button
-                    disabled={!subject || !episode || busy}
-                    onClick={() => void sync({ subjectId: subject, episodeId: episode })}
-                  >
-                    {busy ? '正在同步…' : '确认并编辑本集手记'}
-                  </button>
-                </>
-              ) : (
-                <a href="#/login" target="_blank" rel="noreferrer">
-                  登录后回到此页同步
-                </a>
+              <p>保存到当前账号的私密草稿</p>
+              <label>
+                搜索番名{' '}
+                <input
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setSubject('');
+                    setEpisode('');
+                  }}
+                  placeholder="输入译名，留空看书架"
+                />
+              </label>
+              <label>
+                作品{' '}
+                <select
+                  value={subject}
+                  onChange={(e) => {
+                    setSubject(e.target.value);
+                    setEpisode('');
+                  }}
+                >
+                  <option value="">选择作品</option>
+                  {candidates?.map((s) => (
+                    <option value={s.id} key={s.id}>
+                      {s.name_cn || s.name} {s.air_date?.slice(0, 4)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                分集{' '}
+                <select value={episode} onChange={(e) => setEpisode(e.target.value)}>
+                  <option value="">选择对应章节</option>
+                  {detail.data?.id === subject &&
+                    detail.data.episodes?.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {ep.type === 0 ? '第' : '特别章节 '}
+                        {ep.sort} {ep.name_cn || ep.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              {batch.meta.episode && (
+                <p>
+                  播放页标为 {batch.meta.season && '第 ' + batch.meta.season + ' 季 '}第{' '}
+                  {batch.meta.episode} 话
+                </p>
               )}
+              <button
+                disabled={!subject || !episode || busy}
+                onClick={() => void sync({ subjectId: subject, episodeId: episode })}
+              >
+                {busy ? '正在同步…' : '确认并编辑本集手记'}
+              </button>
             </>
           ) : (
-            <p>正在等待插件里的记录。请从扩展面板打开待同步批次。</p>
+            !error && <p>正在等待插件里的记录。请从扩展面板打开待同步批次。</p>
           )}
           {(error || catalog.error || detail.error) && (
             <p role="alert">{error || catalog.error || detail.error}</p>

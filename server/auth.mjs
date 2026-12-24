@@ -5,6 +5,7 @@ import {
   scrypt as scryptCallback,
   timingSafeEqual,
 } from 'node:crypto';
+import { isIP } from 'node:net';
 import { promisify } from 'node:util';
 import { transaction } from './database.mjs';
 import { InputError } from './catalog.mjs';
@@ -135,15 +136,46 @@ async function consumeEquivalentWork(password, options) {
   return timingSafeEqual(DUMMY_HASH, actual);
 }
 
+const LOOPBACK = /^(?:127\.|::1$)/;
+
+/**
+ * 请求来源，只用于限流。API 只监听回环地址，Caddy 会把真实客户端写在
+ * X-Forwarded-For 的最后一项；更靠前的内容可由客户端伪造，不采用。
+ */
+export function requestSource(req) {
+  const plain = (value) => value.trim().replace(/^::ffff:(?=\d+\.)/i, '');
+  const peer = plain(req.socket?.remoteAddress ?? '');
+  const forwarded = plain(
+    String(req.headers['x-forwarded-for'] ?? '')
+      .split(',')
+      .at(-1),
+  );
+  const address = LOOPBACK.test(peer) && isIP(forwarded) ? forwarded : peer;
+  if (isIP(address) !== 6) return address || 'unknown';
+  // 一个 IPv6 用户通常拥有整段 /64，按段计数。
+  const [head, tail] = address.toLowerCase().split('%')[0].split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const gap = tail === undefined ? 0 : Math.max(0, 8 - left.length - right.length);
+  return [...left, ...Array(gap).fill('0'), ...right]
+    .slice(0, 4)
+    .map((part) => parseInt(part, 16).toString(16))
+    .join(':');
+}
+
+/**
+ * 带来源时，同一来源、同一来源对同一账号、同一账号的全部来源各有上限，
+ * 不设全站上限，避免一个来源让所有人无法登录。不带来源时只按 key 计数。
+ */
 export function createAuthLimiter({
   now = Date.now,
   windowMs = 60_000,
   accountLimit = 5,
-  globalLimit = 30,
+  sourceLimit = 30,
+  sharedLimit = 60,
   maxKeys = 5000,
 } = {}) {
   const buckets = new Map();
-  let global = { count: 0, resetAt: 0 };
   function bucket(key) {
     const current = buckets.get(key);
     if (current && current.resetAt > now()) return current;
@@ -154,17 +186,23 @@ export function createAuthLimiter({
     return next;
   }
   return {
-    take(key) {
-      const time = now();
-      if (global.resetAt <= time) global = { count: 0, resetAt: time + windowMs };
-      global.count++;
-      const item = bucket(key);
-      item.count++;
-      if (global.count > globalLimit) throw rateLimited(global.resetAt - time);
-      if (item.count > accountLimit) throw rateLimited(item.resetAt - time);
+    take(key, source) {
+      const limits = source
+        ? [
+            ['source:' + source, sourceLimit],
+            [key + '|' + source, accountLimit],
+            [key, sharedLimit],
+          ]
+        : [[key, accountLimit]];
+      // 前一层已超限就不再计入后一层，被拒的请求不会占用账号的共用额度。
+      for (const [name, limit] of limits) {
+        const item = bucket(name);
+        if (item.count >= limit) throw rateLimited(item.resetAt - now());
+        item.count++;
+      }
     },
-    reset(key) {
-      buckets.delete(key);
+    reset(key, source) {
+      buckets.delete(source ? key + '|' + source : key);
     },
     size: () => buckets.size,
   };
@@ -341,13 +379,13 @@ export function createAuthService(
     if (config.mode !== 'invite')
       throw new ServiceError(403, '本机模式不需要登录', 'FEATURE_DISABLED');
   }
-  async function login(input, oldToken = null) {
+  async function login(input, oldToken = null, source = null) {
     assertInviteMode();
     object(input, ['username', 'password']);
     const username = normalizeUsername(input.username);
     const password = validateLoginPassword(input.password);
     const limitKey = 'login:' + username;
-    limiter.take(limitKey);
+    limiter.take(limitKey, source);
     const credential = db
       .prepare(
         `SELECT c.*,u.id,u.display_name,u.role FROM account_credentials c
@@ -371,10 +409,10 @@ export function createAuthService(
       revokeToken(oldToken, nowIso(created));
       insertSession(credential.user_id, tokenValue, created);
     });
-    limiter.reset(limitKey);
+    limiter.reset(limitKey, source);
     return { user: publicUser(credential), token: tokenValue };
   }
-  async function redeem(input, oldToken = null) {
+  async function redeem(input, oldToken = null, source = null) {
     assertInviteMode();
     object(input, ['inviteCode', 'username', 'displayName', 'password', 'confirmPassword']);
     if (typeof input.inviteCode !== 'string' || !input.inviteCode.trim())
@@ -385,7 +423,7 @@ export function createAuthService(
     const displayName = validateDisplayName(input.displayName);
     const password = validatePasswordConfirmation(input.password, input.confirmPassword);
     const limitKey = 'redeem:' + username;
-    limiter.take(limitKey);
+    limiter.take(limitKey, source);
     const inviteHash = digest(inviteCode);
     const available = db
       .prepare(
@@ -410,18 +448,18 @@ export function createAuthService(
           throw new ServiceError(400, '邀请码无效、已过期或已使用', 'INVALID_INVITE');
       },
     );
-    limiter.reset(limitKey);
+    limiter.reset(limitKey, source);
     return createdAccount;
   }
 
-  async function registerVerified(input, oldToken, bindVerifiedEmail) {
+  async function registerVerified(input, oldToken, bindVerifiedEmail, source = null) {
     assertInviteMode();
     object(input, ['username', 'displayName', 'password', 'confirmPassword']);
     const username = normalizeUsername(input.username);
     const displayName = validateDisplayName(input.displayName ?? username);
     const password = validatePasswordConfirmation(input.password, input.confirmPassword);
     const limitKey = 'register:' + username;
-    limiter.take(limitKey);
+    limiter.take(limitKey, source);
     const account = await createMember(
       username,
       displayName,
@@ -429,7 +467,7 @@ export function createAuthService(
       oldToken,
       bindVerifiedEmail,
     );
-    limiter.reset(limitKey);
+    limiter.reset(limitKey, source);
     return account;
   }
 

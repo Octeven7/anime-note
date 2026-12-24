@@ -116,10 +116,12 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
   const dir = mkdtempSync(join(tmpdir(), 'anime-db-'));
   try {
     let db = openDatabase(join(dir, 'test.sqlite'));
-    const id = transaction(db, () => upsertSubject(db, {
-      ...raw(),
-      name: 'CLANNAD 〜AFTER STORY〜',
-    }));
+    const id = transaction(db, () =>
+      upsertSubject(db, {
+        ...raw(),
+        name: 'CLANNAD 〜AFTER STORY〜',
+      }),
+    );
     const overlord = upsertSubject(db, { id: 112146, type: 2, name: 'OVERLORD' });
     db.exec(`
       DROP TABLE subject_title_search;
@@ -145,12 +147,28 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
       DROP TABLE detail_failures;
       DROP TABLE detail_cooldown;
       DROP TABLE detail_recovery;
+      DROP TRIGGER cancel_bangumi_writes;
+      DROP TABLE restore_sync;
+      DROP TABLE IF EXISTS feedback_reports; DROP TABLE search_term_works; DROP TABLE search_terms; DROP TABLE desktop_grants; DROP TABLE handbook_versions; DROP TABLE series_feedback; DROP TABLE viewing_steps; DROP TABLE viewing_guides;
+      DROP VIEW archive_series; DROP TABLE series_overrides; DROP TABLE series_links; DROP TABLE removed_releases;
+      DROP TABLE announcement_reads;
+      DROP TABLE announcements;
+      DROP TABLE feedback;
+      DROP TRIGGER active_login;
+      DROP TABLE activity;
+      DROP TABLE operations;
+      DROP TABLE hidden_replies;
+      DROP TABLE avatars;
+      DROP TABLE bangumi_writes;
+      DROP TRIGGER clear_disabled_collection;
+      DROP TABLE bangumi_collection_jobs;
+      ALTER TABLE bangumi_connections DROP COLUMN sync_collection;
       DELETE FROM schema_migrations WHERE version>=18;
     `);
     db.close();
     db = openDatabase(join(dir, 'test.sqlite'));
     assert.equal(getSubject(db, id).name_cn, '葬送的芙莉莲');
-    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 22);
+    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 36);
     assert.equal(search(db, 'q=CLANNAD+AFTER+STORY').items[0].id, id);
     assert.equal(search(db, 'q=FRIEREN').items[0].id, id);
     assert.equal(search(db, 'q=骨王').items[0].id, overlord);
@@ -162,9 +180,14 @@ test('数据库迁移可重复打开，存储能在服务重启后恢复', () =>
 test('找番和陪看按匹配档位与跳字跨度排序，保持筛选和分页语义', () => {
   const db = openDatabase(':memory:');
   try {
-    const put = (id, name, extra) => upsertSubject(db, {
-      id, type: 2, name, date: '2008-10-02', ...extra,
-    });
+    const put = (id, name, extra) =>
+      upsertSubject(db, {
+        id,
+        type: 2,
+        name,
+        date: '2008-10-02',
+        ...extra,
+      });
     put(51, 'CLANNAD -クラナド-', { name_cn: 'CLANNAD', rating: { score: 8, total: 500 } });
     put(876, 'CLANNAD 〜AFTER STORY〜', { rating: { score: 9, total: 600 } });
     put(37874, 'CLANNAD 〜AFTER STORY〜もうひとつの世界 杏編', {
@@ -202,7 +225,11 @@ test('找番和陪看按匹配档位与跳字跨度排序，保持筛选和分�
       assert.deepEqual(ids(find(db, query('clas 杏篇'))), [37874]);
       assert.deepEqual(ids(find(db, query('恋人不行'))), [524707, 587454, 10]);
       assert.deepEqual(ids(find(db, query('白2'))), [161610, 69496]);
-      for (const title of ['CLANNAD AFTER STORY', 'CLANNAD ～AFTER STORY～', 'CLANNAD 〜AFTER STORY〜']) {
+      for (const title of [
+        'CLANNAD AFTER STORY',
+        'CLANNAD ～AFTER STORY～',
+        'CLANNAD 〜AFTER STORY〜',
+      ]) {
         assert.deepEqual(ids(find(db, query(title))), [876, 37874]);
       }
       assert.equal(ids(find(db, query('CLANNAD ～AFTER STORY～另一个世界 杏篇')))[0], 37874);
@@ -272,13 +299,19 @@ test('目录改名和归档索引重建更新标题索引且可回滚', () => {
       rebuildSubjectIndex(db, id);
     });
     assert.equal(search(db, 'q=Archive+Alias').items[0].id, id);
-    assert.throws(() => transaction(db, () => {
-      upsertSubject(db, { ...raw(), infobox: [] });
-      throw new Error('rollback');
-    }), /rollback/);
+    assert.throws(
+      () =>
+        transaction(db, () => {
+          upsertSubject(db, { ...raw(), infobox: [] });
+          throw new Error('rollback');
+        }),
+      /rollback/,
+    );
     assert.equal(search(db, 'q=Archive+Alias').items[0].id, id);
     assert.equal(searchCatalog(db, new URLSearchParams({ q: '更新后的作品名' })).items[0].id, id);
-    db.exec("INSERT INTO subject_title_search(subject_title_search, rank) VALUES ('integrity-check', 1)");
+    db.exec(
+      "INSERT INTO subject_title_search(subject_title_search, rank) VALUES ('integrity-check', 1)",
+    );
   } finally {
     db.close();
   }

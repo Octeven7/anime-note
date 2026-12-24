@@ -316,7 +316,7 @@ export function publishNote(
   userId,
   id,
   input,
-  { allowPublic = true, allowFollowers = false } = {},
+  { allowPublic = true, allowFollowers = false, onPublished } = {},
 ) {
   object(input, ['expectedVersion', 'spoiler', 'score', 'ratingSnapshot']);
   return transaction(db, () => {
@@ -392,6 +392,7 @@ export function publishNote(
     ).run(next, t, rid, id, userId);
     if (input.score !== undefined) insertRating(db, userId, n.subject_id, input.score, rid);
     if (n.scope === 'episode') markEpisodes(db, userId, n.subject_id, n.episode_id, true);
+    onPublished?.(rid);
     return getNote(db, userId, id);
   });
 }
@@ -608,7 +609,7 @@ export function publicImpressions(db, subjectId, p, { community = false, viewerI
               .prepare('SELECT count(*) AS n FROM impression_likes WHERE revision_id=?')
               .get(r.id).n,
             replyCount: db
-              .prepare('SELECT count(*) AS n FROM impression_replies WHERE revision_id=?')
+              .prepare('SELECT count(*) AS n FROM impression_replies WHERE revision_id=? AND id NOT IN (SELECT id FROM hidden_replies)')
               .get(r.id).n,
             liked: !!db
               .prepare('SELECT 1 FROM impression_likes WHERE revision_id=? AND user_id=?')
@@ -727,19 +728,19 @@ function markEpisodes(
 }
 
 export function quickRecordEpisode(db, userId, subjectId, episodeId, input) {
-  object(input, ['feeling', 'body', 'idempotencyKey']);
+  object(input, ['feeling', 'body', 'idempotencyKey', 'allowWatched']);
+  if (input.allowWatched !== undefined && typeof input.allowWatched !== 'boolean')
+    throw new InputError('allowWatched 必须为布尔值');
   if (!feelings.includes(input.feeling)) throw new InputError('请选择单集观感');
   const idempotencyKey = `quick-record:${string(input.idempotencyKey, '幂等键', 100)}`;
   return transaction(db, () => {
     const existing = db
       .prepare('SELECT 1 FROM idempotency_keys WHERE user_id=? AND key=?')
       .get(userId, idempotencyKey);
-    if (
-      !existing &&
-      db
-        .prepare('SELECT 1 FROM episode_progress WHERE user_id=? AND episode_id=? AND watched=1')
-        .get(userId, episodeId)
-    )
+    const watched = db
+      .prepare('SELECT 1 FROM episode_progress WHERE user_id=? AND episode_id=? AND watched=1')
+      .get(userId, episodeId);
+    if (!existing && watched && !input.allowWatched)
       throw new ServiceError(
         409,
         '这一话已经标为已看，可打开笔记补写感想',
@@ -759,9 +760,15 @@ export function quickRecordEpisode(db, userId, subjectId, episodeId, input) {
       },
       { updateProgress: false },
     );
-    if (!existing)
+    const progressChanged = !existing && !watched;
+    if (progressChanged)
       markEpisodes(db, userId, subjectId, episodeId, true, { manual: true, onlyEpisode: true });
-    return { note, progress: progress(db, userId, subjectId), replayed: !!existing };
+    return {
+      note,
+      progress: progress(db, userId, subjectId),
+      replayed: !!existing,
+      progressChanged,
+    };
   });
 }
 export function ratingHistory(db, userId, subjectId) {
@@ -783,14 +790,16 @@ function insertRating(db, userId, subjectId, score, revisionId = null) {
     'INSERT INTO overall_ratings(id,user_id,subject_id,score,rated_at,revision_id) VALUES(?,?,?,?,?,?)',
   ).run(`rating_${randomUUID()}`, userId, subjectId, score, t, revisionId);
 }
-export function addRating(db, userId, subjectId, input) {
+export function addRating(db, userId, subjectId, input, onRated) {
   object(input, ['score']);
   subject(db, subjectId);
   if (!Number.isInteger(input.score) || input.score < 1 || input.score > 10)
     throw new InputError('整体评分须为1至10整数');
   return transaction(db, () => {
     insertRating(db, userId, subjectId, input.score);
-    return ratingHistory(db, userId, subjectId);
+    const saved = ratingHistory(db, userId, subjectId);
+    onRated?.(saved.current.id);
+    return saved;
   });
 }
 export function listCollections(db, userId, p) {
@@ -850,7 +859,8 @@ export function listCollections(db, userId, p) {
 }
 
 export function annualStats(db, userId, p, { publicOnly = false } = {}) {
-  const value = p.get('year') ?? String(new Date().getUTCFullYear());
+  // 年份按北京时间划分，北京时间元旦 0 点是 UTC 前一天 16 点。
+  const value = p.get('year') ?? String(new Date(Date.now() + 8 * 3600_000).getUTCFullYear());
   if (!/^\d{4}$/.test(value) || Number(value) < 1900 || Number(value) > 2200)
     throw new InputError('无效统计年份');
   const year = Number(value);
@@ -858,18 +868,19 @@ export function annualStats(db, userId, p, { publicOnly = false } = {}) {
     ? `JOIN note_revisions d ON d.id=n.published_revision_id AND d.is_public=1
        JOIN subjects s ON s.id=n.subject_id AND s.nsfw=0`
     : 'JOIN note_drafts d ON d.note_id=n.id';
-  const timestamp = publicOnly ? 'd.created_at' : 'n.updated_at';
+  // 归年看笔记的创建时间，之后修改或重新发布都不会换年份；同年有多篇时取最近一篇的观感。
+  const latest = publicOnly ? 'd.created_at' : 'n.updated_at';
   const perEpisode = db
     .prepare(
       `WITH entries AS (
       SELECT n.episode_id AS episodeId,n.subject_id AS subjectId,d.feeling,
-             row_number() OVER (PARTITION BY n.episode_id ORDER BY ${timestamp} DESC,n.id DESC) AS position
+             row_number() OVER (PARTITION BY n.episode_id ORDER BY ${latest} DESC,n.id DESC) AS position
         FROM notes n ${source}
        WHERE n.user_id=? AND n.deleted_at IS NULL AND n.scope='episode'
-         AND d.feeling IS NOT NULL AND ${timestamp}>=? AND ${timestamp}<?
+         AND d.feeling IS NOT NULL AND n.created_at>=? AND n.created_at<?
     ) SELECT episodeId, subjectId, feeling FROM entries WHERE position=1`,
     )
-    .all(userId, `${year}-01-01`, `${year + 1}-01-01`);
+    .all(userId, `${year - 1}-12-31T16:00:00.000Z`, `${year}-12-31T16:00:00.000Z`);
   const distribution = Object.fromEntries(feelings.map((feeling) => [feeling, 0]));
   const masterpieces = new Map();
   for (const entry of perEpisode) {

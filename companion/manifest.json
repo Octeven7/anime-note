@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "团子陪看",
-  "version": "0.3.7",
+  "version": "0.3.10",
   "host_permissions": [
     "https://dangonote.com/*",
     "https://www.bilibili.com/*"
@@ -13,7 +13,7 @@
     "48": "icons/dango-48.png",
     "128": "icons/dango-128.png"
   },
-  "permissions": ["storage", "activeTab", "scripting"],
+  "permissions": ["storage", "unlimitedStorage", "activeTab", "scripting"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "action": {
     "default_popup": "popup.html",
@@ -24,7 +24,7 @@
     }
   },
   "background": {
-    "service_worker": "worker.js"
+    "service_worker": "worker-0.3.10.js"
   },
   "commands": {
     "mark": {

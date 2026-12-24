@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   X,
   Plus,
@@ -15,6 +15,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { Button } from './components/ui/button';
+import { SyncNotice } from './components/SyncNotice';
 import {
   Dialog,
   DialogPortal,
@@ -24,12 +25,14 @@ import {
   DialogDescription,
   DialogClose,
 } from './components/ui/dialog';
-import { feelings, type Episode, type Note, type Content } from './types';
+import { feelings, type Episode, type Feeling, type Note, type Content } from './types';
 import { useDraft } from './lib/useDraft';
 import { api, download, useRemote } from './lib/api';
 import { useAccount, usePersonalScope } from './components/Account';
 import { useBangumiConnection } from './components/BangumiConnection';
 import { FeelFace } from './components/common';
+import { mid, play } from './motion/core';
+import { feelMood, logoMood, shake } from './motion/moods';
 import { NoteList } from './NotesPage';
 import { NoteBody } from './Markdown';
 import { SubjectRating } from './components/SubjectRating';
@@ -37,7 +40,7 @@ import { normalizeTimestamp } from './lib/time';
 import { useCompanionImages, CompanionPrepare } from './Companion';
 type Audience = 'private' | 'followers' | 'public';
 const AUDIENCE: { value: Audience; label: string; hint: string }[] = [
-  { value: 'private', label: '仅自己可见', hint: '记录默认私密，公开状态由你单独决定。' },
+  { value: 'private', label: '仅自己可见', hint: '' },
   { value: 'followers', label: '关注我的人', hint: '只有已经关注你的账号能在感想区看到。' },
   {
     value: 'public',
@@ -63,7 +66,9 @@ export function Visibility({
       <div className="visibility-head">
         <span className="visibility-text">
           <strong>{AUDIENCE.find((o) => o.value === value)?.label}</strong>
-          <span>{AUDIENCE.find((o) => o.value === value)?.hint}</span>
+          {AUDIENCE.find((o) => o.value === value)?.hint && (
+            <span>{AUDIENCE.find((o) => o.value === value)?.hint}</span>
+          )}
         </span>
         {options.length === 2 ? (
           <button
@@ -118,6 +123,7 @@ export default function Recorder({
   subjectTitle,
   episode,
   note,
+  feeling,
   watched,
   onWatched,
   onClose,
@@ -128,6 +134,8 @@ export default function Recorder({
   subjectTitle: string;
   episode?: Episode;
   note?: Note;
+  /** 打开前已经选好的观感，草稿里还没有观感时填进去 */
+  feeling?: Feeling;
   watched?: boolean;
   onWatched?: () => Promise<string | undefined>;
   onClose: () => void;
@@ -135,10 +143,11 @@ export default function Recorder({
   onEditHistory: (n: Note) => void;
 }) {
   const [tick, setTick] = useState(0);
-  const captures = useCompanionImages(note?.companion ? note.id : undefined);
+  const captures = useCompanionImages(note);
   const scope = episode ? 'episode' : 'overall';
   const account = useAccount();
   const bangumi = useBangumiConnection();
+  const [reviewRequest, setReviewRequest] = useState<string>();
   const [syncReview, setSyncReview] = useState(false);
   const personalScope = usePersonalScope();
   const draft = useDraft(
@@ -166,12 +175,54 @@ export default function Recorder({
     [ratingBusy, setRatingBusy] = useState(false),
     [hint, setHint] = useState('');
   const area = useRef<HTMLTextAreaElement>(null),
-    submitting = useRef(false);
+    submitting = useRef(false),
+    saveButton = useRef<HTMLSpanElement>(null),
+    seat = useRef<HTMLSpanElement>(null),
+    jumpFrom = useRef<Element | null>(null);
+  // 保存按钮的反馈：成功显示一会儿就复原，失败一直留到再次保存或改了内容
+  const [outcome, setOutcome] = useState<'' | 'ok' | 'bad'>('');
+  useEffect(() => {
+    if (outcome !== 'ok') return;
+    const timer = setTimeout(() => setOutcome(''), 1600);
+    return () => clearTimeout(timer);
+  }, [outcome]);
   const patch = (value: Partial<Content>) => {
     draft.setContent((c) => ({ ...c, ...value }));
     setSpoiler(null);
     setHint('');
+    setOutcome('');
   };
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (!draft.ready || prefilled.current) return;
+    prefilled.current = true;
+    if (feeling && !draft.content.feeling) patch({ feeling });
+  }, [draft.ready]);
+  // 选中的团子从按钮跳进页头的座位
+  useLayoutEffect(() => {
+    const from = jumpFrom.current,
+      face = seat.current?.firstElementChild;
+    jumpFrom.current = null;
+    if (!from || !face) return;
+    const p = mid(from),
+      q = mid(seat.current!),
+      x = p.x - q.x,
+      y = p.y - q.y;
+    void play(
+      face,
+      [
+        { transform: `translate(${x}px,${y}px)` },
+        {
+          transform: `translate(${x * 0.4}px,${Math.min(y, 0) * 0.4 - 26}px) scale(1.15) rotate(12deg)`,
+          offset: 0.55,
+        },
+        { transform: 'scale(1.16,.78)', offset: 0.85 },
+        { transform: 'none' },
+      ],
+      300,
+      { easing: 'ease-out' },
+    );
+  }, [draft.content.feeling]);
   const submit = async () => {
     if (ratingBusy) {
       setHint('评分正在保存，请稍等。');
@@ -181,8 +232,11 @@ export default function Recorder({
     submitting.current = true;
     setBusy(true);
     setHint('');
+    setOutcome('');
     try {
-      const saved = await draft.publish(spoiler, undefined, ratingSnapshot);
+      setReviewRequest(undefined);
+      const sendReview = scope === 'overall' && syncReview && !!bangumi.data?.connection;
+      const saved = await draft.publish(spoiler, undefined, ratingSnapshot, sendReview);
       if (saved.companion && saved.published)
         window.postMessage(
           {
@@ -193,21 +247,16 @@ export default function Recorder({
           },
           location.origin,
         );
-      if (scope === 'overall' && syncReview && bangumi.data?.connection && saved.published) {
-        try {
-          const response = await api<{ message: string }>(`/api/me/bangumi/reviews/${saved.id}`, {
-            method: 'POST',
-            accountId: account.accountId,
-            body: { publishedRevisionId: saved.published.id },
-          });
-          setHint('总评已保存。' + response.message);
-        } catch (error) {
-          setHint(
-            '总评已保存，Bangumi 同步失败。' + (error as Error).message + ' 可再次点击保存重试。',
-          );
-        }
+      if (sendReview) {
+        setReviewRequest(saved.reviewSync?.requestId);
+        if (!saved.reviewSync?.requestId) setHint('总评同步失败');
       } else setHint(saved.bangumiSync?.message || '已保存到数据库。可以关闭，也可以继续编辑。');
+      setOutcome('ok');
+      logoMood('ok');
     } catch {
+      setOutcome('bad');
+      logoMood('bad');
+      shake(saveButton.current);
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -263,6 +312,22 @@ export default function Recorder({
                 {subjectTitle} · {note ? '编辑记录' : '新记录'}
               </DialogDescription>
             </div>
+            {episode && (
+              <span
+                className={`feel-seat${draft.content.feeling ? ' is-taken' : ''}`}
+                ref={seat}
+                aria-hidden="true"
+              >
+                {draft.content.feeling && (
+                  <FeelFace
+                    key={draft.content.feeling}
+                    value={draft.content.feeling}
+                    size={42}
+                    seat
+                  />
+                )}
+              </span>
+            )}
             <DialogClose asChild>
               <button type="button" className="icon-button" aria-label="关闭记录页">
                 <X size={20} />
@@ -339,20 +404,22 @@ export default function Recorder({
               {episode ? (
                 <section className="editor-section">
                   <h3>这一集，感觉如何？</h3>
-                  <p className="editor-sub">
-                    默认不评价；再次点击已选项可取消，点击其他选项可切换。
-                  </p>
                   <div className="feeling-picker" role="group" aria-label="单集观感">
                     {feelings.map((f, i) => (
                       <button
                         key={f.value}
                         aria-pressed={draft.content.feeling === f.value}
                         className={`feel-option${draft.content.feeling === f.value ? ` selected feel-${i}` : ''}`}
-                        onClick={() =>
-                          patch({ feeling: draft.content.feeling === f.value ? null : f.value })
-                        }
+                        onClick={(e) => {
+                          const next = draft.content.feeling === f.value ? null : f.value;
+                          if (next) {
+                            jumpFrom.current = e.currentTarget.querySelector('.feel-face');
+                            feelMood(e.currentTarget, i);
+                          }
+                          patch({ feeling: next });
+                        }}
                       >
-                        <FeelFace value={f.value} size={26} />
+                        <FeelFace value={f.value} size={30} />
                         {f.label}
                       </button>
                     ))}
@@ -370,9 +437,7 @@ export default function Recorder({
                       setSpoiler(null);
                     }}
                   />
-                  <p className="editor-sub">
-                    点击星星立即保存分数。保存文字不会重复打分，关闭编辑器也不会撤销已打分数。
-                  </p>
+                  <p className="editor-sub">分数点击即保存，关闭编辑器不会撤销。</p>
                 </section>
               )}
               <section className="editor-section">
@@ -394,7 +459,6 @@ export default function Recorder({
                     ].map((t) => (
                       <button
                         key={t.label}
-                        title={t.label}
                         aria-label={t.label}
                         onClick={() => {
                           setPreview(false);
@@ -470,7 +534,15 @@ export default function Recorder({
                       添加
                     </Button>
                   </div>
-                  {captures.error && <p role="status">{captures.error}</p>}
+                  {captures.loading && <p role="status">正在读取私密截图…</p>}
+                  {captures.error && (
+                    <p role="alert">
+                      {captures.error}{' '}
+                      <button type="button" onClick={captures.reload}>
+                        重试读取截图
+                      </button>
+                    </p>
+                  )}
                   {draft.content.scenes.map((s, i) => (
                     <div key={s.sceneId || i}>
                       <div className="scene-editor">
@@ -533,7 +605,7 @@ export default function Recorder({
                           // 截图与时间、描述同一网格，对齐描述列；私密标记贴在图角，不另占一行。
                           <figure key={j} className="scene-shot">
                             <img src={p.image} alt={'名场面 ' + s.time + ' 的私密截图'} />
-                            <span className="scene-shot-badge" title="团子陪看截图，仅自己可见">
+                            <span className="scene-shot-badge">
                               <Lock size={11} aria-hidden="true" />
                               仅自己
                             </span>
@@ -566,6 +638,13 @@ export default function Recorder({
                 </label>
               )}
             </fieldset>
+            {reviewRequest && (
+              <SyncNotice
+                key={reviewRequest}
+                label="总评"
+                path={`/api/me/bangumi/writes/${reviewRequest}`}
+              />
+            )}
             {(draft.error || hint) && (
               <p
                 role={draft.error ? 'alert' : 'status'}
@@ -649,13 +728,39 @@ export default function Recorder({
               {draft.bangumiSync && <small>{draft.bangumiSync.message}</small>}
               <small>Ctrl / ⌘ + Enter 保存记录</small>
             </div>
-            <Button
-              disabled={!draft.ready || busy || ratingBusy || draft.conflict}
-              onClick={() => void submit()}
-            >
-              <Check size={16} />
-              {busy ? '保存中…' : audience !== 'private' ? '确认发布' : '保存记录'}
-            </Button>
+            <span ref={saveButton}>
+              <Button
+                className={
+                  busy
+                    ? 'is-saving'
+                    : outcome === 'ok'
+                      ? 'is-saved'
+                      : outcome === 'bad'
+                        ? 'is-failed'
+                        : ''
+                }
+                disabled={!draft.ready || busy || ratingBusy || draft.conflict}
+                onClick={() => void submit()}
+              >
+                {busy ? (
+                  <>
+                    <span className="save-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    保存中
+                  </>
+                ) : outcome === 'bad' ? (
+                  '没保存上，重试'
+                ) : (
+                  <>
+                    <Check size={16} />
+                    {outcome === 'ok' ? '已保存' : audience !== 'private' ? '确认发布' : '保存记录'}
+                  </>
+                )}
+              </Button>
+            </span>
           </footer>
         </DialogContent>
       </DialogPortal>

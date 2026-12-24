@@ -3,6 +3,8 @@ void store.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 const syncOrigin = 'https://dangonote.com';
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const batchLimit = 5;
+// A full batch of 25 HD frames can exceed Chrome's default local quota.
+const expandedStorage = chrome.runtime.getManifest?.().permissions?.includes('unlimitedStorage');
 const catalogRequests = new Map();
 async function get(key) {
   return (await store.get(key))[key];
@@ -21,6 +23,20 @@ function noteUrl({ noteId, subjectId }) {
     (subjectId ? '/#/subject/' + subjectId + '?note=' + noteId : '/#/companion/' + noteId)
   );
 }
+// Older batches only recorded the account in the receipt. Never let one
+// conflicting field override another, or forget ownership when a link expires.
+function batchAccounts(batch) {
+  return [batch.owner, batch.binding?.account, batch.receipt?.account].filter(Boolean);
+}
+function keepAccount(batch, account) {
+  if (batch.binding) batch.binding.account = account;
+  else batch.owner = account;
+}
+const validSeconds = (n) => Number.isInteger(n) && n >= 0 && n <= 359999;
+function checkTimes(batch) {
+  if (batch.rows.some((row) => !validSeconds(row.seconds)))
+    throw Error('请先在「待同步」里修正时间，再重试同步。');
+}
 async function openBatch(id, active = true) {
   const batch = await get('batch:' + id);
   if (!batch) throw Error('这批记录已同步');
@@ -33,6 +49,7 @@ async function openBatch(id, active = true) {
   await store.set({ ['batch:' + id]: batch });
   if (Number.isInteger(batch.tab))
     void chrome.tabs.sendMessage(batch.tab, { type: 'sealed', id }).catch(() => {});
+  checkTimes(batch);
   if (!batch.binding) {
     if (Number.isInteger(batch.tab))
       await chrome.action.setBadgeText({ tabId: batch.tab, text: '…' }).catch(() => {});
@@ -51,6 +68,13 @@ async function inject(tabId) {
     target: { tabId },
     files: ['parser.js', 'dock.js', 'capture.js'],
   });
+}
+async function markVideo(tabId) {
+  const [quality] = await Promise.all([get('captureQuality'), inject(tabId)]);
+  // The add message from capture.js also uses the worker queue. Don't await its reply here.
+  void chrome.tabs
+    .sendMessage(tabId, { type: 'mark', quality })
+    .catch(() => chrome.action.setBadgeText({ tabId, text: '!' }).catch(() => {}));
 }
 async function inspectTab(tab) {
   if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) return null;
@@ -141,6 +165,37 @@ async function run(msg, sender) {
   const popup = ['popup.html', 'panel.html'].some((p) => page === chrome.runtime.getURL(p));
   const id = String(msg.id || ''),
     key = 'batch:' + id;
+  // Legacy rows rejected before server import can be corrected without
+  // reopening the batch, changing ownership, or issuing another batch ID.
+  if (msg.type === 'repairTimes') {
+    if (!popup || !uuid.test(id)) throw Error('请从待同步列表操作');
+    const batch = await get(key);
+    if (
+      !batch?.sealed ||
+      batch.receipt ||
+      batch.site !== syncOrigin ||
+      new Set(batchAccounts(batch)).size > 1
+    )
+      throw Error('这批记录不能修改，请重新检查待同步列表');
+    const rows = batch.rows.filter((row) => !validSeconds(row.seconds));
+    if (!rows.length || !Array.isArray(msg.changes) || rows.length !== msg.changes.length)
+      throw Error('记录有变化，请重新打开待同步列表');
+    for (const [i, row] of rows.entries()) {
+      const change = msg.changes[i];
+      if (
+        !row.id ||
+        row.id !== change?.mark ||
+        row.seconds !== change.previous ||
+        !validSeconds(change.seconds)
+      )
+        throw Error('请重新核对要修正的时间');
+    }
+    rows.forEach((row, i) => {
+      row.seconds = msg.changes[i].seconds;
+    });
+    await store.set({ [key]: batch });
+    return {};
+  }
   if (msg.type === 'prepare' && sender.tab && sender.frameId === 0) {
     const site = new URL(sender.url).origin,
       b = msg.binding;
@@ -286,12 +341,32 @@ async function run(msg, sender) {
     }
     if (msg.type === 'mark') {
       const tab = await tabForPopup();
-      await inject(tab.id);
-      void chrome.tabs.sendMessage(tab.id, { type: 'mark' }).catch(() => {});
+      await markVideo(tab.id);
       return {};
     }
     if (msg.type === 'open' && uuid.test(id)) {
       await openBatch(id);
+      return {};
+    }
+    // 删掉刚记下的一帧；批次删空时整批删除。已封存（进入同步）的批次只能在网页里改。
+    if (msg.type === 'removeRow' && uuid.test(id)) {
+      const batch = await get(key);
+      if (!batch || batch.sealed) throw Error('记录已进入同步，可在网页修改');
+      batch.rows = batch.rows.filter((r) => r.id !== msg.mark);
+      const tab = Number.isInteger(batch.tab) ? batch.tab : null;
+      if (batch.rows.length) {
+        await store.set({ [key]: batch });
+        if (tab != null)
+          await chrome.action
+            .setBadgeText({ tabId: tab, text: String(batch.rows.length) })
+            .catch(() => {});
+      } else {
+        await store.remove(key);
+        if (tab != null) {
+          void chrome.tabs.sendMessage(tab, { type: 'deleted', id }).catch(() => {});
+          await chrome.action.setBadgeText({ tabId: tab, text: '' }).catch(() => {});
+        }
+      }
       return {};
     }
     if (msg.type === 'deleteBatch' && typeof msg.id === 'string' && id) {
@@ -319,11 +394,13 @@ async function run(msg, sender) {
         !batchKey.startsWith('batch:') ||
         batch?.site !== syncOrigin ||
         batch.receipt?.noteId !== msg.noteId ||
-        batch.receipt.account !== msg.account
+        !batch.receipt.account ||
+        batchAccounts(batch).some((owner) => owner !== msg.account)
       )
         continue;
       if (msg.type === 'noteSaved') await store.remove(batchKey);
       else {
+        keepAccount(batch, batch.receipt.account);
         delete batch.receipt;
         await store.set({ [batchKey]: batch });
       }
@@ -358,8 +435,20 @@ async function run(msg, sender) {
       )
     )
       throw Error('记录不可用');
+    if (typeof msg.account !== 'string' || !msg.account.trim())
+      throw Error('请登录并刷新网页后重试。');
+    const owners = batchAccounts(batch);
+    if (owners.some((owner) => owner !== msg.account))
+      throw Error('请切回这批记录原来的账号，刷新后重试。');
+    if (!batch.receipt) checkTimes(batch);
+    if (!owners.length) {
+      if (msg.type !== 'read') throw Error('请先用原账号打开这批记录。');
+      keepAccount(batch, msg.account);
+      await store.set({ [key]: batch });
+    }
     if (msg.type === 'ack') {
       if (!/^note_[a-f0-9-]+$/.test(msg.noteId)) throw Error('无效手记');
+      if (batch.receipt && batch.receipt.noteId !== msg.noteId) throw Error('手记与回执不匹配');
       const subjectId = /^subject_[a-f0-9-]+$/.test(msg.subjectId)
         ? msg.subjectId
         : batch.binding?.subjectId;
@@ -368,7 +457,7 @@ async function run(msg, sender) {
         batch.receipt = {
           noteId: msg.noteId,
           subjectId,
-          account: typeof msg.account === 'string' ? msg.account : 'local',
+          account: msg.account,
         };
         batch.sealed = true;
         await store.set({ [key]: batch });
@@ -412,6 +501,7 @@ async function run(msg, sender) {
     const row = { ...msg.row };
     if (
       row.image &&
+      !expandedStorage &&
       store.getBytesInUse &&
       (await store.getBytesInUse(null)) + row.image.length + 512 * 1024 > store.QUOTA_BYTES
     )
@@ -463,8 +553,7 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'mark') return;
   const tab = await current();
   try {
-    await inject(tab.id);
-    await chrome.tabs.sendMessage(tab.id, { type: 'mark' });
+    await markVideo(tab.id);
   } catch {
     await chrome.action.setBadgeText({ tabId: tab.id, text: '!' });
   }

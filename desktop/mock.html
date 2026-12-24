@@ -1,0 +1,31 @@
+<!doctype html><meta charset="utf-8" />
+<script>
+  const id = location.hash.split('=')[1];
+  const send = (type, account = 'test') =>
+    window.postMessage(
+      {
+        channel: 'dango-request',
+        type,
+        id,
+        noteId: 'note_abc',
+        subjectId: 'subject_abc',
+        account,
+        saved: false,
+      },
+      location.origin,
+    );
+  addEventListener('message', ({ data: m }) => {
+    if (m.channel !== 'dango-response' || !m.ok) return;
+    if (
+      m.type === 'read' &&
+      m.batch.rows[0].text === 'test' &&
+      m.batch.rows[0].image.startsWith('data:image/jpeg')
+    )
+      send('ack');
+    if (m.type === 'ack') {
+      send('noteSaved', 'wrong');
+      setTimeout(() => send('noteSaved'), 1200);
+    }
+  });
+  window.addEventListener('load', () => send('read'));
+</script>

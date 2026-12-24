@@ -13,6 +13,22 @@ import {
 
 export const companionKeyPattern = /^companion:[0-9a-f-]{36}$/i;
 export const recoveredCompanionHash = 'recovered-from-scene-id';
+// Room for 25 full-size data URLs plus scene text and the JSON envelope.
+export const companionBatchBytes = 13 * 1024 * 1024;
+export const companionQuota = 100 * 1024 * 1024;
+export function checkCompanionQuota(db, userId, extra = 0) {
+  const used = db.prepare(
+    'SELECT COALESCE(SUM(length(images)),0) used FROM companion_batches JOIN notes ON notes.id=note_id WHERE user_id=?',
+  ).get(userId).used;
+  if (used + extra > companionQuota) throw new InputError('私密截图已达到 100 MiB 配额');
+}
+export function validCompanionImage(image) {
+  return (
+    typeof image === 'string' &&
+    image.length <= 512000 &&
+    /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]*={0,2}$/.test(image)
+  );
+}
 
 // Original catalog IDs are needed to verify the request after a restore remaps them.
 export function companionHashParts(value, subjectId, episodeId) {
@@ -32,7 +48,7 @@ export function companionHashParts(value, subjectId, episodeId) {
   return null;
 }
 
-export function importCompanion(db, userId, input) {
+export function importCompanion(db, userId, input, onCreated) {
   object(input, ['id', 'subjectId', 'episodeId', 'rows']);
   if (
     !/^[0-9a-f-]{36}$/i.test(input.id) ||
@@ -66,12 +82,7 @@ export function importCompanion(db, userId, input) {
     const sceneId = 'capture-' + input.id.toLowerCase() + '-' + index;
     scenes.push({ time, text: row.text, sceneId });
     if (row.image) {
-      if (
-        typeof row.image !== 'string' ||
-        row.image.length > 180000 ||
-        !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]*={0,2}$/.test(row.image)
-      )
-        throw new InputError('截图格式不受支持');
+      if (!validCompanionImage(row.image)) throw new InputError('截图格式不受支持');
       images.push({ time, image: row.image, sceneId });
     }
   }
@@ -111,11 +122,7 @@ export function importCompanion(db, userId, input) {
       }
       return note;
     }
-    const used = db.prepare(
-      'SELECT COALESCE(SUM(length(images)),0) used FROM companion_batches JOIN notes ON notes.id=note_id WHERE user_id=?',
-    ).get(userId).used;
-    if (used + json.length > 100 * 1024 * 1024)
-      throw new InputError('私密截图已达到 100 MB 配额');
+    checkCompanionQuota(db, userId, json.length);
     const note = createNote(db, userId, {
       scope: 'episode',
       subjectId: input.subjectId,
@@ -126,6 +133,7 @@ export function importCompanion(db, userId, input) {
       idempotencyKey: key,
     }, { updateProgress: false });
     db.prepare('INSERT INTO companion_batches VALUES(?,?)').run(note.id, json);
+    onCreated?.();
     return getNote(db, userId, note.id);
   });
 }

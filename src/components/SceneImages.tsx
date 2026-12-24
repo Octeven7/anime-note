@@ -11,6 +11,7 @@ import {
 } from './ui/dialog';
 import { api, useRemote } from '../lib/api';
 import { usePersonalScope } from './Account';
+import { recallImages } from '../Companion';
 import type { Note, Scene } from '../types';
 
 export interface SceneImage {
@@ -26,11 +27,17 @@ export interface SceneImage {
 export function useSceneImages(note: Note, enabled: boolean) {
   const scope = usePersonalScope();
   const wanted = enabled && !!note.companion && note.draft.scenes.some((s) => s.sceneId);
+  // 本页刚导入或看过的截图直接复用；arrangeShots 只挑仍在草稿里的名场面。
+  const recent = wanted && scope.enabled ? recallImages(scope.accountId, note.id) : undefined;
   const result = useRemote<{ items: SceneImage[] }>(
     `note-images:${note.id}:${note.version}`,
     (signal, ctx) => api(`/api/me/notes/${note.id}/images`, { signal, accountId: ctx.accountId }),
-    { ...scope, enabled: scope.enabled && wanted },
+    { ...scope, enabled: scope.enabled && wanted && !recent },
   );
+  if (recent) {
+    const items = recent.flatMap((c) => (c.sceneId ? [{ ...c, sceneId: c.sceneId }] : []));
+    return { ...result, data: { items }, loading: false, error: '', wanted };
+  }
   return { ...result, wanted };
 }
 
@@ -75,7 +82,7 @@ export function SceneThumbs({
           onClick={() => onOpen(offset + i)}
         >
           <img src={shot.image} alt="" loading="lazy" decoding="async" />
-          <span className="scene-shot-badge" title="团子陪看截图，仅自己可见">
+          <span className="scene-shot-badge">
             <Lock size={11} aria-hidden="true" />
             仅自己
           </span>
@@ -166,7 +173,6 @@ export function SceneLightbox({
           </div>
           <DialogDescription id="scene-lightbox-text" className="scene-lightbox-text">
             {shot.text.trim() || '这个名场面没有写描述。'}
-            <span className="side-sub">　团子陪看截图，仅自己可见</span>
           </DialogDescription>
         </DialogContent>
       </DialogPortal>

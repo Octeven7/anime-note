@@ -209,7 +209,7 @@ test('整库备份可恢复，两个账号的数据与关联完整', async () =>
     seed.db.close();
 
     const backup = await backupDatabase({ source: live, output: snapshot });
-    assert.equal(backup.schemaVersion, 22);
+    assert.equal(backup.schemaVersion, 36);
     assert.ok(backup.pages > 0);
     assert.ok(backup.size > 0);
     if (process.platform !== 'win32') assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
@@ -220,7 +220,7 @@ test('整库备份可恢复，两个账号的数据与关联完整', async () =>
       target: restored,
       protectedPath: live,
     });
-    assert.equal(drill.schemaVersion, 22);
+    assert.equal(drill.schemaVersion, 36);
     assert.ok(drill.size > 0);
     if (process.platform !== 'win32') assert.equal((await stat(restored)).mode & 0o777, 0o600);
     assert.deepEqual(noTemporaryArtifacts(await readdir(directory)), []);
@@ -361,7 +361,7 @@ test('运行中的 WAL 写入可被一致性快照捕获', async () => {
     writer.close();
     seed.db.close();
 
-    assert.equal(result.schemaVersion, 22);
+    assert.equal(result.schemaVersion, 36);
     const restored = new DatabaseSync(snapshot, { readOnly: true });
     try {
       const snapshotCount = restored.prepare('SELECT count(*) AS n FROM calendar_cache').get().n;
@@ -533,7 +533,7 @@ test('输出目录不存在时失败，修复后可重试', async () => {
     assert.deepEqual(noTemporaryArtifacts(await readdir(directory)), []);
     await mkdir(missing);
     const result = await backupDatabase({ source: live, output: join(missing, 'backup.sqlite') });
-    assert.equal(result.schemaVersion, 22);
+    assert.equal(result.schemaVersion, 36);
     assert.deepEqual(noTemporaryArtifacts(await readdir(missing)), []);
   });
 });
@@ -584,5 +584,190 @@ test('CLI 返回明确退出码且不打印敏感内容', async () => {
     });
     assert.equal(exists.status, EXIT_CODES.TARGET);
     assert.match(exists.stderr, /已存在/);
+  });
+});
+
+test('DATA-03 加密整库异机恢复：原盘移除后核双账号、私密正文、图文、去重和测试授权解密', async () => {
+  const { collect, recover } = await import('../scripts/offsite.mjs');
+  const { randomBytes, createHash } = await import('node:crypto');
+  const { createReadStream } = await import('node:fs');
+  const { bangumiConnectionService } = await import('./bangumi-connection.mjs');
+  const { importCompanion, companionImages } = await import('./companion.mjs');
+  await withTempDir(async (dir) => {
+    const src = join(dir, 'live.sqlite'),
+      snap = join(dir, 'snapshot.sqlite'),
+      target = join(dir, 'restored.sqlite');
+    const { db, alphaSubjectId: subjectId, alphaEpisodeId: episodeId } = seedDatabase(src);
+    const input = {
+      id: crypto.randomUUID(),
+      subjectId,
+      episodeId,
+      rows: [{ seconds: 42, text: '原图批次', image: 'data:image/jpeg;base64,/9j/2Q==' }],
+    };
+    let note,
+      seen = false;
+    const config = {
+      origin: 'https://example.test',
+      clientId: 'mock',
+      clientSecret: 'mock',
+      encryptionKey: randomBytes(32).toString('hex'),
+      fetchImpl: async (url, options) => {
+        if (url.endsWith('/oauth/access_token'))
+          return Response.json({
+            access_token: 'fixture-token',
+            refresh_token: 'fixture-refresh',
+            expires_in: 3600,
+          });
+        if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'test' });
+        assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+        seen = true;
+        if (options.method === 'PATCH') return new Response(null, { status: 204 });
+        return Response.json({ total: 1, data: [{ episode: { id: 101 }, type: 2 }] });
+      },
+    };
+    try {
+      note = importCompanion(db, A, input);
+      const service = bangumiConnectionService(db, config);
+      const state = new URL(service.start(A, 'session').url).searchParams.get('state');
+      await service.callback(A, 'session', new URLSearchParams({ state, code: 'test' }), () => {});
+      service.setPreferences(A, { syncWatched: true });
+    } finally {
+      db.close();
+    }
+    await backupDatabase({ source: src, output: snap });
+    const key = randomBytes(32),
+      data = await readFile(snap);
+    const meta = {
+      name: 'daily-20261221-040000.sqlite',
+      size: data.length,
+      mtime: Date.now(),
+      sha: createHash('sha256').update(data).digest('hex'),
+    };
+    const { file } = await collect({ dir, key, meta, open: () => createReadStream(snap) });
+    await rm(src);
+    await rm(snap);
+    assert.ok(!(await readFile(file)).includes(Buffer.from(SECRET_NOTE)));
+    await assert.rejects(recover({ file, key: randomBytes(32), target }));
+    assert.ok(!existsSync(target));
+    const result = await recover({ file, key, target });
+    assert.equal(result.integrity, 'ok');
+    assert.equal(result.foreignKeys, 'ok');
+    await assert.rejects(recover({ file, key, target }));
+    const restored = openDatabase(target);
+    try {
+      assert.equal(restored.prepare('SELECT count(*) n FROM account_credentials').get().n, 2);
+      assert.ok(
+        JSON.stringify(restored.prepare('SELECT * FROM note_revisions').all()).includes(
+          SECRET_NOTE,
+        ),
+      );
+      assert.equal(importCompanion(restored, A, input).id, note.id);
+      assert.equal(companionImages(restored, A, note.id)[0].image, input.rows[0].image);
+      assert.equal(
+        (await bangumiConnectionService(restored, config).syncEpisodes(A, subjectId, { episodeId }))
+          .ok,
+        true,
+      );
+      assert.equal(seen, true);
+    } finally {
+      restored.close();
+    }
+  });
+});
+
+test('DATA-03 v35 旧快照可离线恢复升级，v36 缺失举报关联表必须拒收', async () => {
+  await withTempDir(async (dir) => {
+    const source = join(dir, 'v35.sqlite'),
+      output = join(dir, 'copy.sqlite'),
+      target = join(dir, 'restore.sqlite');
+    const { db } = seedDatabase(source);
+    db.exec('DROP TABLE feedback_reports;DELETE FROM schema_migrations WHERE version=36');
+    db.close();
+    assert.equal((await backupDatabase({ source, output })).schemaVersion, 35);
+    assert.equal((await restoreSnapshot({ snapshot: output, target })).schemaVersion, 35);
+    const restored = openDatabase(target);
+    try {
+      assert.equal(restored.prepare('select count(*) n from feedback_reports').get().n, 0);
+      assert.equal(restored.prepare('select count(*) n from account_credentials').get().n, 2);
+      restored.exec('DROP TABLE feedback_reports');
+    } finally {
+      restored.close();
+    }
+    await assert.rejects(
+      backupDatabase({ source: target, output: join(dir, 'bad.sqlite') }),
+      /feedback_reports/,
+    );
+  });
+});
+
+test('DATA-06 升级写入 36 中断时回滚，重启两次保留全部旧表及后续写入', async () => {
+  await withTempDir(async (dir) => {
+    const path = join(dir, 'upgrade.sqlite');
+    const { db, alphaOverall } = seedDatabase(path);
+    // Reconstruct the predecessor schema by reversing only migration 036.
+    db.exec(`DROP TABLE feedback_reports; DELETE FROM schema_migrations WHERE version=36;
+ CREATE TRIGGER interrupt BEFORE INSERT ON schema_migrations WHEN NEW.version=36
+ BEGIN SELECT RAISE(ABORT,'synthetic migration interruption'); END;`);
+    const tables = db
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      )
+      .all();
+    const snapshot = (conn) =>
+      tables.map(({ name }) =>
+        conn
+          .prepare(
+            'SELECT * FROM "' +
+              name.replaceAll('"', '""') +
+              '"' +
+              (name === 'schema_migrations' ? ' WHERE version<=35' : ''),
+          )
+          .all()
+          .map((r) => JSON.stringify(r))
+          .sort(),
+      );
+    const version = (conn) =>
+      conn.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
+    assert.equal(version(db), 35);
+    const expected = snapshot(db);
+    db.close();
+    assert.throws(() => openDatabase(path), /synthetic migration interruption/);
+    const stuck = new DatabaseSync(path);
+    try {
+      assert.equal(version(stuck), 35);
+      assert.equal(
+        stuck.prepare("SELECT 1 FROM sqlite_schema WHERE name='feedback_reports'").get(),
+        undefined,
+      );
+      assert.deepEqual(snapshot(stuck), expected);
+      stuck.exec('DROP TRIGGER interrupt');
+    } finally {
+      stuck.close();
+    }
+    const { getNote, saveDraft } = await import('./personal.mjs');
+    const upgraded = openDatabase(path);
+    try {
+      assert.equal(version(upgraded), 36);
+      assert.deepEqual(snapshot(upgraded), expected);
+      const note = getNote(upgraded, A, alphaOverall.noteId);
+      assert.equal(note.published.id, alphaOverall.revisionId);
+      saveDraft(upgraded, A, note.id, { expectedVersion: note.version, body: '新版继续补写' });
+    } finally {
+      upgraded.close();
+    }
+    const reopened = openDatabase(path);
+    try {
+      assert.equal(
+        reopened.prepare('SELECT count(*) n FROM schema_migrations WHERE version=36').get().n,
+        1,
+      );
+      const note = getNote(reopened, A, alphaOverall.noteId);
+      assert.equal(note.draft.body, '新版继续补写');
+      assert.equal(note.published.id, alphaOverall.revisionId);
+      assert.equal(reopened.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally {
+      reopened.close();
+    }
   });
 });

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import OpenCC from 'opencc-js/t2cn';
 
 const toSimplified = OpenCC.Converter({ from: 't', to: 'cn' });
@@ -37,15 +36,10 @@ export function normalizeTitle(value) {
     .replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 }
 
-// These aliases are curated catalog data, with no title-specific branches in scoring.
-const customAliases = new Map(
-  Object.entries(
-    JSON.parse(readFileSync(new URL('./custom_aliases.json', import.meta.url), 'utf8')),
-  ).map(([id, entry]) => [
-    Number(id),
-    [...new Set(entry.aliases.map(normalizeTitle).filter(Boolean))].sort(),
-  ]),
-);
+// Curated terms live in search_terms and are mirrored into title keys as origin 2, so partial
+// input and companion lookups match them without title-specific branches in scoring.
+const CURATED = `SELECT s.id AS subject_id,t.key FROM search_terms t
+  JOIN search_term_works w ON w.term_id=t.id JOIN subjects s ON s.bangumi_id=w.bgm WHERE t.enabled=1`;
 
 const characterTokens = (key) =>
   [...new Set(key)].map((character) => 'u' + character.codePointAt(0).toString(16));
@@ -90,30 +84,33 @@ export function replaceTitleKeys(db, id, bangumiId, name, nameCn, aliases) {
     const insert = titleWriter(db);
     for (const [key, origin] of keys) insertTitleKey(insert, id, key, origin);
   }
-  // A title may be imported after the server starts and after the alias config was loaded.
-  const configured = customAliases.get(bangumiId);
-  if (configured) {
-    const existing = db
-      .prepare('SELECT key FROM subject_title_keys WHERE subject_id=? AND origin=2')
-      .all(id);
-    if (
-      existing.length !== configured.length ||
-      !existing.every(({ key }) => configured.includes(key))
-    ) {
-      db.prepare('DELETE FROM subject_title_keys WHERE subject_id=? AND origin=2').run(id);
-      const insert = titleWriter(db);
-      for (const key of configured) insertTitleKey(insert, id, key, 2);
-    }
-  }
+  // A curated title may enter the catalog after its term was saved.
+  syncCuratedKeys(db, bangumiId);
+}
+
+/** Bring the curated keys of one work in line with the maintained terms. */
+export function syncCuratedKeys(db, bangumiId) {
+  const subject = db.prepare('SELECT id FROM subjects WHERE bangumi_id=?').get(bangumiId);
+  if (!subject) return;
+  const wanted = db
+    .prepare(CURATED + ' AND w.bgm=?')
+    .all(bangumiId)
+    .map(({ key }) => key);
+  const existing = db
+    .prepare('SELECT key FROM subject_title_keys WHERE subject_id=? AND origin=2')
+    .all(subject.id);
+  if (existing.length === wanted.length && existing.every(({ key }) => wanted.includes(key)))
+    return;
+  db.prepare('DELETE FROM subject_title_keys WHERE subject_id=? AND origin=2').run(subject.id);
+  const insert = titleWriter(db);
+  for (const key of wanted) insertTitleKey(insert, subject.id, key, 2);
 }
 
 export function customTitleKeys(db) {
-  const subjectId = db.prepare('SELECT id FROM subjects WHERE bangumi_id=?');
-  const expected = [];
-  for (const [bangumiId, keys] of customAliases) {
-    const subject = subjectId.get(bangumiId);
-    if (subject) for (const key of keys) expected.push([subject.id, key]);
-  }
+  const expected = db
+    .prepare(CURATED)
+    .all()
+    .map(({ subject_id, key }) => [subject_id, key]);
   const actual = new Set(
     db
       .prepare('SELECT subject_id,key FROM subject_title_keys WHERE origin=2')
@@ -178,7 +175,19 @@ function matchScore(key, query, origin) {
 const registered = new WeakSet();
 const ftsPhrase = (value) => '"' + value.replaceAll('"', '""') + '"';
 
-export function titleMatches(db, query) {
+/** Whether this term already is the work's own title or alias, so a link changes nothing. */
+export function isOwnTitle(db, subjectId, term) {
+  return !!db
+    .prepare('SELECT 1 FROM subject_title_keys WHERE subject_id=? AND key=? AND origin<2')
+    .get(subjectId, normalizeTitle(term));
+}
+
+/**
+ * `linked` lists the works curated for exactly this query. Passing them in, instead of reading the
+ * stored keys, lets an unsaved term be previewed through the same ranking as the live site.
+ * `last` puts a work behind the natural hits.
+ */
+export function titleMatches(db, query, linked = []) {
   const key = normalizeTitle(query);
   if (!key) {
     return { sql: 'SELECT id AS subject_id, 0 AS match_rank FROM subjects WHERE 0', args: [] };
@@ -201,10 +210,19 @@ export function titleMatches(db, query) {
       'WITH scored AS MATERIALIZED (' +
       ' SELECT subject_id,catalog_title_score(key,?,origin) AS score FROM subject_title_keys ' +
       ' WHERE rowid IN (SELECT rowid FROM subject_title_search WHERE subject_title_search MATCH ?)' +
+      ' AND NOT (origin=2 AND key=?)' +
       ') SELECT subject_id,min(score) AS match_rank FROM (' +
       ' SELECT subject_id,score FROM scored WHERE score IS NOT NULL UNION ALL ' +
+      ' SELECT value->>0,value->>1 FROM json_each(?) UNION ALL ' +
       legacy.sql +
       ') GROUP BY subject_id',
-    args: [key, characterTokens(key).join(' AND '), 4 * tierWidth, legacy.arg],
+    args: [
+      key,
+      characterTokens(key).join(' AND '),
+      key,
+      JSON.stringify(linked.map(({ id, last }) => [id, last ? 4 * tierWidth + 1 : 2])),
+      4 * tierWidth,
+      legacy.arg,
+    ],
   };
 }

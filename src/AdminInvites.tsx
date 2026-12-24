@@ -86,7 +86,7 @@ export function AdminInvites() {
     <section className="data-page">
       <h1 className="page-title font-display">邀请码管理</h1>
       <a className="link-button" href="#/settings">
-        返回数据页
+        返回设置
       </a>
       <section className="card data-section">
         <h2 className="section-heading">签发邀请码</h2>

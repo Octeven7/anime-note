@@ -3,7 +3,7 @@
  *
  * - 扩展内通过 worker.js 读取真实目录、绑定分集和管理本机批次。
  * - 直接用浏览器打开 popup.html（mock）：全部使用模拟数据，便于预览和验收界面。
- *   可用 ?state=empty 预览没有待同步记录、没有识别结果的状态。
+ *   可用 ?state=empty 预览没有待同步记录、没有识别结果的状态，?scene= 预览各个界面状态（见下方 mock）。
  *
  * 候选字段与 Web 目录接口一致：id、name、name_cn、image_url、air_date、score、
  * eps，书架条目另带 status、watched。分集字段与 /api/catalog/:id 的 episodes 一致。
@@ -173,6 +173,7 @@
       `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><defs><linearGradient id="g" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue} 70% 72%)"/><stop offset="1" stop-color="hsl(${hue + 50} 60% 45%)"/></linearGradient></defs><rect width="320" height="180" fill="url(#g)"/><circle cx="250" cy="52" r="26" fill="#fff8" /><text x="16" y="164" font-family="sans-serif" font-size="18" font-weight="700" fill="#fff">${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}</text></svg>`,
     );
   const mock = {
+    captureQuality: 720,
     focus: false,
     page: empty
       ? { host: 'www.example.com', enabled: false, detected: false, parsed: null }
@@ -223,6 +224,24 @@
           },
         ],
   };
+  // ?scene= 预览各个状态：watching 播放中、finished 看完待同步、saving 等网页保存、
+  // idle 待命、enable 站点未启用、nopage 非视频页；noshortcut 预览没设快捷键。
+  const scene = params.get('scene');
+  mock.tabId = 1;
+  if (mock.batches[0]) mock.batches[0].tab = 1;
+  if (['watching', 'finished', 'saving'].includes(scene) && mock.batches[0])
+    mock.chosen = { ...mock.batches[0].binding, title: '冰之城墙', episodeLabel: '第 3 话' };
+  if (scene === 'finished') mock.page.ended = true;
+  if (scene === 'saving' && mock.batches[0]) {
+    mock.batches[0].sealed = true;
+    mock.batches[0].receipt = { noteId: 'note_mock', subjectId: 'subject_mock-ice' };
+  }
+  // 没在播放的几种状态：本页没有未同步的记录，才显示待命画面。
+  if (['idle', 'enable', 'nopage'].includes(scene) && mock.batches[0]) mock.batches[0].tab = 9;
+  if (scene === 'idle') mock.page.detected = false;
+  if (scene === 'enable') Object.assign(mock.page, { enabled: false, detected: false });
+  if (scene === 'nopage') mock.page = { host: '', enabled: false, detected: null, parsed: null };
+  if (params.has('noshortcut')) mock.shortcut = '';
   const listeners = new Set();
   const emit = () => listeners.forEach((fn) => fn());
 
@@ -274,6 +293,7 @@
       .reverse();
     return {
       focus: !!data.focus,
+      captureQuality: data.captureQuality === 1080 ? 1080 : 720,
 
       page: {
         host,
@@ -281,6 +301,7 @@
         enabled: enabled && !!detected,
         detected: detected?.detected ?? null,
         parsed: detected?.parsed ?? null,
+        ended: !!detected?.ended,
       },
       chosen,
       shortcut: commands.find((c) => c.name === 'mark')?.shortcut || '',
@@ -292,12 +313,23 @@
     };
   }
 
+  const invalidTime = (row) =>
+    !Number.isInteger(row.seconds) || row.seconds < 0 || row.seconds > 359999;
   window.DangoSource = {
     mode: live ? 'live' : 'mock',
     /** 直接打开 HTML 时供原型预览。 */
     catalogMock: !live,
     async state() {
       return live ? liveState() : structuredClone(mock);
+    },
+    invalidTime,
+    needsTimeRepair(batch) {
+      return (
+        batch.site === syncOrigin && batch.sealed && !batch.receipt && batch.rows.some(invalidTime)
+      );
+    },
+    repairTimes(id, changes) {
+      return send('repairTimes', { id, changes });
     },
     onChange(fn) {
       listeners.add(fn);
@@ -331,6 +363,12 @@
       }
       await sleep(220, signal);
       return mockEpisodes(subjectId);
+    },
+    async setCaptureQuality(value) {
+      const captureQuality = value === 1080 ? 1080 : 720;
+      if (live) return chrome.storage.local.set({ captureQuality });
+      mock.captureQuality = captureQuality;
+      emit();
     },
     async setFocus(value) {
       if (live) return chrome.storage.local.set({ focus: value });
@@ -392,6 +430,15 @@
     async deleteBatch(id) {
       if (live) return send('deleteBatch', { id });
       mock.batches = mock.batches.filter((batch) => batch.id !== id);
+      emit();
+    },
+    /** 删掉刚记下的一帧。批次删空时整批删除。 */
+    async removeRow(id, mark) {
+      if (live) return send('removeRow', { id, mark });
+      const b = mock.batches.find((x) => x.id === id);
+      if (!b) return;
+      b.rows = b.rows.filter((r) => r.id !== mark);
+      if (!b.rows.length) mock.batches = mock.batches.filter((x) => x !== b);
       emit();
     },
     /** 修改刚记下的一条：时间和随想。沿用 worker 的 edit（批次未封存时可改）。 */

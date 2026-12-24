@@ -63,9 +63,9 @@
 .grip{flex:1;align-self:stretch;margin:0 4px;background:radial-gradient(#1f2340 1.2px,transparent 1.4px) center/7px 7px;opacity:.35;
   -webkit-mask:linear-gradient(#000,#000) center/100% 14px no-repeat;mask:linear-gradient(#000,#000) center/100% 14px no-repeat}
 .head button{display:grid;place-items:center;min-width:26px;height:26px;padding:0 6px;border:2px solid #1f2340;border-radius:8px;
-  background:#fff;color:#1f2340;font:800 12px/1 inherit;cursor:pointer;box-shadow:2px 2px 0 #1f2340}
-.head button:hover{transform:translate(-1px,-1px);box-shadow:3px 3px 0 #1f2340}
-.head button:active{transform:translate(1px,1px);box-shadow:0 0 0 #1f2340}
+  background:#fff;color:#1f2340;font:900 12px/1 inherit;cursor:pointer;transition:transform .3s cubic-bezier(.3,1.6,.5,1)}
+.head button:hover{transform:rotate(-8deg) scale(1.06)}
+.head button:active{transform:scale(.94)}
 .head button:focus-visible{outline:3px solid #3a5bd9;outline-offset:2px}
 .head button[hidden]{display:none}
 iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:normal}
@@ -76,6 +76,9 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
   const DANGO =
     '<svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true"><path d="M11.3 37C6.4 37 4 33.7 4 28.7C4 18 13.3 11 24 11C34.7 11 44 18 44 28.7C44 33.7 41.6 37 36.7 37Z" fill="#E89AA8" stroke="#A9506A" stroke-width="2.6" stroke-linejoin="round"/><path d="M13.7 19.6L14.3 27.1M18.7 19.6L19.3 27.1" stroke="#3A2A2E" stroke-width="2.4" stroke-linecap="round"/></svg>';
 
+  const SLIDERS =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="2.6" fill="#ffd34d"/><circle cx="15" cy="16" r="2.6" fill="#ff9ec2"/></svg>';
+
   function build(initialHash = '') {
     host = document.createElement('div');
     host.hidden = true;
@@ -83,8 +86,9 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     root.innerHTML = `<style>${CSS}</style><section class="shell" role="dialog" aria-label="团子陪看">
 <header class="head" title="拖动可移动浮窗">${DANGO}<strong>团子陪看</strong><span class="grip" aria-hidden="true"></span>
 <button type="button" data-act="dock" title="回到播放器旁">停靠</button>
+<button type="button" data-act="settings" aria-label="设置" title="设置">${SLIDERS}</button>
 <button type="button" data-act="collapse" aria-label="收起浮窗" title="收起">–</button>
-<button type="button" data-act="close" aria-label="关闭浮窗" title="关闭">×</button></header>
+<button type="button" data-act="close" aria-label="关闭浮窗" title="关闭">✕</button></header>
 <iframe title="团子陪看浮窗" allow=""></iframe></section>`;
     shell = root.querySelector('.shell');
     head = root.querySelector('.head');
@@ -95,6 +99,10 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
       const act = e.target.closest?.('button')?.dataset.act;
       if (act === 'close') api.close();
       if (act === 'collapse') setCollapsed(!collapsed);
+      if (act === 'settings') {
+        if (collapsed) setCollapsed(false);
+        navigate('view=settings');
+      }
       if (act === 'dock') {
         pos = null;
         savePos(null);
@@ -181,7 +189,11 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     y = Math.round(Math.min(Math.max(EDGE, y), vh - total - EDGE));
     shell.style.setProperty('--w', w + 'px');
     // 回退悬浮时少占画面：最多半屏高，内容在浮窗里滚动。
-    const shown = mode === 'float' && !fs ? Math.min(body, Math.max(220, vh * 0.55)) : body;
+    // Keep the floating editor anchored while the preview and text load.
+    // Resizing from the bottom moves the timestamp out from under the pointer.
+    const shown = mode === 'float' && !fs
+      ? Math.min(recordFor ? Math.min(460,maxBody) : body, Math.max(220, vh * 0.55))
+      : body;
     frame.style.height = shown + 'px';
     if (mode === 'float' && !fs && !pos) y = Math.max(EDGE, vh - (HEAD + shown + 5) - EDGE - 4);
     host.style.transform = `translate(${x}px, ${y}px)`;
@@ -242,8 +254,13 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
       height = Math.max(120, Math.min(2000, Math.ceil(m.height)));
       place();
     }
+    // A new capture may have opened while an older frame's reply was in transit.
+    if (m.tick !== frameTick) return;
     if (m.type === 'close') api.close();
-    if (m.type === 'record-done') finishRecord();
+    if (m.type === 'record-done') {
+      if (m.close) hide();
+      finishRecord();
+    }
   }
 
   function navigate(hash) {
@@ -253,7 +270,12 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
   function finishRecord() {
     const id = recordFor;
     recordFor = null;
+    place();
     if (id) onRecordClose?.(id);
+  }
+  function hide() {
+    open = false;
+    host.hidden = true;
   }
 
   const api = {
@@ -265,10 +287,12 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
       place();
     },
     close() {
-      if (!host) return;
-      open = false;
-      host.hidden = true;
-      finishRecord();
+      if (!open) return;
+      if (!recordFor) return hide();
+      // Keep the editor visible and playback-end sync deferred until the panel
+      // acknowledges a successful save. Failure leaves the draft available.
+      if (collapsed) setCollapsed(false);
+      navigate('view=close');
     },
     /** 非专注模式记下一条后调用：打开浮窗并显示这条记录，可改时间、写随想。 */
     record(batchId, rowId, limit) {

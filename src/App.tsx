@@ -1,3 +1,4 @@
+import { Avatar } from './Avatar';
 import { Component, useEffect, useState, type ReactNode } from 'react';
 import {
   BookOpen,
@@ -5,25 +6,34 @@ import {
   Sun,
   Moon,
   Search,
-  Database,
-  Bell,
-  Download,
+  Settings,
+  MonitorPlay,
   CircleHelp,
 } from 'lucide-react';
 import Catalog from './Catalog';
 import Detail from './Detail';
 import NotesPage from './NotesPage';
 import Schedule from './Schedule';
-import DataSettings from './DataSettings';
+import DataSettings, { settingsTab } from './DataSettings';
+import { Dashboard } from './Dashboard';
 import { AdminInvites } from './AdminInvites';
+import { AdminMessages } from './AdminMessages';
+import { AdminSeries } from './AdminSeries';
+import { AdminHandbooks } from './AdminHandbooks';
+import { AdminSearchTerms } from './AdminSearchTerms';
+import { AnnouncementDialog, BellMenu, FeedbackDialog } from './components/Inbox';
+import { markAnnouncements, type Announcement, type AnnouncementList } from './lib/messages';
 import Recorder from './Recorder';
-import Companion, { CompanionImport, CompanionReturn, companionDownload } from './Companion';
-import { api, useRemote } from './lib/api';
+import { api, getSession, useRemote } from './lib/api';
+import { downloadPersonalBackup } from './lib/restoreFile';
+import DesktopConnect from './DesktopConnect';
+import Companion, { CompanionImport, CompanionReturn, companionReturnPath } from './Companion';
 import { readLegacyBrowser } from './lib/legacy';
 import { ErrorNotice } from './components/common';
-import { Bubbles, DangoLogo } from './components/Brand';
+import { Bubbles, LiveLogo } from './components/Brand';
 import { useAccount, usePersonalScope } from './components/Account';
 import LoginPage from './LoginPage';
+import Privacy from './Privacy';
 import EmailConfirm from './EmailConfirm';
 import { readPendingLink, useEmailStatus } from './lib/account-email';
 import { Welcome, welcomeSeen } from './components/Welcome';
@@ -32,19 +42,56 @@ import ProfilePage from './ProfilePage';
 import { isCommunityDisabled, type NotificationPage } from './lib/community';
 import { isNoiseTag } from './components/tags';
 import { APP_VERSION } from './lib/version';
-import type { Subject, Episode, Note, Progress, Page } from './types';
+import { restoreScroll, routeChanged, startScrollMemory } from './lib/scroll-memory';
+import { lastPress, trackPress } from './motion/core';
+import { changePage, finishTrip } from './motion/page';
+import { startDialogMotion } from './motion/dialogs';
+import { startSliders } from './motion/slider';
+import { switchTheme } from './motion/extras';
+import { logoMood } from './motion/moods';
+import type { Subject, Episode, Feeling, Note, Progress, Page } from './types';
 
 const NAV = [
   { url: '/catalog', label: '找番', icon: Search },
   { url: '/library', label: '追番', icon: BookOpen },
   { url: '/schedule', label: '放送表', icon: CalendarDays },
-  { url: '/settings', label: '数据', icon: Database },
+  { url: '/settings', label: '设置', icon: Settings },
 ];
 interface Editor {
   subject: Subject;
   episode?: Episode;
   note?: Note;
+  /** 在曲线下面选好、带进笔记页的观感 */
+  feeling?: Feeling;
   key: string;
+}
+/** 页面崩溃时的备份下载。账号状态可能已随页面丢失，所以点击时重新读取会话。 */
+function RescueBackup() {
+  const [busy, setBusy] = useState(false),
+    [message, setMessage] = useState('');
+  async function save() {
+    setBusy(true);
+    setMessage('');
+    try {
+      const session = await getSession();
+      if (session.mode === 'invite' && !session.user)
+        throw new Error('登录已失效，请重新加载页面并登录后再下载。');
+      const accountId = session.mode === 'invite' ? session.user?.id : null;
+      setMessage(await downloadPersonalBackup(accountId ?? null));
+    } catch (e) {
+      setMessage((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button className="button button-outline" disabled={busy} onClick={() => void save()}>
+        {busy ? '正在生成备份…' : '下载个人备份'}
+      </button>
+      {message && <p role="status">{message}</p>}
+    </>
+  );
 }
 export class ErrorBoundary extends Component<{ children: ReactNode }, { error: string }> {
   state = { error: '' };
@@ -60,7 +107,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: s
           <button className="button button-primary" onClick={() => location.reload()}>
             重新加载
           </button>
-          <a href="/api/me/backup">下载数据库中的个人备份</a>
+          <RescueBackup />
         </div>
       </div>
     ) : (
@@ -88,25 +135,56 @@ export default function App() {
     location.hash = url;
   };
   useEffect(() => {
+    const stopMemory = startScrollMemory();
+    let from = route()[0];
     const changed = () => {
-      setRoute(route());
-      setError('');
-      window.scrollTo(0, 0);
+      // 后退或前进回到之前的条目时恢复滚动位置，新跳转回到顶部。
+      const target = routeChanged();
+      const next = route();
+      logoMood('calm');
+      changePage(
+        from,
+        next[0],
+        () => {
+          setRoute(next);
+          setError('');
+        },
+        () => window.scrollTo(0, target),
+      );
+      from = next[0];
+      requestAnimationFrame(() => restoreScroll(target));
     };
     window.addEventListener('hashchange', changed);
-    return () => window.removeEventListener('hashchange', changed);
+    return () => {
+      stopMemory();
+      finishTrip();
+      window.removeEventListener('hashchange', changed);
+    };
   }, []);
+  useEffect(() => {
+    const stops = [trackPress(), startDialogMotion(), startSliders()];
+    return () => stops.forEach((off) => off());
+  }, []);
+  /** 主题要在同一拍里改好，昼夜转场才能拍到新的颜色。 */
+  const changeTheme = (value: boolean) => {
+    if (value === dark) return;
+    switchTheme(lastPress()?.el ?? document.activeElement, () => {
+      document.documentElement.dataset.theme = value ? 'dark' : 'light';
+      setDark(value);
+    });
+  };
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     try {
       localStorage.setItem('paper-screen:theme', dark ? 'dark' : 'light');
     } catch {}
   }, [dark]);
-  function openEditor(subject: Subject, episode?: Episode, note?: Note) {
+  function openEditor(subject: Subject, episode?: Episode, note?: Note, feeling?: Feeling) {
     setEditor({
       subject,
       episode,
       note,
+      feeling,
       key: `${note?.id || episode?.id || subject.id}:${crypto.randomUUID()}`,
     });
   }
@@ -137,6 +215,7 @@ export default function App() {
   }
   const isActive = (url: string) =>
     path === url ||
+    (url === '/settings' && path.startsWith('/settings/')) ||
     (url === '/library' && (path.startsWith('/library/') || path === '/notes')) ||
     (url === '/catalog' && !!subjectId);
   // 气泡里的标签取自自己追番作品的标签；读取失败或数量不够时使用默认标签。
@@ -156,7 +235,7 @@ export default function App() {
         if (!isNoiseTag(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
   })();
-  const bubbleCount = path === '/catalog' ? 10 : subjectId ? 4 : 6;
+  const bubbleCount = path === '/catalog' ? 8 : subjectId ? 4 : 6;
   // 社区通知角标：邀请制登录后读取未读数，切换页面时刷新；社区关闭时不显示铃铛。
   const [noticeNonce, setNoticeNonce] = useState(0);
   const notices = useRemote<NotificationPage | null>(
@@ -177,9 +256,59 @@ export default function App() {
   const [welcome, setWelcome] = useState(false);
   const welcomeAccount = account.canPersonal ? account.accountId : undefined;
   useEffect(() => {
+    if (path === '/desktop' || path === '/privacy' || (subjectId && (linkedNote || watchBatch))) {
+      setWelcome(false);
+      return;
+    }
     if (welcomeAccount === undefined || path === '/login' || path === '/auth/email') return;
     if (!welcomeSeen(welcomeAccount)) setWelcome(true);
-  }, [welcomeAccount, path]);
+  }, [welcomeAccount, path, subjectId, linkedNote, watchBatch]);
+  // 站内公告：版本更新后首次登录弹出一次；「我已知晓」才算已读，否则留在铃铛里。
+  const [announcementNonce, setAnnouncementNonce] = useState(0);
+  const announcements = useRemote<AnnouncementList>(
+    `announcements:${announcementNonce}`,
+    (signal, ctx) => api('/api/me/announcements', { signal, accountId: ctx.accountId }),
+    { ...personalScope, enabled: personalScope.enabled && account.canPersonal },
+  );
+  const [reading, setReading] = useState<{ items: Announcement[]; popup: boolean } | null>(null);
+  const [feedback, setFeedback] = useState(false);
+  const [popupHandled, setPopupHandled] = useState(() => new Set<string>());
+  const pendingPopup = (announcements.data?.items ?? []).filter(
+    (a) => a.popup && !a.read && !a.shownAt && !popupHandled.has(a.id),
+  );
+  const popupBlocked =
+    path === '/privacy' ||
+    path === '/desktop' ||
+    !!(subjectId && (linkedNote || watchBatch)) ||
+    welcome ||
+    !!editor ||
+    feedback ||
+    !!reading ||
+    path === '/login' ||
+    path === '/auth/email';
+  useEffect(() => {
+    if (popupBlocked || !pendingPopup.length) return;
+    const ids = pendingPopup.map((a) => a.id);
+    setPopupHandled((set) => new Set([...set, ...ids]));
+    setReading({ items: pendingPopup, popup: true });
+    // 记录「已弹出」，之后不再自动弹出；失败时下次加载仍会再弹。
+    void markAnnouncements(account.accountId, 'shown', ids).catch(() => {});
+  }, [popupBlocked, pendingPopup.map((a) => a.id).join(',')]);
+  async function acknowledge(ids: string[] | 'all') {
+    setReading(null);
+    try {
+      await markAnnouncements(account.accountId, 'read', ids);
+    } catch {
+      // 标记失败时消息仍留在铃铛里，下次可以再点。
+    }
+    setAnnouncementNonce((n) => n + 1);
+  }
+  const announcementUnread = announcements.data?.unreadCount ?? 0;
+  const openFeedback = () => {
+    setReading(null);
+    if (account.mode === 'invite' && !account.user) navigate('/login');
+    else setFeedback(true);
+  };
   let legacyNotice = false;
   try {
     legacyNotice =
@@ -207,11 +336,11 @@ export default function App() {
             onClick={() => navigate('/catalog')}
             aria-label="团子手记首页"
           >
-            <DangoLogo />
+            <LiveLogo />
             <span>团子手记</span>
           </button>
           <nav className="main-nav" aria-label="主导航">
-            {NAV.map((n) => (
+            {NAV.slice(0, -1).map((n) => (
               <button
                 key={n.url}
                 aria-current={isActive(n.url) ? 'page' : undefined}
@@ -221,23 +350,32 @@ export default function App() {
                 <span>{n.label}</span>
               </button>
             ))}
-            <a
+            <button
+              type="button"
               className="companion-download"
-              href={companionDownload}
-              download
-              aria-label="下载团子陪看"
-              title="下载团子陪看"
+              aria-current={path.startsWith('/companion') ? 'page' : undefined}
+              aria-label="团子陪看"
+              onClick={() => navigate('/companion')}
             >
-              <Download size={17} aria-hidden="true" />
-              <span>下载团子陪看</span>
-            </a>
+              <MonitorPlay size={17} aria-hidden="true" />
+              <span>团子陪看</span>
+            </button>
+            {NAV.slice(-1).map((n) => (
+              <button
+                key={n.url}
+                aria-current={isActive(n.url) ? 'page' : undefined}
+                onClick={() => navigate(n.url)}
+              >
+                <n.icon size={17} aria-hidden="true" />
+                <span>{n.label}</span>
+              </button>
+            ))}
           </nav>
           <div className="header-tools">
             <button
               type="button"
-              className="icon-button"
+              className="icon-button header-help"
               aria-label="使用引导"
-              title="使用引导"
               onClick={() => setWelcome(true)}
             >
               <CircleHelp size={20} />
@@ -245,37 +383,34 @@ export default function App() {
             <button
               className="icon-button"
               aria-label={dark ? '切换亮色模式' : '切换暗色模式'}
-              onClick={() => setDark(!dark)}
+              onClick={() => changeTheme(!dark)}
             >
               {dark ? <Sun size={20} /> : <Moon size={20} />}
             </button>
-            {notices.data && (
-              <button
-                type="button"
-                className="icon-button bell-button"
-                aria-label={unread ? `通知，${unread} 条未读` : '通知'}
-                aria-current={path === '/notifications' ? 'page' : undefined}
-                onClick={() => navigate('/notifications')}
-              >
-                <Bell size={20} />
-                {unread > 0 && (
-                  <span className="bell-badge" aria-hidden="true">
-                    {unread > 99 ? '99+' : unread}
-                  </span>
-                )}
-              </button>
+            {account.canPersonal && (
+              <BellMenu
+                announcements={announcements.data?.items ?? []}
+                announcementUnread={announcementUnread}
+                community={!!notices.data}
+                communityUnread={unread}
+                active={path === '/notifications'}
+                onOpenAnnouncement={(a) => setReading({ items: [a], popup: false })}
+                onReadAll={() => void acknowledge('all')}
+                onFeedback={openFeedback}
+                navigate={navigate}
+              />
             )}
             {!sessionReady ? null : account.mode === 'local' ? (
-              <span className="avatar" title="本机个人模式">
-                我
+              <span className="avatar">
+                <Avatar id="local-user" name="我" />
               </span>
             ) : account.user ? (
               <a
                 className="avatar"
-                href="#/settings"
-                title={`${account.user.displayName} · 账号与数据`}
+                href="#/settings/account"
+                aria-label={`${account.user.displayName} · 账号与隐私`}
               >
-                {account.user.displayName[0]}
+                <Avatar id={account.user.id} name={account.user.displayName} />
               </a>
             ) : (
               <button
@@ -295,8 +430,8 @@ export default function App() {
         {legacyNotice && (
           <p className="inline-notice">
             检测到旧版浏览器记录。
-            <a href="#/settings" className="underline">
-              前往数据页预检迁移
+            <a href="#/settings/data" className="underline">
+              前往设置页预检迁移
             </a>
             ，原始数据会保留。
           </p>
@@ -318,7 +453,21 @@ export default function App() {
           />
         )}
         {!sessionReady &&
-        ['/login', '/settings', '/notifications', '/admin/invites'].includes(path) ? (
+        [
+          '/login',
+          '/settings',
+          '/settings/account',
+          '/settings/preferences',
+          '/settings/bangumi',
+          '/settings/data',
+          '/notifications',
+          '/admin',
+          '/admin/invites',
+          '/admin/messages',
+          '/admin/series',
+          '/admin/handbooks',
+          '/admin/search-terms',
+        ].includes(path) ? (
           account.status === 'error' ? (
             <ErrorNotice message={account.error} retry={account.refresh} />
           ) : (
@@ -339,13 +488,20 @@ export default function App() {
             id={path.slice(11)}
             onEdit={(n) => void editNote(n)}
           />
+        ) : path === '/desktop' ? (
+          <DesktopConnect key={query + account.generation} query={query} />
         ) : path === '/companion' ? (
-          <Companion key={query + account.generation} id={query} onEdit={(n) => void editNote(n)} />
+          <Companion
+            key={query + account.generation}
+            id={query.startsWith('client=') ? '' : query}
+            onEdit={(n) => void editNote(n)}
+          />
         ) : path === '/catalog' ? (
           <Catalog key={query} query={query} navigate={navigate} />
         ) : path === '/library' || path.startsWith('/library/') || path === '/notes' ? (
           <NotesPage
             key={path}
+            query={query}
             mode={path.endsWith('/reviews') ? 'reviews' : path === '/library' ? 'library' : 'notes'}
             revision={revision}
             onChanged={reload}
@@ -353,6 +509,8 @@ export default function App() {
           />
         ) : path === '/schedule' ? (
           <Schedule revision={revision} onChanged={reload} />
+        ) : path === '/privacy' ? (
+          <Privacy />
         ) : path === '/login' ? (
           <LoginPage
             key={query}
@@ -363,20 +521,47 @@ export default function App() {
                 // 绑定邮箱的链接要求先登录，登录后回到确认页继续。
                 new URLSearchParams(query).get('next') === 'email' && readPendingLink('bind')
                   ? '/auth/email?intent=bind'
-                  : '/library',
+                  : (companionReturnPath(query) ?? '/library'),
               )
             }
           />
         ) : path === '/auth/email' ? (
           <EmailConfirm key={query} query={query} navigate={navigate} status={emailStatus} />
         ) : path === '/notifications' ? (
-          <NotificationsPage onRead={() => setNoticeNonce((n) => n + 1)} />
+          <NotificationsPage
+            key={query}
+            query={query}
+            community={!!notices.data}
+            communityUnread={unread}
+            announcements={announcements}
+            onRead={() => setNoticeNonce((n) => n + 1)}
+            onAcknowledge={(ids) => void acknowledge(ids)}
+          />
         ) : profileId ? (
           <ProfilePage key={profileId} userId={profileId} />
+        ) : path === '/admin' ? (
+          <Dashboard key={account.generation} />
         ) : path === '/admin/invites' ? (
           <AdminInvites key={account.generation} />
-        ) : path === '/settings' ? (
-          <DataSettings revision={revision} onChanged={reload} />
+        ) : path === '/admin/handbooks' ? (
+          <AdminHandbooks key={account.generation} />
+        ) : path === '/admin/series' ? (
+          <AdminSeries key={account.generation} />
+        ) : path === '/admin/search-terms' ? (
+          <AdminSearchTerms key={account.generation} />
+        ) : path === '/admin/messages' ? (
+          <AdminMessages key={account.generation} />
+        ) : path === '/settings' || path.startsWith('/settings/') ? (
+          <DataSettings
+            key={account.generation}
+            tab={settingsTab(path, query)}
+            revision={revision}
+            onChanged={reload}
+            navigate={navigate}
+            dark={dark}
+            setDark={changeTheme}
+            openWelcome={() => setWelcome(true)}
+          />
         ) : (
           <ErrorNotice message="页面不存在，请从上方导航重新进入。" />
         )}
@@ -384,8 +569,18 @@ export default function App() {
           <span>
             <button type="button" className="link-button" onClick={() => setWelcome(true)}>
               使用引导
-            </button>{' '}
-            · <a href="#/companion">团子陪看教程</a> · 团子手记 / 把看过的故事，留在纸上。
+            </button>
+            {' · '}<a href="#/privacy">隐私说明</a>
+            {account.canPersonal && (
+              <>
+                {' '}
+                ·{' '}
+                <button type="button" className="link-button" onClick={openFeedback}>
+                  反馈
+                </button>
+              </>
+            )}{' '}
+            · 团子手记 / 把看过的故事，留在纸上。
             {APP_VERSION && <span className="site-version">{APP_VERSION}</span>}
           </span>
           <span>
@@ -425,10 +620,21 @@ export default function App() {
           key={welcomeAccount ?? 'guest'}
           accountId={welcomeAccount}
           name={account.mode === 'invite' ? account.user?.displayName : undefined}
-          companionDownload={companionDownload}
           onClose={() => setWelcome(false)}
         />
       )}
+      {reading && (
+        <AnnouncementDialog
+          items={reading.items}
+          onAcknowledge={(ids) => void acknowledge(ids)}
+          onDismiss={() => {
+            setReading(null);
+            setAnnouncementNonce((n) => n + 1);
+          }}
+          onFeedback={openFeedback}
+        />
+      )}
+      {feedback && <FeedbackDialog onClose={() => setFeedback(false)} />}
       {editor && (
         <EditorSurface
           key={editor.key}
@@ -469,6 +675,7 @@ function EditorSurface({
       subjectTitle={editor.subject.name_cn || editor.subject.name}
       episode={editor.episode}
       note={editor.note}
+      feeling={editor.feeling}
       watched={watched}
       onWatched={
         editor.episode

@@ -34,11 +34,11 @@
   --danger: #b3223d;
   --dango-outline: #a9506a;
   /* 五档观感：底色 + 统一深色文字 */
-  --master-bg: #ffd34d;
-  --good-bg: #ff9ec2;
-  --fair-bg: #d3dae8;
-  --weak-bg: #9db4ff;
-  --awful-bg: #a9aec9;
+  --master-bg: #ffdc5e;
+  --good-bg: #f2a0b2;
+  --fair-bg: #efe2c4;
+  --weak-bg: #a6d0ee;
+  --awful-bg: #c3b1e4;
   --master: #1f2340;
   --good: #1f2340;
   --fair: #1f2340;

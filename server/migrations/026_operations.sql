@@ -1,0 +1,9 @@
+CREATE TABLE avatars(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, png BLOB NOT NULL, updated INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE activity(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, seen INTEGER NOT NULL);
+CREATE TABLE operations(id INTEGER PRIMARY KEY, actor TEXT REFERENCES users(id) ON DELETE CASCADE, action TEXT NOT NULL, status INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX operations_time ON operations(at);
+CREATE TABLE hidden_replies(id TEXT PRIMARY KEY REFERENCES impression_replies(id) ON DELETE CASCADE);
+CREATE TRIGGER active_login AFTER INSERT ON auth_sessions BEGIN
+ INSERT OR REPLACE INTO activity VALUES(NEW.user_id,unixepoch()*1000);
+END;
+INSERT INTO schema_migrations VALUES(26,strftime('%Y-%m-%dT%H:%M:%fZ','now'));

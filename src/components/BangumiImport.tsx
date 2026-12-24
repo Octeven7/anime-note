@@ -3,6 +3,7 @@ import { api, isApiCode } from '../lib/api';
 import { ErrorNotice } from './common';
 import { Button } from './ui/button';
 import { useBangumiConnection } from './BangumiConnection';
+import { SettingsSection } from './SettingsSection';
 
 const labels = { collection: '追番状态', rating: '评分', comment: '收藏短评' };
 const overwriteLabels = { collection: '追番状态', rating: '评分', comment: '短评' };
@@ -110,6 +111,7 @@ export function BangumiImport({
   }
 
   async function loadPreview(authorized: boolean, retryEpisodes: number[] = []) {
+    if (busy) return;
     setBusy('preview');
     setError('');
     setPreview(null);
@@ -137,6 +139,7 @@ export function BangumiImport({
   }
 
   async function apply(plan: Preview) {
+    if (busy) return;
     setBusy('apply');
     setError('');
     try {
@@ -165,14 +168,15 @@ export function BangumiImport({
   }
 
   return (
-    <div id="bangumi-import" className="bangumi-block bangumi-import">
-      <h3 className="bangumi-block-title">导入收藏</h3>
-      <p className="side-sub">
-        读取公开动画收藏、当前评分和收藏短评。先预览再导入，短评保存为私密总评。
-      </p>
+    <SettingsSection
+      id="bangumi-import"
+      className="bangumi-import"
+      title="导入收藏"
+      hint="先预览再导入，短评保存为私密总评。"
+    >
       <form className="bangumi-import-form" onSubmit={load}>
         <label className="login-field">
-          Bangumi 用户名或数字 UID
+          Bangumi 个人主页链接、用户名或数字 UID
           <input
             value={username}
             onChange={(e) => {
@@ -182,7 +186,7 @@ export function BangumiImport({
               setError('');
             }}
             required
-            maxLength={64}
+            maxLength={256}
             autoCapitalize="none"
             spellCheck={false}
             disabled={!!busy}
@@ -456,6 +460,6 @@ export function BangumiImport({
           </Button>
         </div>
       )}
-    </div>
+    </SettingsSection>
   );
 }

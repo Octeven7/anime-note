@@ -1,6 +1,12 @@
 import { upsertSubject, InputError } from './catalog.mjs';
 import { LOCAL_USER_ID, object, string, validateContent, ServiceError } from './personal.mjs';
-import { companionHashParts, companionKeyPattern, recoveredCompanionHash } from './companion.mjs';
+import {
+  companionBatchBytes,
+  companionHashParts,
+  companionKeyPattern,
+  recoveredCompanionHash,
+  validCompanionImage,
+} from './companion.mjs';
 
 const names = [
   'subjects',
@@ -22,12 +28,15 @@ export function exportPersonal(db, userId) {
         'SELECT b.* FROM companion_batches b JOIN notes n ON n.id=b.note_id WHERE n.user_id=? ORDER BY b.note_id',
       )
       .all(userId);
-    const companionKeys = db.prepare(
-      `SELECT k.key,k.request_hash,k.resource_id AS note_id
+    const companionKeys = db
+      .prepare(
+        `SELECT k.key,k.request_hash,k.resource_id AS note_id
        FROM idempotency_keys k JOIN notes n ON n.id=k.resource_id AND n.user_id=k.user_id
        JOIN companion_batches b ON b.note_id=n.id WHERE k.user_id=? AND k.key LIKE 'companion:%'
        ORDER BY k.key`,
-    ).all(userId).filter(({ key }) => companionKeyPattern.test(key));
+      )
+      .all(userId)
+      .filter(({ key }) => companionKeyPattern.test(key));
     const revisions = db
       .prepare(
         'SELECT r.* FROM note_revisions r JOIN notes n ON n.id=r.note_id WHERE n.user_id=? ORDER BY r.note_id,r.version',
@@ -120,7 +129,11 @@ function sameRow(a, b) {
   return Object.keys(b).every((k) => a[k] === b[k]);
 }
 
-export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USER_ID } = {}) {
+export function restorePersonal(
+  db,
+  backup,
+  { dryRun = false, userId = LOCAL_USER_ID, plan = null } = {},
+) {
   if (!db.prepare('SELECT 1 FROM users WHERE id=?').get(userId))
     throw new InputError('目标用户不存在');
   object(backup, ['format', 'version', 'exportedAt', 'owner', 'data']);
@@ -161,6 +174,7 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
     const existing = db
       .prepare(`SELECT * FROM ${table} WHERE ${keys.map((k) => `${k}=?`).join(' AND ')}`)
       .get(...keys.map((k) => row[k]));
+    if (plan?.handle(table, row, existing)) return;
     if (existing) {
       if (!sameRow(existing, row))
         throw new ServiceError(409, `恢复冲突：${table} 已有不同内容，未覆盖任何数据`);
@@ -185,6 +199,8 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
       unique('subjects', s.id);
       unique('subject-bangumi', s.bangumi_id);
       const existing = db.prepare('SELECT id FROM subjects WHERE bangumi_id=?').get(s.bangumi_id);
+      if (plan?.hosted && !existing)
+        throw new InputError('站内暂无作品 #' + s.bangumi_id + '，请先导入作品资料后重试');
       const mapped =
         existing?.id ||
         upsertSubject(db, {
@@ -227,6 +243,8 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
           .get(e.bangumi_id);
       if (existing && existing.subject_id !== sid)
         throw new ServiceError(409, '章节在本地属于另一部作品，恢复已取消');
+      if (plan?.hosted && !existing)
+        throw new InputError('站内暂无章节 #' + e.bangumi_id + '，请先刷新作品章节后重试');
       const eid = existing?.id || `bgm-episode-${e.bangumi_id}`;
       episodeMap.set(e.id, eid);
       if (!existing)
@@ -315,7 +333,7 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
       check(
         noteMap.has(batch.note_id) &&
           typeof batch.images === 'string' &&
-          batch.images.length <= 5 * 1024 * 1024,
+          batch.images.length <= companionBatchBytes,
         '陪看附件无效',
       );
       let images;
@@ -331,14 +349,13 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
             (p) =>
               typeof p?.time === 'string' &&
               /^\d{1,2}:\d{2}(:\d{2})?$/.test(p.time) &&
-              typeof p.image === 'string' &&
-              p.image.length <= 180000 &&
-              /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(p.image),
+              validCompanionImage(p.image),
           ),
         '截图格式',
       );
       merge('companion_batches', batch, ['note_id']);
-      batchNotes.set(batch.note_id, images);
+      // Only legacy ID recovery needs these after validation. Release the decoded JPEG strings.
+      batchNotes.set(batch.note_id, images.map(({sceneId}) => sceneId));
     }
     const keys = data.companionKeys ?? [];
     check(Array.isArray(keys) && keys.length <= batches.length, '陪看批次标识无效');
@@ -351,20 +368,28 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
       check(parts, '陪看请求摘要无效');
       const [digest, subjectId, episodeId] = parts;
       if (digest === recoveredCompanionHash) {
-        const existing = db.prepare(
-          'SELECT resource_id FROM idempotency_keys WHERE user_id=? AND key=?',
-        ).get(userId, key);
+        const existing = db
+          .prepare('SELECT resource_id FROM idempotency_keys WHERE user_id=? AND key=?')
+          .get(userId, key);
         if (existing?.resource_id === noteId) {
           unique('idempotency_keys', JSON.stringify([userId, key]));
           return;
         }
       }
-      const hash = subjectId === note.subject_id && episodeId === note.episode_id
-        ? digest
-        : JSON.stringify(parts);
-      merge('idempotency_keys', {
-        user_id: userId, key, request_hash: hash, resource_id: noteId,
-      }, ['user_id', 'key']);
+      const hash =
+        subjectId === note.subject_id && episodeId === note.episode_id
+          ? digest
+          : JSON.stringify(parts);
+      merge(
+        'idempotency_keys',
+        {
+          user_id: userId,
+          key,
+          request_hash: hash,
+          resource_id: noteId,
+        },
+        ['user_id', 'key'],
+      );
     };
     for (const row of keys) {
       fields(row, ['note_id', 'key', 'request_hash']);
@@ -395,11 +420,11 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
     }
     const knownKeys = new Set(keys.map(({ key }) => key.toLowerCase()));
     const recovered = new Map();
-    for (const [noteId, images] of batchNotes) {
+    for (const [noteId, sceneIds] of batchNotes) {
       if (keyedNotes.has(noteId) || noteMap.get(noteId).scope !== 'episode') continue;
       const ids = sceneLists.get(noteId) ?? new Set();
-      for (const image of images) {
-        const match = /^capture-([a-f0-9-]{36})-\d+$/.exec(image.sceneId);
+      for (const sceneId of sceneIds) {
+        const match = /^capture-([a-f0-9-]{36})-\d+$/.exec(sceneId);
         if (match) ids.add(match[1]);
       }
       if (ids.size !== 1) continue;
@@ -411,6 +436,7 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
     for (const [key, noteId] of recovered)
       if (noteId !== null) mergeCompanionKey(key, recoveredCompanionHash, noteId);
     check(data.drafts.length === data.notes.length, '每条笔记需要一个草稿');
+    const revisionOwners = new Map();
     for (const r of data.revisions) {
       fields(r, [
         'id',
@@ -433,7 +459,7 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
       );
       check(
         noteMap.has(r.note_id) &&
-          r.state === 'published' &&
+          ['draft', 'published'].includes(r.state) &&
           isInt(r.version, 1) &&
           r.version <= noteMap.get(r.note_id).version,
         '笔记历史版本',
@@ -455,10 +481,15 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
         { title: r.title, body: r.body, feeling: r.feeling, scenes, isPublic: !!r.is_public },
         noteMap.get(r.note_id).scope,
       );
-      merge('note_revisions', r, ['id']);
+      revisionOwners.set(r.id, r.note_id);
+      merge('note_revisions', { ...r }, ['id']);
     }
     for (const n of data.notes)
       if (n.published_revision_id !== null) {
+        if (plan?.kept.has(n.id)) {
+          check(revisionOwners.get(n.published_revision_id) === n.id, '发布版本不属于笔记');
+          continue;
+        }
         const r = db
           .prepare('SELECT note_id FROM note_revisions WHERE id=?')
           .get(n.published_revision_id);
@@ -515,6 +546,19 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
       const sid = mappedSubject(r.subject_id);
       if (r.revision_id !== undefined && r.revision_id !== null) {
         id(r.revision_id);
+        if (
+          plan?.kept.has(revisionOwners.get(r.revision_id)) &&
+          !db.prepare('SELECT 1 FROM note_revisions WHERE id=?').get(r.revision_id)
+        ) {
+          check(
+            noteMap.get(revisionOwners.get(r.revision_id)).subject_id === sid,
+            '评分关联不一致',
+          );
+          merge('overall_ratings', { ...r, user_id: userId, subject_id: sid, revision_id: null }, [
+            'id',
+          ]);
+          continue;
+        }
         const reference = db
           .prepare(
             'SELECT n.subject_id,n.scope FROM note_revisions r JOIN notes n ON n.id=r.note_id WHERE r.id=? AND n.user_id=?',
@@ -540,13 +584,17 @@ export function restorePersonal(db, backup, { dryRun = false, userId = LOCAL_USE
         'subject_id',
       ]);
     }
+    const report = plan?.finish();
     db.exec(dryRun ? 'ROLLBACK' : 'COMMIT');
     return {
+      ...report,
       dryRun,
       inserted: counts,
       notes: data.notes.length,
       restoredVisibility: 'private',
-      message: dryRun ? '校验通过，未写入数据' : '恢复完成，笔记均保持私密；已有不同内容不会被覆盖',
+      message:
+        report?.message ??
+        (dryRun ? '校验通过，未写入数据' : '恢复完成，笔记均保持私密；已有不同内容不会被覆盖'),
     };
   } catch (error) {
     db.exec('ROLLBACK');

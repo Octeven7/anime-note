@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenLoopback } from '../tests/loopback.mjs';
 import { openDatabase } from './database.mjs';
 import { createApp } from './app.mjs';
 import { storeBundle } from './catalog.mjs';
@@ -39,8 +39,7 @@ test('HTTP搜索、缓存、上游失败回退及写入来源校验', async () =
       },
     },
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  await listenLoopback(server);
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (path, body = {}, headers = {}) =>
     fetch(base + path, {

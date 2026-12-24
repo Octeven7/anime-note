@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 22;
+export const SUPPORTED_SCHEMA_VERSION = 36;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -244,15 +244,41 @@ function inspectAppDatabase(db, { exitCode, label }) {
     throw fail(exitCode, `无法读取${label}的表结构`, { cause: error });
   }
   const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
+  if (version >= 36 && !tables.has('feedback_reports')) missing.push('feedback_reports');
+  if (version >= 33 && !tables.has('handbook_versions')) missing.push('handbook_versions');
+  if (version >= 34 && !tables.has('desktop_grants')) missing.push('desktop_grants');
+  if (version >= 35)
+    for (const t of ['search_terms', 'search_term_works']) if (!tables.has(t)) missing.push(t);
+  if (version >= 32)
+    for (const t of ['viewing_guides', 'viewing_steps', 'series_feedback'])
+      if (!tables.has(t)) missing.push(t);
+  if (version >= 31)
+    for (const t of ['series_links', 'series_overrides']) if (!tables.has(t)) missing.push(t);
+  if (version >= 30 && !tables.has('removed_releases')) missing.push('removed_releases');
+  if (version >= 29)
+    for (const table of ['announcements', 'announcement_reads', 'feedback'])
+      if (!tables.has(table)) missing.push(table);
+  if (
+    version >= 28 &&
+    !db.prepare("SELECT 1 FROM pragma_table_info('operations') WHERE name='edit_key'").get()
+  )
+    missing.push('operations.edit_key');
+  if (version >= 27 && !tables.has('restore_sync')) missing.push('restore_sync');
+  if (version >= 26)
+    for (const table of ['avatars', 'activity', 'operations', 'hidden_replies'])
+      if (!tables.has(table)) missing.push(table);
+  if (version >= 25 && !tables.has('bangumi_writes')) missing.push('bangumi_writes');
+  if (version >= 24 && !tables.has('bangumi_collection_jobs'))
+    missing.push('bangumi_collection_jobs');
   if (version >= 22) {
     for (const name of ['account_emails', 'auth_email_challenges', 'auth_email_deliveries'])
       if (!tables.has(name)) missing.push(name);
   }
   if (version >= 21) {
-      for (const name of ['bangumi_watched_retries', 'bangumi_rating_retries', 'catalog_score_order'])
+    for (const name of ['bangumi_watched_retries', 'bangumi_rating_retries', 'catalog_score_order'])
       if (!tables.has(name)) missing.push(name);
   }
-  if(version>=17 && !tables.has('companion_batches')) missing.push('companion_batches');
+  if (version >= 17 && !tables.has('companion_batches')) missing.push('companion_batches');
   if (version >= 18) {
     for (const name of ['subject_title_keys', 'subject_title_search']) {
       if (!tables.has(name)) missing.push(name);
@@ -274,6 +300,14 @@ function inspectAppDatabase(db, { exitCode, label }) {
       .some(({ name }) => name === 'sync_rating')
   )
     throw fail(exitCode, `${label}缺少 Bangumi 评分同步字段`);
+  if (
+    version >= 23 &&
+    !db
+      .prepare('PRAGMA table_info(bangumi_connections)')
+      .all()
+      .some((column) => column.name === 'sync_collection')
+  )
+    throw fail(exitCode, `${label}缺少 Bangumi 收藏同步字段`);
   if (missing.length)
     throw fail(exitCode, `${label}缺少必要的表：${missing.slice(0, 5).join('、')}`);
   return version;

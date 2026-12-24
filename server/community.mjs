@@ -165,7 +165,7 @@ export function impressionReplies(db, viewerId, noteId, p) {
       .prepare(
         `SELECT r.id,r.body,r.user_id AS authorId,u.display_name AS author,r.created_at AS createdAt
        FROM impression_replies r JOIN users u ON u.id=r.user_id
-      WHERE r.revision_id=? ORDER BY r.created_at,r.id LIMIT 20 OFFSET ?`,
+      WHERE r.revision_id=? AND r.id NOT IN (SELECT id FROM hidden_replies) ORDER BY r.created_at,r.id LIMIT 20 OFFSET ?`,
       )
       .all(revision.id, (page - 1) * 20),
   };
@@ -241,7 +241,7 @@ export function removeReply(db, viewerId, noteId, replyId) {
 const visibleNotifications = `FROM community_notifications x
   JOIN users u ON u.id=x.actor_id
   JOIN notes n ON n.published_revision_id=x.revision_id
-  WHERE x.recipient_id=? AND n.user_id=? AND n.deleted_at IS NULL`;
+  WHERE x.recipient_id=? AND n.user_id=? AND n.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_replies h WHERE h.id=x.reply_id)`;
 
 export function notifications(db, userId, params) {
   const page = Number(params.get('page') ?? 1);

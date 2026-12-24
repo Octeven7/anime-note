@@ -189,7 +189,11 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     y = Math.round(Math.min(Math.max(EDGE, y), vh - total - EDGE));
     shell.style.setProperty('--w', w + 'px');
     // 回退悬浮时少占画面：最多半屏高，内容在浮窗里滚动。
-    const shown = mode === 'float' && !fs ? Math.min(body, Math.max(220, vh * 0.55)) : body;
+    // Keep the floating editor anchored while the preview and text load.
+    // Resizing from the bottom moves the timestamp out from under the pointer.
+    const shown = mode === 'float' && !fs
+      ? Math.min(recordFor ? Math.min(460,maxBody) : body, Math.max(220, vh * 0.55))
+      : body;
     frame.style.height = shown + 'px';
     if (mode === 'float' && !fs && !pos) y = Math.max(EDGE, vh - (HEAD + shown + 5) - EDGE - 4);
     host.style.transform = `translate(${x}px, ${y}px)`;
@@ -266,6 +270,7 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
   function finishRecord() {
     const id = recordFor;
     recordFor = null;
+    place();
     if (id) onRecordClose?.(id);
   }
   function hide() {

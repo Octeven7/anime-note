@@ -773,7 +773,7 @@ function recordBlock() {
   const seconds = parseClock(d.time);
   return h(
     'section',
-    { class: 'record drop-in', 'aria-label': '刚记下的画面' },
+    { class: EMBED ? 'record' : 'record drop-in', 'aria-label': '刚记下的画面' },
     h(
       'div',
       { class: 'record-head' },
@@ -1641,9 +1641,14 @@ if (EMBED) {
   new ResizeObserver(() => S.toDock('size', { height: app.offsetHeight })).observe(app);
   if (location.hash) readHash();
   // 浮窗常开：重新可见或获得焦点时重读一次状态，快捷键等设置改了也能跟上。
-  window.addEventListener('focus', () => void refresh());
+  // The editor already refreshes on hash and storage changes. Replacing its
+  // controls on focus can swallow the first pointer-up.
+  window.addEventListener('focus', () => {
+    if (!ui.record) void refresh();
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') void refresh();
+    if (!ui.record && document.visibilityState === 'visible') void refresh();
   });
 }
-void refresh();
+// A record hash starts its own refresh before focusing the caption.
+if (!EMBED || !ui.record) void refresh();

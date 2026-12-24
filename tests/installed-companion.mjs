@@ -85,6 +85,7 @@ for (const channel of ['chrome', 'msedge']) {
             assert.deepEqual(await read(previous.batch.id), previous.batch);
             reportCheck(channel + ' upgrade-repair');
           } else {
+            await quickTimeEdit(browser, page, id);
             await fullscreen(browser, page, id);
             reportCheck(channel + ' restart-capture');
           }
@@ -100,6 +101,54 @@ for (const channel of ['chrome', 'msedge']) {
   } finally {
     scratch.remove();
   }
+}
+
+async function quickTimeEdit(browser, page, id) {
+  const url = 'https://www.bilibili.com/video/BV1TEST00002/';
+  await browser.route(url, (r) =>
+    r.fulfill({ contentType: 'text/html', body: '<video width="720" height="405" muted></video>' }),
+  );
+  const player = await browser.newPage();
+  player.setDefaultTimeout(8000);
+  await player.goto(url);
+  await player.evaluate(async () => {
+    const c = document.createElement('canvas'),
+      v = document.querySelector('video');
+    v.srcObject = c.captureStream(12);
+    c.getContext('2d').fillRect(0, 0, 300, 150);
+    await v.play();
+  });
+  const opened = player.waitForEvent('framenavigated', {
+    predicate: (f) => f.url().startsWith('chrome-extension://' + id + '/panel.html'),
+  });
+  const reply = await page.evaluate(async (url) => {
+    const [tab] = await chrome.tabs.query({ url });
+    return chrome.tabs.sendMessage(tab.id, { type: 'mark', quality: 720 });
+  }, url);
+  assert.ok(reply.ok, reply.error);
+  const panel = await opened;
+  // Keep the pointer at the first visible position, without locator auto-retries.
+  const button = panel.locator('.time-chip');
+  await button.waitFor();
+  const box = await button.boundingBox();
+  assert.ok(box);
+  await player.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { delay: 60 });
+  const input = panel.getByLabel('时间', { exact: true });
+  await input.fill('00:34', { timeout: 2000 });
+  await input.press('Enter');
+  const field = panel.locator('[data-key="rec-text"]');
+  await field.fill('快速点时间');
+  await field.press('Escape');
+  await field.waitFor({ state: 'hidden' });
+  assert.ok(
+    await page.evaluate(async () =>
+      Object.values(await chrome.storage.local.get(null)).some((b) =>
+        b?.rows?.some((r) => r.seconds === 34 && r.text === '快速点时间' && r.image),
+      ),
+    ),
+  );
+  await player.close();
+  console.log('PASS immediate time edit, caption and JPEG');
 }
 
 async function fullscreen(browser, page, id, text = '全屏片尾补写', key = 'Escape') {

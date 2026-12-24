@@ -319,7 +319,11 @@ export function monitor(db) {
       brokenTerms: brokenTerms(db),
       catalogErrors: db
         .prepare(
-          `SELECT bangumi_id subject,attempts,retry_at retry,CASE WHEN reason LIKE 'Bangumi 请求失败（404）%' THEN '上游条目不可用（404）' WHEN reason LIKE '无法连接%' THEN '连接失败' ELSE '目录更新失败' END reason FROM detail_failures ORDER BY retry_at LIMIT 5`,
+          `SELECT bangumi_id subject,attempts,retry_at retry,CASE
+             WHEN reason='Bangumi 条目已重定向' THEN '上游条目已重定向，保留原资料'
+             WHEN reason LIKE 'Bangumi 请求失败（404）%' THEN '上游条目不可用（404）'
+             WHEN reason LIKE '无法连接%' THEN '连接失败' ELSE '目录更新失败'
+           END reason FROM detail_failures ORDER BY attempts DESC,retry_at,bangumi_id LIMIT 5`,
         )
         .all(),
       syncQueues: db

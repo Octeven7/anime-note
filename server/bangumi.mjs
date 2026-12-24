@@ -45,6 +45,7 @@ export class BangumiClient {
         const headers = { 'User-Agent': this.ua, Accept: 'application/json' };
         if (this.token && !anonymous) headers.Authorization = `Bearer ${this.token}`;
         if (body !== undefined) headers['Content-Type'] = 'application/json';
+        const subjectRead = method === 'GET' && /^\/v0\/subjects\/[1-9]\d*$/.test(path);
         const response = await this.fetch(`${this.baseUrl}${path}`, {
           method,
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -52,9 +53,23 @@ export class BangumiClient {
           signal: signal
             ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
             : AbortSignal.timeout(15000),
-          redirect: 'error',
+          redirect: subjectRead ? 'manual' : 'error',
         });
         if (!response.ok) {
+          // Don't follow a merge or silently change the identity of a local work.
+          if (subjectRead && [301, 302, 307, 308].includes(response.status)) {
+            const location = response.headers.get('location');
+            const target = location && URL.canParse(location, this.baseUrl)
+              ? new URL(location, this.baseUrl)
+              : null;
+            if (target && target.origin === new URL(this.baseUrl).origin &&
+                !target.username && !target.password && !target.search && !target.hash &&
+                /^\/v0\/subjects\/[1-9]\d*$/.test(target.pathname) && target.pathname !== path) {
+              throw new UpstreamError('Bangumi 条目已重定向', response.status, {
+                subjectUnavailable: true,
+              });
+            }
+          }
           const retry = response.headers.get('retry-after');
           const retryAt =
             retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);

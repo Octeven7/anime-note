@@ -7,6 +7,16 @@ import { addReply, impressionReplies } from './community.mjs';
 import { monitor, restrict } from './operations.mjs';
 import { BangumiClient } from './bangumi.mjs';
 
+test('目录失败优先显示长期重试，后台不暴露上游错误原文', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const add = db.prepare('INSERT INTO detail_failures VALUES(?,?,?,?)');
+  for (let i = 1; i <= 6; i++) add.run(i, i, 'private detail', i === 6 ? 100 : 1);
+  const errors = monitor(db).dashboard(0, 0).catalogErrors;
+  assert.deepEqual(errors.map((x) => x.subject), [6, 1, 2, 3, 4]);
+  assert.doesNotMatch(JSON.stringify(errors), /private detail/);
+});
+
 test('审核只读当前公开版本，撤回不改私密草稿，旧版本不能重复处理', (t) => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());

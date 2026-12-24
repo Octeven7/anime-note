@@ -1,5 +1,5 @@
 // Offline installation exercise, using only disposable browser profiles and released ZIPs.
-import { chromium } from 'playwright-core';
+import { launchProfile, openPopup } from './installed-profile.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempDisposableSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -22,54 +22,14 @@ for (const channel of ['chrome', 'msedge']) {
         unpacked,
       ]);
       assert.equal(JSON.parse(readFileSync(join(unpacked, 'manifest.json'))).version, version);
-      const browser = await chromium.launchPersistentContext(profile, {
-        channel,
-        headless: true,
-        ignoreDefaultArgs: ['--disable-extensions'],
-        args: [
-          '--enable-extensions',
-          '--host-resolver-rules=MAP * ~NOTFOUND',
-          '--no-proxy-server',
-          ...(channel === 'chrome'
-            ? []
-            : ['--disable-extensions-except=' + unpacked, '--load-extension=' + unpacked]),
-          '--enable-unsafe-extension-debugging',
-          '--disable-background-networking',
-          '--no-first-run',
-        ],
-      });
+      const browser = await launchProfile(channel, profile, unpacked);
       try {
         await browser.route(/^https?:/, (route) => route.abort());
-        const page = await browser.newPage();
-        let id;
-        if (channel === 'chrome') {
-          const cdp = await browser.browser().newBrowserCDPSession();
-          ({ id } = await cdp.send('Extensions.loadUnpacked', { path: unpacked }));
-        } else {
-          const isWorker = (w) =>
-            w.url().startsWith('chrome-extension://') && w.url().includes('worker');
-          const w =
-            browser.serviceWorkers().find(isWorker) ||
-            (await browser.waitForEvent('serviceworker', { predicate: isWorker, timeout: 8000 }));
-          id = new URL(w.url()).hostname;
-        }
-        await page.goto('chrome-extension://' + id + '/popup.html', { timeout: 6000 });
-        assert.equal(await page.evaluate(() => chrome.runtime.getManifest().version), version);
-        await page.waitForFunction(
-          async () => {
-            const r = await navigator.serviceWorker.getRegistration();
-            return (
-              r?.active?.state === 'activated' &&
-              new URL(r.active.scriptURL).pathname ===
-                '/' + chrome.runtime.getManifest().background.service_worker
-            );
-          },
-          null,
-          { timeout: 8000 },
-        );
-        const read = () =>
-          page.evaluate(async () =>
-            Object.values(await chrome.storage.local.get(null)).find((b) => b?.rows),
+        const { page, id } = await openPopup(browser, channel, unpacked, version);
+        const read = (key) =>
+          page.evaluate(
+            async (id) => (await chrome.storage.local.get('batch:' + id))['batch:' + id],
+            key,
           );
         if (!previous) {
           const batch = await page.evaluate(async () => {
@@ -91,10 +51,18 @@ for (const channel of ['chrome', 'msedge']) {
             await chrome.storage.local.set({ ['batch:' + id]: batch });
             return batch;
           });
-          previous = { id, batch };
+          await fullscreen(browser, page, id, '升级前真实采集的中文描述', 'Control+Enter');
+          const captured = await page.evaluate(async () =>
+            Object.values(await chrome.storage.local.get(null)).find(
+              (b) => b?.rows?.[0]?.text === '升级前真实采集的中文描述',
+            ),
+          );
+          assert.ok(captured?.rows[0].image.startsWith('data:image/jpeg;base64,'));
+          previous = { id, batch, captured };
         } else {
           assert.equal(id, previous.id);
-          assert.deepEqual(await read(), previous.batch);
+          assert.deepEqual(await read(previous.batch.id), previous.batch);
+          assert.deepEqual((await read(previous.captured.id)).rows, previous.captured.rows);
           if (previous.batch.rows[0].seconds === 360000) {
             const reply = await page.evaluate(
               (b) =>
@@ -112,7 +80,7 @@ for (const channel of ['chrome', 'msedge']) {
             );
             assert.ok(reply.ok, reply.error);
             previous.batch.rows[0].seconds = 42;
-            assert.deepEqual(await read(), previous.batch);
+            assert.deepEqual(await read(previous.batch.id), previous.batch);
           } else {
             await fullscreen(browser, page, id);
           }
@@ -130,7 +98,7 @@ for (const channel of ['chrome', 'msedge']) {
   }
 }
 
-async function fullscreen(browser, page, id) {
+async function fullscreen(browser, page, id, text = '全屏片尾补写', key = 'Escape') {
   // The manifest scopes its content scripts to this host. Serve a synthetic page
   // directly from Playwright, all other HTTP(S) requests remain blocked.
   const fixture = 'https://www.bilibili.com/video/BV1TEST00000/';
@@ -174,17 +142,22 @@ async function fullscreen(browser, page, id) {
   ]);
   assert.ok(panel, 'missing extension panel');
   const field = panel.locator('[data-key="rec-text"]');
-  await field.fill('全屏片尾补写');
-  await field.press('Escape');
-  await page.waitForFunction(
-    async () =>
-      Object.values(await chrome.storage.local.get(null)).some(
-        (b) =>
-          b?.rows?.[0]?.text === '全屏片尾补写' &&
-          b.rows[0].image?.startsWith('data:image/jpeg;base64,'),
-      ),
-    null,
-    { timeout: 6000 },
-  );
+  await field.fill(text);
+  await field.press(key);
+  const deadline = Date.now() + 8000;
+  while (
+    !(await page.evaluate(
+      async (expected) =>
+        Object.values(await chrome.storage.local.get(null)).some(
+          (b) =>
+            b?.rows?.[0]?.text === expected &&
+            b.rows[0].image?.startsWith('data:image/jpeg;base64,'),
+        ),
+      text,
+    ))
+  ) {
+    if (Date.now() > deadline) throw Error('未读回全屏片尾输入与 JPEG ' + text);
+    await page.waitForTimeout(60);
+  }
   console.log('PASS fullscreen, cross-origin panel, JPEG and text');
 }

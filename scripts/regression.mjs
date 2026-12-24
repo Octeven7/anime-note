@@ -67,7 +67,8 @@ if (
   existsSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
 ) {
   suites.push(['Chrome 和 Edge 插件升级', null, 'tests/installed-companion.mjs']);
-} else report.excluded.push('Windows Chrome 和 Edge 插件原位升级');
+  suites.push(['Chrome 和 Edge 双端陪看', null, 'tests/installed-dual.mjs']);
+} else report.excluded.push('Windows Chrome 和 Edge 插件原位升级及双端陪看');
 for (const [title, folder, ...command] of suites) {
   const start = Date.now();
   const suite = { title, status: 'running', checks: [] };

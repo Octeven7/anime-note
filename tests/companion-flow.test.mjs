@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { laboratory, launch, webBundle } from './companion-lab.mjs';
-import { LOCAL_USER_ID, getNote, createNote } from '../server/personal.mjs';
+import { LOCAL_USER_ID, getNote, createNote, saveDraft } from '../server/personal.mjs';
 import { companionImages, importCompanion } from '../server/companion.mjs';
 import { exportPersonal, restorePersonal } from '../server/backup.mjs';
 import { openDatabase } from '../server/database.mjs';
@@ -1049,110 +1049,160 @@ for (const plugin of [false, true]) {
   });
 }
 
-test(
-  'RISK-17 普通账号下载并在网页恢复超过 17 MiB 的陪看图片，中断可重试',
-  { timeout: 90000 },
-  async (t) => {
-    const src = await laboratory(t, browser, bundle, { invite: true });
-    const owner = await src.signIn('source_a');
-    const frames = await src.client.evaluate(() => {
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 600;
-      const ctx = canvas.getContext('2d');
-      const pixels = ctx.createImageData(600, 600);
-      let seed = 42;
-      return [0, 1].map(() => {
-        for (let i = 0; i < pixels.data.length; i++)
-          pixels.data[i] =
-            i % 4 === 3 ? 255 : (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24;
-        ctx.putImageData(pixels, 0, 0);
-        return canvas.toDataURL('image/jpeg', 0.93);
-      });
-    });
-    const batches = frames.map((image, k) => ({
-      id: crypto.randomUUID(),
-      subjectId: src.choice.subjectId,
-      episodeId: src.choice.episodeId,
-      rows: Array.from({ length: 25 }, (_, i) => ({
-        seconds: k * 100 + i,
-        text: '截图 ' + k + '-' + i + ' 🐱',
-        image,
-      })),
-    }));
-    const ids = batches.map((b) => importCompanion(src.db, owner, b).id);
-    await src.client.goto(src.origin + '/#/settings/data');
-    await src.client.getByRole('button', { name: '跳过引导', exact: true }).click();
-    const download = src.client.waitForEvent('download', { timeout: 20000 });
-    await src.client.getByRole('button', { name: '下载个人备份' }).click();
-    const file = await (await download).path();
-    assert.ok(statSync(file).size > 17 * 1024 * 1024);
+for (const large of [false, true])
+  test(
+    large
+      ? 'RISK-17 120 张截图网页分批恢复、重复导入与冲突保留'
+      : 'RISK-17 普通账号下载并在网页恢复超过 17 MiB 的陪看图片，中断可重试',
+    { timeout: 120000 },
+    async (t) => {
+      const src = await laboratory(t, browser, bundle, { invite: true });
+      const owner = await src.signIn('source_a');
+      const frames = await src.client.evaluate((large) => {
+        const canvas = document.createElement('canvas');
+        const size = large ? 405 : 600;
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const pixels = ctx.createImageData(size, size);
+        let seed = 42;
+        return Array.from({ length: large ? 120 : 2 }, () => {
+          for (let i = 0; i < pixels.data.length; i++)
+            pixels.data[i] =
+              i % 4 === 3 ? 255 : (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24;
+          ctx.putImageData(pixels, 0, 0);
+          return canvas.toDataURL('image/jpeg', 0.93);
+        });
+      }, large);
+      assert.equal(new Set(frames).size, frames.length);
+      const batches = frames.slice(0, large ? 5 : 2).map((image, k) => ({
+        id: crypto.randomUUID(),
+        subjectId: src.choice.subjectId,
+        episodeId: src.choice.episodeId,
+        rows: Array.from({ length: large ? 24 : 25 }, (_, i) => ({
+          seconds: k * 100 + i,
+          text: '截图 ' + k + '-' + i + ' 🐱',
+          image: large ? frames[k * 24 + i] : image,
+        })),
+      }));
+      const ids = batches.map((b) => importCompanion(src.db, owner, b).id);
+      await src.client.goto(src.origin + '/#/settings/data');
+      await src.client.getByRole('button', { name: '跳过引导', exact: true }).click();
+      const download = src.client.waitForEvent('download', { timeout: 20000 });
+      await src.client.getByRole('button', { name: '下载个人备份' }).click();
+      const file = await (await download).path();
+      assert.ok(statSync(file).size > 17 * 1024 * 1024);
 
-    const dst = await laboratory(t, browser, bundle, { invite: true });
-    const { client, db, origin } = dst;
-    const account = await dst.signIn('reader_a');
-    await client.goto(origin + '/#/settings/data');
-    await client.getByRole('button', { name: '跳过引导', exact: true }).click();
-    const choose = client.getByLabel('选择备份文件');
-    await choose.setInputFiles(file);
-    const preflight = client.getByRole('button', { name: '预检恢复' });
-    await client.waitForFunction(() => /预检恢复|网页恢复最多/.test(document.body.innerText));
-    assert.equal(await preflight.count(), 1, '大备份被网页文件选择器拒绝');
-    let parts = 0;
-    await client.route('**/api/me/backup/parts', async (route) => {
-      if (++parts === 2) return route.abort();
-      await route.fallback();
-    });
-    const count = () => db.prepare('SELECT count(*) n FROM notes WHERE user_id=?').get(account).n;
-    await preflight.click();
-    await client
-      .getByText(/无法连接|上传中断/)
-      .first()
-      .waitFor();
-    assert.equal(count(), 0);
-    assert.ok(parts >= 2);
-    await client.unroute('**/api/me/backup/parts');
-    await preflight.click();
-    const confirm = client.getByRole('button', { name: '确认恢复', exact: true });
-    await confirm.waitFor({ timeout: 20000 });
-    assert.equal(count(), 0);
-    const cancelled = client.waitForResponse(
-      (r) => r.url().endsWith('/backup/parts') && r.request().postDataJSON().cancel,
-    );
-    await client
-      .locator('.restore-plan')
-      .getByRole('button', { name: '取消', exact: true })
-      .click();
-    assert.ok((await cancelled).ok());
-    assert.equal(count(), 0);
-    await choose.setInputFiles(file);
-    await preflight.click();
-    await confirm.waitFor({ timeout: 20000 });
-    await confirm.click();
-    await client
-      .getByText(/恢复完成/)
-      .first()
-      .waitFor({ timeout: 20000 });
-    assert.equal(count(), 2);
-    for (const [k, id] of ids.entries()) {
-      const note = getNote(db, account, id);
-      assert.equal(note.draft.visibility, 'private');
-      assert.deepEqual(
-        note.draft.scenes.map((s) => s.text),
-        batches[k].rows.map((r) => r.text),
+      const dst = await laboratory(t, browser, bundle, { invite: true });
+      const { client, db, origin } = dst;
+      const account = await dst.signIn('reader_a');
+      await client.goto(origin + '/#/settings/data');
+      await client.getByRole('button', { name: '跳过引导', exact: true }).click();
+      const choose = client.getByLabel('选择备份文件');
+      await choose.setInputFiles(file);
+      const preflight = client.getByRole('button', { name: '预检恢复' });
+      await client.waitForFunction(() => /预检恢复|网页恢复最多/.test(document.body.innerText));
+      assert.equal(await preflight.count(), 1, '大备份被网页文件选择器拒绝');
+      let parts = 0;
+      await client.route('**/api/me/backup/parts', async (route) => {
+        if (++parts === 2) return route.abort();
+        await route.fallback();
+      });
+      const count = () => db.prepare('SELECT count(*) n FROM notes WHERE user_id=?').get(account).n;
+      await preflight.click();
+      await client
+        .getByText(/无法连接|上传中断/)
+        .first()
+        .waitFor();
+      assert.equal(count(), 0);
+      assert.ok(parts >= 2);
+      await client.unroute('**/api/me/backup/parts');
+      await preflight.click();
+      const confirm = client.getByRole('button', { name: '确认恢复', exact: true });
+      await confirm.waitFor({ timeout: 20000 });
+      assert.equal(count(), 0);
+      const cancelled = client.waitForResponse(
+        (r) => r.url().endsWith('/backup/parts') && r.request().postDataJSON().cancel,
       );
-      const images = companionImages(db, account, id);
-      assert.equal(images.length, 25);
-      assert.ok(
-        images.every(
-          (row, i) => row.image === frames[k] && row.sceneId === note.draft.scenes[i].sceneId,
-        ),
-      );
-      assert.equal(importCompanion(db, account, batches[k]).id, id);
-    }
-    assert.equal(count(), 2);
-    assert.deepEqual([...src.errors, ...dst.errors], []);
-  },
-);
+      await client
+        .locator('.restore-plan')
+        .getByRole('button', { name: '取消', exact: true })
+        .click();
+      assert.ok((await cancelled).ok());
+      assert.equal(count(), 0);
+      await choose.setInputFiles(file);
+      await preflight.click();
+      await confirm.waitFor({ timeout: 20000 });
+      await confirm.click();
+      await client
+        .getByText(/恢复完成/)
+        .first()
+        .waitFor({ timeout: 20000 });
+      assert.equal(count(), batches.length);
+      for (const [k, id] of ids.entries()) {
+        const note = getNote(db, account, id);
+        assert.equal(note.draft.visibility, 'private');
+        assert.deepEqual(
+          note.draft.scenes.map((s) => s.text),
+          batches[k].rows.map((r) => r.text),
+        );
+        const images = companionImages(db, account, id);
+        assert.equal(images.length, batches[k].rows.length);
+        if (large) {
+          const decoded = await client.evaluate(
+            async (sources) => {
+              for (const src of sources) {
+                const image = new Image();
+                image.src = src;
+                await image.decode();
+                if (image.naturalWidth !== 405 || image.naturalHeight !== 405) return false;
+              }
+              return true;
+            },
+            images.map((row) => row.image),
+          );
+          assert.equal(decoded, true, '恢复后的 JPEG 尺寸与原帧不一致');
+        }
+        assert.deepEqual(
+          note.draft.scenes.map((s) => s.time),
+          batches[k].rows.map((r) => new Date(r.seconds * 1000).toISOString().slice(14, 19)),
+        );
+        assert.ok(
+          images.every(
+            (row, i) =>
+              row.image === batches[k].rows[i].image &&
+              row.sceneId === note.draft.scenes[i].sceneId,
+          ),
+        );
+        assert.equal(importCompanion(db, account, batches[k]).id, id);
+      }
+      if (large) {
+        const id = ids[0];
+        saveDraft(db, account, id, {
+          expectedVersion: getNote(db, account, id).version,
+          body: '恢复后补写，保留本地',
+        });
+        await client.reload();
+        await choose.setInputFiles(file);
+        await preflight.click();
+        await client.getByRole('radio', { name: /保留现有/ }).check({ timeout: 20000 });
+        await confirm.click();
+        await client
+          .getByText(/恢复完成/)
+          .first()
+          .waitFor({ timeout: 20000 });
+        assert.equal(getNote(db, account, id).draft.body, '恢复后补写，保留本地');
+        for (const [k, n] of ids.entries()) {
+          assert.deepEqual(
+            companionImages(db, account, n).map((i) => i.image),
+            batches[k].rows.map((r) => r.image),
+          );
+          assert.equal(importCompanion(db, account, batches[k]).id, n);
+        }
+      }
+      assert.equal(count(), batches.length);
+      assert.deepEqual([...src.errors, ...dst.errors], []);
+    },
+  );
 
 async function journey(t, plugin, fault) {
   const { client, desktop, extension, site, uploads, db, errors, choice } = await laboratory(

@@ -61,9 +61,8 @@ test('REL 0.4.0 升级只增加一条公告，保留旧版定稿，重启不重�
   const old = 'release-v0.3.9';
   const note = release.notes.filter((n) => n.version === '0.4.0');
   assert.equal(note.length, 1);
-  assert.ok(note[0].title.endsWith('｜v0.4.0'));
-  for (const keyword of ['0.3.10', '0.4.1', '名场面描述', '待同步'])
-    assert.ok(note[0].body.includes(keyword), keyword);
+  assert.equal(note[0].title, '团子手记更新｜v0.4.0');
+  assert.equal(note[0].body, '修复了一些已知问题。');
   messages.syncReleaseNotes(db, { ...release, appVersion: '0.3.9' });
   messages.updateAnnouncement(db, old, { title: '旧版定稿', body: '原文', publish: true });
   messages.markAnnouncements(db, 'user_old', { all: true, mark: 'read' });

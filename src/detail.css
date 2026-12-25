@@ -366,6 +366,44 @@
   grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
   gap: 8px;
 }
+/* 长篇每 100 话一段：一行一段，用细线分开，不再套框 */
+.episode-part {
+  border-top: 1px solid rgb(var(--line));
+}
+.episode-part:first-child {
+  border-top: 0;
+}
+.episode-part-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgb(var(--ink));
+  font-size: 15px;
+  font-weight: 700;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.episode-part-head small {
+  margin-left: auto;
+  font-size: 14px;
+  color: rgb(var(--muted));
+}
+.episode-part-head svg {
+  flex: none;
+  transition: transform 0.2s var(--ease-out);
+}
+.episode-part-head[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+/* 上方留出已看角标的位置 */
+.episode-part .episode-grid {
+  padding: 8px 8px 16px 0;
+}
 .episode-cell {
   position: relative;
   height: 44px;

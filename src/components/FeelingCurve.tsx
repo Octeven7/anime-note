@@ -3,45 +3,15 @@ import { feelings, type Episode, type Feeling } from '../types';
 import { SPRING, play, still } from '../motion/core';
 import { afterDialog } from '../motion/dialogs';
 import { squash } from '../motion/moods';
+import { curveEnd, curvePoints } from '../lib/curvePoints';
 import { FeelFace } from './common';
+import { EpisodeGrid } from './EpisodeGrid';
 
 export interface EpisodeSummary {
   episodeId: string;
   noteCount: number;
   feeling: Feeling | null;
   spoiler: boolean;
-}
-
-const LEVEL: Record<Feeling, number> = { masterpiece: 0, good: 1, fair: 2, weak: 3, awful: 4 };
-
-/**
- * 单个话数格子的状态。观感与已看相互独立：已看用角标表示，观感用底色表示，
- * 两者可以同时存在；可访问名称依次读出话数、已看、观感和下一话。
- */
-export function episodeCellState(
-  ep: Pick<Episode, 'id' | 'sort'>,
-  feeling: Feeling | null | undefined,
-  seen: boolean,
-  nextId?: string,
-  selectedId?: string,
-) {
-  const index = feeling ? feelings.findIndex((x) => x.value === feeling) : -1;
-  const isNext = ep.id === nextId;
-  const className = [
-    'episode-cell',
-    index >= 0 ? `feel-${index}` : '',
-    seen ? 'is-seen' : '',
-    isNext ? 'is-next' : '',
-    ep.id === selectedId ? 'is-selected' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const parts = [`第 ${ep.sort} 话`];
-  if (seen) parts.push('已看');
-  if (index >= 0) parts.push(`观感：${feelings[index].label}`);
-  if (isNext) parts.push('下一话');
-  if (!seen && index < 0 && !isNext) parts.push('未看');
-  return { className, label: parts.join('，') };
 }
 
 interface Point {
@@ -68,7 +38,7 @@ export function landedPoint(before: Point[], now: Point[]) {
 }
 
 /**
- * 观感曲线：上方折线只连有观感的话数，下方每话一个格子，颜色为观感、
+ * 观感曲线：上方折线只连有观感的话数，长篇几话合成一点。下方每话一个格子，颜色为观感、
  * 下一话有脉冲提示。点格子选中该话，由父组件显示详情。
  */
 export function FeelingCurve({
@@ -94,19 +64,24 @@ export function FeelingCurve({
     right = 580,
     top = 12,
     step = 24;
-  const count = Math.max(episodes.length, 2);
-  const x = (i: number) => left + (i * (right - left)) / (count - 1);
-  const points = episodes
-    .map((ep, i) => {
-      const f = summary.get(ep.id)?.feeling;
-      return f ? { ep, i, f, y: top + LEVEL[f] * step } : null;
-    })
-    .filter((p): p is NonNullable<typeof p> => !!p);
-  const spots: Point[] = points.map((p) => ({ id: p.ep.id, x: x(p.i), y: p.y }));
-  const rated = points.length;
-  const ghostAt = preview ? episodes.findIndex((e) => e.id === preview.episodeId) : -1;
-  const ghost =
-    preview && ghostAt >= 0 ? { x: x(ghostAt), y: top + LEVEL[preview.feeling] * step } : null;
+  const y = (level: number) => top + level * step;
+  const moodOf = (id: string) => summary.get(id)?.feeling;
+  const previewOf = (id: string) => (id === preview?.episodeId ? preview.feeling : moodOf(id));
+  // 预览的那一话也算进范围，虚线和曲线用同一把尺
+  const shown = episodes.slice(0, curveEnd(episodes, previewOf));
+  const curve = curvePoints(shown, moodOf, { left, right });
+  const { points } = curve;
+  const spots: Point[] = points.map((p) => ({ id: p.id, x: p.x, y: y(p.level) }));
+  const rated = episodes.filter((ep) => moodOf(ep.id)).length;
+  // 预览画在记下之后这一点会落到的位置，长篇里就是这几话的新平均
+  const ghostPoint = preview
+    ? curvePoints(shown, previewOf, { left, right }).points.find((p) =>
+        p.episodeIds.includes(preview.episodeId),
+      )
+    : undefined;
+  const ghost = ghostPoint
+    ? { x: ghostPoint.x, y: y(ghostPoint.level), feeling: ghostPoint.feeling }
+    : null;
   const ghostFrom = ghost ? spots.filter((p) => p.x < ghost.x).at(-1) : undefined;
   const box = useRef<HTMLDivElement>(null),
     line = useRef<SVGPathElement>(null),
@@ -119,12 +94,12 @@ export function FeelingCurve({
     const before = last.current;
     last.current = spots;
     if (!before) {
-      // 第一次出现：线从左到右画一遍
+      // 第一次出现：线从左到右画一遍。path 上写了 pathLength=1，多长的线都能画完
       void play(
         line.current,
         [
-          { strokeDasharray: '1200', strokeDashoffset: 1200 },
-          { strokeDasharray: '1200', strokeDashoffset: 0 },
+          { strokeDasharray: '1', strokeDashoffset: 1 },
+          { strokeDasharray: '1', strokeDashoffset: 0 },
         ],
         600,
       );
@@ -146,7 +121,9 @@ export function FeelingCurve({
         240,
         { easing: 'ease-in' },
       );
-      squash(box.current?.querySelector(`[data-cell="${CSS.escape(id)}"]`), 120);
+      // 合并后的点不对应某一格，只有一话一点时才让格子跟着弹
+      if (curve.size === 1)
+        squash(box.current?.querySelector(`[data-cell="${CSS.escape(id)}"]`), 120);
       pluck(at);
     });
   }, [signature]);
@@ -190,12 +167,13 @@ export function FeelingCurve({
       { easing: SPRING },
     );
   }, [ghost?.y, ghost?.x]);
-  const master = points.filter((p) => p.f === 'masterpiece').length;
+  const master = episodes.filter((ep) => moodOf(ep.id) === 'masterpiece').length;
   return (
     <div className="feeling-curve" ref={box}>
       <div className="feeling-curve-head">
         <span className="feeling-curve-stat">
           已标观感 {rated} 话{master ? ` · 神回 ${master}` : ''}
+          {curve.size > 1 && ` · 每点为 ${curve.size} 话平均`}
         </span>
         <span className="feeling-legend">
           <span>
@@ -222,7 +200,15 @@ export function FeelingCurve({
           {[0, 1, 2, 3, 4].map((n) => (
             <line key={n} x1={left} x2={right} y1={top + n * step} y2={top + n * step} />
           ))}
-          {rated > 1 && <path ref={line} d={stringPath(spots)} className="feeling-curve-line" />}
+          {points.length > 1 && (
+            <path
+              ref={line}
+              d={stringPath(spots)}
+              className="feeling-curve-line"
+              pathLength={1}
+              style={{ strokeWidth: curve.line }}
+            />
+          )}
           {ghost && (
             <g className="feel-ghost" aria-hidden="true">
               {ghostFrom && <path d={`M${ghostFrom.x} ${ghostFrom.y}L${ghost.x} ${ghost.y}`} />}
@@ -230,47 +216,33 @@ export function FeelingCurve({
                 ref={ghostDot}
                 cx={ghost.x}
                 cy={ghost.y}
-                r={7}
-                className={`feel-dot feel-${feelings.findIndex((f) => f.value === preview!.feeling)}`}
+                r={curve.radius + 1}
+                className={`feel-dot feel-${feelings.findIndex((f) => f.value === ghost.feeling)}`}
+                style={{ strokeWidth: curve.stroke }}
               />
             </g>
           )}
           {points.map((p) => (
             <circle
-              key={p.ep.id}
-              data-dot={p.ep.id}
-              cx={x(p.i)}
-              cy={p.y}
-              r={p.ep.id === selectedId ? 9 : 6}
-              className={`feel-dot feel-${feelings.findIndex((f) => f.value === p.f)}`}
+              key={p.id}
+              data-dot={p.id}
+              cx={p.x}
+              cy={y(p.level)}
+              r={selectedId && p.episodeIds.includes(selectedId) ? curve.radius + 3 : curve.radius}
+              className={`feel-dot feel-${feelings.findIndex((f) => f.value === p.feeling)}`}
+              style={{ strokeWidth: curve.stroke }}
             />
           ))}
         </svg>
       )}
-      <div className="episode-grid">
-        {episodes.map((ep) => {
-          const cell = episodeCellState(
-            ep,
-            summary.get(ep.id)?.feeling,
-            watched.has(ep.id),
-            nextId,
-            selectedId,
-          );
-          return (
-            <button
-              type="button"
-              key={ep.id}
-              className={cell.className}
-              data-cell={ep.id}
-              aria-pressed={ep.id === selectedId}
-              aria-label={cell.label}
-              onClick={() => onSelect(ep)}
-            >
-              {ep.sort}
-            </button>
-          );
-        })}
-      </div>
+      <EpisodeGrid
+        episodes={episodes}
+        summary={summary}
+        watched={watched}
+        nextId={nextId}
+        selectedId={selectedId}
+        onSelect={onSelect}
+      />
     </div>
   );
 }

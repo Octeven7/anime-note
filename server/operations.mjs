@@ -136,6 +136,7 @@ const actions = [
   [/\/backup\/parts$/, '备份截图分批上传'],
   [/\/import\/bangumi\/preview$/, '收藏导入预览'],
   [/\/import\/bangumi\/apply$/, '确认收藏导入'],
+  [/\/bangumi\/connect$/, '发起 Bangumi 授权'],
   [/\/bangumi\//, 'Bangumi 同步'],
   [/\/notes\/[^/]+\/draft$/, '编辑草稿'],
   [/\/publish$/, '发布笔记'],

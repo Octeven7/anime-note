@@ -10,8 +10,17 @@ const oauthOrigin = 'https://bgm.tv';
 const apiOrigin = 'https://api.bgm.tv';
 const stateLifetime = 10 * 60_000;
 
-function sessionKey(session) {
-  return createHash('sha256').update(session).digest('hex');
+function fingerprintOf(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+export function bindingChanged() {
+  return new ServiceError(409, 'Bangumi 绑定已变化，请刷新绑定状态后再操作', 'BGM_BINDING_CHANGED');
+}
+function authorizationExpired(status) {
+  const error = new ServiceError(401, 'Bangumi 授权已失效，请重新授权', 'BGM_REAUTH_REQUIRED');
+  if (status) error.upstreamStatus = status;
+  return error;
 }
 
 export function bangumiConnectionService(
@@ -35,6 +44,28 @@ export function bangumiConnectionService(
   const refreshes = new Map();
   const select = db.prepare('SELECT * FROM bangumi_connections WHERE user_id=?');
   const deleteLink = db.prepare('DELETE FROM bangumi_connections WHERE user_id=?');
+
+  // Like pending OAuth requests and import plans, versions are process-local.
+  // A restart invalidates old pages. Never expose credentials or their digest.
+  const bindings = new Map();
+  function versionOf(link) {
+    if (!link) return null;
+    const fingerprint = fingerprintOf(link.credentials);
+    const cached = bindings.get(link.user_id);
+    if (cached?.fingerprint === fingerprint) return cached.version;
+    const version = randomUUID();
+    bindings.set(link.user_id, { fingerprint, version });
+    return version;
+  }
+  function assertBinding(userId, expected, allowUnbound = false) {
+    requireConfig();
+    const link = select.get(userId);
+    if (!link) {
+      if (allowUnbound && expected == null) return;
+      throw new ServiceError(409, '请先绑定 Bangumi 账号', 'BGM_LINK_REQUIRED');
+    }
+    if (expected !== versionOf(link)) throw bindingChanged();
+  }
 
   function requireConfig() {
     if (!configured) throw new ServiceError(403, '本站尚未配置 Bangumi 授权', 'FEATURE_DISABLED');
@@ -130,21 +161,30 @@ export function bangumiConnectionService(
     const tokens = unseal(link);
     if (link.expires_at > Date.now() + 60_000)
       return { access: tokens.access, credentials: link.credentials };
-    if (!tokens.refresh) throw new ServiceError(401, 'Bangumi 授权已过期');
+    if (!tokens.refresh) throw authorizationExpired();
     const existing = refreshes.get(link.user_id);
     if (existing?.credentials === link.credentials) return existing.promise;
     const promise = (async () => {
-      const updated = await exchange(
-        { grant_type: 'refresh_token', refresh_token: tokens.refresh },
-        tokens.refresh,
-      );
+      const version = versionOf(link);
+      let updated;
+      try {
+        updated = await exchange(
+          { grant_type: 'refresh_token', refresh_token: tokens.refresh },
+          tokens.refresh,
+        );
+      } catch (error) {
+        if (select.get(link.user_id)?.credentials !== link.credentials) throw bindingChanged();
+        if ([400, 401, 403].includes(error.status)) throw authorizationExpired(error.status);
+        throw error;
+      }
       const credentials = seal(link.user_id, link.bangumi_id, updated);
       const result = db
         .prepare(
           'UPDATE bangumi_connections SET credentials=?,expires_at=? WHERE user_id=? AND credentials=?',
         )
         .run(credentials, updated.expiresAt, link.user_id, link.credentials);
-      if (!result.changes) throw new ServiceError(409, 'Bangumi 绑定已变更');
+      if (!result.changes) throw bindingChanged();
+      bindings.set(link.user_id, { fingerprint: fingerprintOf(credentials), version });
       return { access: updated.access, credentials };
     })();
     refreshes.set(link.user_id, { credentials: link.credentials, promise });
@@ -159,6 +199,7 @@ export function bangumiConnectionService(
     const link = configured ? select.get(userId) : null;
     return {
       enabled: configured,
+      bindingVersion: versionOf(link),
       connection: link
         ? {
             username: link.username,
@@ -178,8 +219,7 @@ export function bangumiConnectionService(
     const token = await accessFor(link);
     function current() {
       const now = select.get(userId);
-      if (!now || now.credentials !== token.credentials)
-        throw new ServiceError(409, 'Bangumi 绑定已变更，请重试');
+      if (!now || now.credentials !== token.credentials) throw bindingChanged();
       return now;
     }
     current();
@@ -187,9 +227,14 @@ export function bangumiConnectionService(
       userId: link.bangumi_id,
       username: link.username,
       current,
-      request(path, options) {
+      async request(path, options) {
         current();
-        return api(path, token.access, options);
+        try {
+          return await api(path, token.access, options);
+        } catch (error) {
+          if (error.status === 401) throw authorizationExpired(401);
+          throw error;
+        }
       },
     };
   }
@@ -573,6 +618,7 @@ export function bangumiConnectionService(
 
   return {
     status,
+    assertBinding,
     linkedAccount,
     queueRating(userId, subjectId, ratingId, manual = false) {
       const link = configured && select.get(userId);
@@ -945,13 +991,20 @@ export function bangumiConnectionService(
         throw new ServiceError(429, '当前授权请求较多，请稍后重试', 'RATE_LIMITED');
       // Same session, same outstanding consent. Never move the original deadline or
       // replace a callback already exchanging its single-use code.
-      const key = sessionKey(session);
+      const key = fingerprintOf(session);
       const current = pending.get(userId);
-      const reused = current?.session === key;
+      const bindingVersion = versionOf(select.get(userId));
+      const reused = current?.session === key && current.bindingVersion === bindingVersion;
       if (reused && current.used)
         throw new ServiceError(409, '正在完成 Bangumi 授权，请稍后查看绑定状态', 'BGM_AUTH_BUSY');
       const state = reused ? current.state : randomBytes(32).toString('base64url');
-      if (!reused) pending.set(userId, { state, session: key, expiresAt: time + stateLifetime });
+      if (!reused)
+        pending.set(userId, {
+          state,
+          session: key,
+          bindingVersion,
+          expiresAt: time + stateLifetime,
+        });
       const url = new URL('/oauth/authorize', oauthOrigin);
       url.search = new URLSearchParams({
         client_id: clientId,
@@ -970,7 +1023,7 @@ export function bangumiConnectionService(
       if (!session || !attempt || attempt.state !== params.get('state') || attempt.used)
         throw new ServiceError(400, 'Bangumi 授权请求已失效');
       stage('BGM_AUTH_SESSION');
-      if (attempt.session !== sessionKey(session))
+      if (attempt.session !== fingerprintOf(session))
         throw new ServiceError(400, '请在发起授权的浏览器中完成绑定');
       stage('BGM_AUTH_EXPIRED');
       if (attempt.expiresAt <= Date.now()) {
@@ -1003,21 +1056,30 @@ export function bangumiConnectionService(
         stage('BGM_AUTH_SESSION');
         revalidate();
         stage('BGM_AUTH_CHANGED');
-        if (pending.get(userId) !== attempt) throw new ServiceError(409, 'Bangumi 授权请求已变更');
+        const previous = select.get(userId);
+        if (pending.get(userId) !== attempt || attempt.bindingVersion !== versionOf(previous))
+          throw bindingChanged();
         stage('BGM_AUTH_EXPIRED');
         if (attempt.expiresAt <= Date.now()) throw new ServiceError(400, 'Bangumi 授权已过期');
         stage('BGM_AUTH_STORE');
+        // Only a continuous renewal of the same numeric account keeps explicit opt-ins.
+        const keep = previous?.bangumi_id === profile.id;
         db.prepare(
           `INSERT INTO bangumi_connections(user_id,bangumi_id,username,credentials,expires_at)
           VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET bangumi_id=excluded.bangumi_id,
-          username=excluded.username,credentials=excluded.credentials,expires_at=excluded.expires_at,sync_watched=0,sync_rating=0,sync_collection=0`,
+          username=excluded.username,credentials=excluded.credentials,expires_at=excluded.expires_at,
+          sync_watched=?,sync_rating=?,sync_collection=?`,
         ).run(
           userId,
           profile.id,
           profile.username,
           seal(userId, profile.id, tokens),
           tokens.expiresAt,
+          keep ? previous.sync_watched : 0,
+          keep ? previous.sync_rating : 0,
+          keep ? previous.sync_collection : 0,
         );
+        bindings.delete(userId);
       } finally {
         if (pending.get(userId) === attempt) pending.delete(userId);
       }
@@ -1054,6 +1116,7 @@ export function bangumiConnectionService(
     unlink(userId) {
       pending.delete(userId);
       deleteLink.run(userId);
+      bindings.delete(userId);
       return status(userId);
     },
     async syncEpisodes(userId, subjectId, { episodeId = null, includeEarlier = false } = {}) {

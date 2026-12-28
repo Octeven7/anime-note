@@ -6,7 +6,7 @@
   "desktop/shortcut.test.mjs": 1,
   "desktop/update.test.mjs": 2,
   "server/app.test.mjs": 1,
-  "server/auth-http.test.mjs": 18,
+  "server/auth-http.test.mjs": 23,
   "server/auth.test.mjs": 16,
   "server/auto-backup.test.mjs": 1,
   "server/bangumi-connection.test.mjs": 5,

@@ -21,6 +21,11 @@ import {
 
 const user = LOCAL_USER_ID;
 const revalidate = () => {};
+const authorized = { authorized: true, bindingVersion: 'test-binding' };
+function assertBinding(userId, version) {
+  assert.equal(userId, user);
+  assert.equal(version, authorized.bindingVersion);
+}
 const bundle = (id, sorts = [1, 2]) => ({
   subject: { id, type: 2, name: `动画 ${id}` },
   episodes: sorts.map((sort, index) => ({ id: id * 100 + index, sort, type: 0 })),
@@ -40,6 +45,7 @@ const row = (id, extra = {}) => ({
 });
 const options = (preview, more = {}) => ({
   token: preview.token,
+  bindingVersion: preview.bindingVersion,
   overwrite: {},
   approximate: false,
   ...more,
@@ -210,10 +216,14 @@ test('授权导入私有短评与跳集进度，默认保留本地冲突', async
       };
     },
   };
-  const service = bangumiImportService(db, {}, { linkedAccount: async () => account });
+  const service = bangumiImportService(
+    db,
+    {},
+    { assertBinding, linkedAccount: async () => account },
+  );
   const preview = await service.preview(
     user,
-    { authorized: true, username: 'somebody_else' },
+    { ...authorized, username: 'somebody_else' },
     revalidate,
   );
   assert.equal(preview.username, 'bound_user');
@@ -232,7 +242,7 @@ test('授权导入私有短评与跳集进度，默认保留本地冲突', async
     restored.close();
   }
   assert.equal(listNotes(db, user, new URLSearchParams()).items[0].published.visibility, 'private');
-  const next = await service.preview(user, { authorized: true }, revalidate);
+  const next = await service.preview(user, authorized, revalidate);
   const updated = await service.apply(
     user,
     options(next, { exact: true, overwriteProgress: true }),
@@ -299,6 +309,7 @@ test('authorized import retries a stale username with the ID from the same bindi
     db,
     {},
     {
+      assertBinding,
       linkedAccount: async () => ({
         username: 'old',
         userId: 123,
@@ -312,7 +323,7 @@ test('authorized import retries a stale username with the ID from the same bindi
       }),
     },
   );
-  assert.equal((await service.preview(user, { authorized: true }, revalidate)).rows.length, 0);
+  assert.equal((await service.preview(user, authorized, revalidate)).rows.length, 0);
   assert.equal(n, 2);
 });
 
@@ -399,6 +410,7 @@ test('收藏预览重试前账号失效，停止后续读取，私有预览不�
     db,
     {},
     {
+      assertBinding,
       linkedAccount: async () => ({
         username: 'sample',
         current() {},
@@ -410,7 +422,7 @@ test('收藏预览重试前账号失效，停止后续读取，私有预览不�
     },
   );
   await assert.rejects(
-    service.preview(user, { authorized: true }, () => {
+    service.preview(user, authorized, () => {
       throw Object.assign(Error('expired'), { status: 401 });
     }),
     { status: 401 },

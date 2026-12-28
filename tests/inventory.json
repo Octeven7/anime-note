@@ -72,7 +72,7 @@
   "src/lib/validation.test.ts": 8,
   "src/lib/version.test.ts": 2,
   "src/motion/motion.test.ts": 14,
-  "tests/bangumi-page.test.mjs": 59,
+  "tests/bangumi-page.test.mjs": 67,
   "tests/companion-flow.test.mjs": 47,
   "tests/evidence.test.mjs": 2,
   "tests/loopback.test.mjs": 2,

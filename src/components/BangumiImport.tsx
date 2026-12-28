@@ -425,7 +425,9 @@ function BangumiImport({
   async function apply(plan: OwnedPreview) {
     if (working.current || waiting) return;
     if (plan.authorized && (!link.trusted || plan.version !== version)) return;
-    if (plan.authorized && !link.holdForImport()) return;
+    const finish = plan.authorized ? link.holdForImport() : null;
+    if (plan.authorized && !finish) return;
+    let summary = { failed: true, message: '还不能确认导入结果，请到书架核对。' };
     const mine = ++run.current;
     working.current = 'apply';
     setBusy('apply');
@@ -447,6 +449,13 @@ function BangumiImport({
         },
         timeoutMs: 210_000,
       });
+      const incomplete = response.failed.length || response.exactFailed.length;
+      summary = {
+        failed: !!incomplete,
+        message:
+          `导入完成，更新了 ${response.changed} 部作品。` +
+          (incomplete ? '部分资料或进度未能读取，请稍后重新预览核对。' : ''),
+      };
       onChanged();
       if (mine !== run.current) return;
       setPreview(null);
@@ -456,6 +465,7 @@ function BangumiImport({
       else setResult({ ...response, version: plan.version });
     } catch (error) {
       const problem = applyFailure(error, plan.authorized);
+      summary = { failed: true, message: problem.message };
       if (mine !== run.current) return;
       // 除了服务端明确没有开始的情况，这份预览都不能再提交一次。
       if (!problem.keep) {
@@ -464,7 +474,7 @@ function BangumiImport({
       }
       fail(problem, plan.authorized ? 'account' : 'public');
     } finally {
-      if (plan.authorized) link.releaseImport();
+      finish?.(summary);
     }
     working.current = null;
     settled.current = true;
@@ -507,6 +517,19 @@ function BangumiImport({
           }}
         />
       )}
+      {link.busy === 'import' && (
+        <p className="bgm-reading" role="status">
+          正在导入收藏，请稍候。
+        </p>
+      )}
+      {link.outcome &&
+        (link.outcome.failed ? (
+          <ErrorNotice message={link.outcome.message} />
+        ) : (
+          <p className="inline-notice" role="status">
+            {link.outcome.message}
+          </p>
+        ))}
       {notice && (
         <p className="inline-notice" role="status">
           {notice}

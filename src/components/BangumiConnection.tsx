@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { api, isApiCode, useRemote } from '../lib/api';
 import { authorizeUrl, bindingChanged, connectProblem } from '../lib/bangumi';
 import { useAccount, usePersonalScope } from './Account';
@@ -20,6 +29,20 @@ type ConnectionStatus = {
 };
 const path = '/api/me/bangumi/connection';
 
+type Outcome = { failed: boolean; message: string };
+type Pending = {
+  kind: 'unlink' | 'sync' | 'import';
+  version: string | null;
+  done: Promise<Outcome>;
+};
+const Operations = createContext<{ pending: Pending | null } | null>(null);
+
+/** 跟随站内会话重建。只交接在途操作和简短结果，不保存预览、令牌或作品。 */
+export function BangumiOperations({ children }: { children: ReactNode }) {
+  const [operations] = useState<{ pending: Pending | null }>(() => ({ pending: null }));
+  return <Operations.Provider value={operations}>{children}</Operations.Provider>;
+}
+
 export function useBangumiConnection() {
   const scope = usePersonalScope();
   const account = useAccount();
@@ -40,18 +63,22 @@ export type BangumiLink = ReturnType<typeof useBangumiLink>;
  */
 export function useBangumiLink() {
   const { accountId, mode } = useAccount();
+  const operations = useContext(Operations)!;
+  const [resuming] = useState(() => operations.pending);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [data, setData] = useState<ConnectionStatus | null>(null);
   const [unknown, setUnknown] = useState(false);
   /** 已经知道手上的状态过时，正在重查。 */
   const [stale, setStale] = useState(false);
-  const [busy, setBusy] = useState<'connect' | 'unlink' | 'sync' | 'check' | null>(null);
+  const [busy, setBusy] = useState<'connect' | 'check' | Pending['kind'] | null>(
+    resuming?.kind ?? null,
+  );
   const [problem, setProblem] = useState<{ from: 'connect' | 'change'; message: string } | null>(
     null,
   );
   /** 服务端正在处理上一次授权，这时只能查状态，不能再发起。 */
   const [finishing, setFinishing] = useState(false);
-  const lock = useRef(false),
-    importing = useRef(false),
+  const lock = useRef(!!resuming),
     alive = useRef(true),
     turn = useRef(0),
     latest = useRef<Promise<ConnectionStatus | null>>(Promise.resolve(null)),
@@ -67,7 +94,7 @@ export function useBangumiLink() {
   }, []);
   /** 重新查绑定状态。只采用最后一次请求的结果，读不到时保留显示，但不能再据此操作。 */
   const refresh = useCallback((): Promise<ConnectionStatus | null> => {
-    if (mode !== 'invite') return Promise.resolve(null);
+    if (mode !== 'invite' || !alive.current) return Promise.resolve(null);
     const mine = ++turn.current;
     const work = (async () => {
       let next: ConnectionStatus | null = null;
@@ -89,7 +116,7 @@ export function useBangumiLink() {
     latest.current = work;
     return work;
   }, [accountId, mode, show]);
-  /** 操作被服务端拦下：先收起旧状态，再查。调用方自己说明原因。 */
+  /** 旧状态可能已失效，先收起再查。调用方自己说明操作结果。 */
   const recheck = useCallback(() => {
     explained.current = true;
     setStale(true);
@@ -100,34 +127,74 @@ export function useBangumiLink() {
     if (!stale) explained.current = false;
   }, [stale]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     void refresh();
+    let cancelled = false;
+    // 返回时的首次读取可能早于写入。等原请求结束再查一次，只有仍在显示的页面能解锁。
+    if (resuming)
+      void resuming.done.then(async (result) => {
+        if (cancelled || !alive.current) return;
+        const now = await recheck();
+        if (cancelled || !alive.current) return;
+        if (resuming.kind === 'import') setOutcome(result);
+        else if (result.failed && !(resuming.kind === 'unlink' && now && !now.connection)) {
+          setProblem({
+            from: 'change',
+            message: result.message || changeProblem(resuming.kind, now, resuming.version),
+          });
+        }
+        if (operations.pending === resuming) operations.pending = null;
+        lock.current = false;
+        setBusy(null);
+      });
     // 可能在别的标签页或设备上绑定、解绑过，回到这里时再查一次。
     const onFocus = () => void refresh();
     // 从授权页后退时，浏览器会原样恢复离开前的页面，要先解除等待。
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
-      lock.current = false;
-      setBusy(null);
+      if (!operations.pending) {
+        lock.current = false;
+        setBusy(null);
+      }
       setStale(true);
       void refresh();
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener('pageshow', onShow);
     return () => {
-      alive.current = false;
+      cancelled = true;
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pageshow', onShow);
     };
-  }, [refresh]);
+  }, [refresh, recheck, operations, resuming]);
+
+  function track(kind: Pending['kind']) {
+    let finish!: (result: Outcome) => void;
+    const done = new Promise<Outcome>((resolve) => {
+      finish = resolve;
+    });
+    const pending = { kind, version: seen, done };
+    operations.pending = pending;
+    return (result: Outcome) => {
+      if (alive.current && operations.pending === pending) operations.pending = null;
+      finish(result);
+    };
+  }
 
   /** 同一时间只做一件事。连点或连按回车时，后面的在这里就被挡住，不等界面变灰。 */
   function begin(kind: 'connect' | 'unlink' | 'sync' | 'check') {
-    if (lock.current || importing.current) return false;
+    if (lock.current || operations.pending) return false;
     lock.current = true;
     setBusy(kind);
     setProblem(null);
+    setOutcome(null);
     return true;
   }
   function end() {
@@ -135,16 +202,11 @@ export function useBangumiLink() {
     if (alive.current) setBusy(null);
   }
   /**
-   * 确认私密导入前先占住绑定，和上面的操作互斥，谁先点谁算。返回 false 表示正在改绑定，不能提交。
-   * 用 ref 当场判断，同一瞬间连点也拦得住，不靠界面重画。
+   * 确认私密导入前先占住绑定，和上面的操作互斥。同一瞬间连点也拦得住。
    */
   function holdForImport() {
-    if (lock.current) return false;
-    importing.current = true;
-    return true;
-  }
-  function releaseImport() {
-    importing.current = false;
+    if (lock.current || operations.pending) return null;
+    return track('import');
   }
   const trusted = !!data && !unknown && !stale;
   // 用户眼前这份状态的版本。下面的操作都用它，不临时去查。
@@ -190,6 +252,8 @@ export function useBangumiLink() {
   }
   async function change(action: 'unlink' | 'sync', settings = {}) {
     if (!trusted || !begin(action)) return;
+    const finish = track(action);
+    let result = { failed: false, message: '' };
     try {
       const next = await api<ConnectionStatus>(path, {
         method: action === 'unlink' ? 'DELETE' : 'PUT',
@@ -201,8 +265,9 @@ export function useBangumiLink() {
       if (current.current === seen) show(next);
       await refresh();
     } catch (error) {
-      if (!alive.current) return;
       const changed = isApiCode(error, 'BGM_BINDING_CHANGED');
+      result = { failed: true, message: changed ? bindingChanged : '' };
+      if (!alive.current) return;
       const unbound = isApiCode(error, 'BGM_LINK_REQUIRED');
       if (changed) setProblem({ from: 'change', message: bindingChanged });
       // 请求可能已经生效，只是回应没收到，所以先查实际状态再说话。
@@ -211,16 +276,10 @@ export function useBangumiLink() {
       if (action === 'unlink' && now && !now.connection) return;
       setProblem({
         from: 'change',
-        message:
-          now && (now.bindingVersion ?? null) !== seen
-            ? bindingChanged
-            : action === 'sync'
-              ? '没有确认同步设置是否保存，请看开关现在的状态，需要时再改一次。'
-              : now
-                ? '没有解除成功，请再试一次。'
-                : '还不能确认有没有解除绑定，请检查网络后再试。',
+        message: changeProblem(action, now, seen),
       });
     } finally {
+      finish(result);
       end();
     }
   }
@@ -250,10 +309,23 @@ export function useBangumiLink() {
     check,
     change,
     holdForImport,
-    releaseImport,
+    outcome,
     /** 用户已经去做别的了，之前的操作提示不再留着 */
-    dismiss: () => setProblem(null),
+    dismiss: () => {
+      setProblem(null);
+      setOutcome(null);
+    },
   };
+}
+
+function changeProblem(
+  action: 'unlink' | 'sync',
+  now: ConnectionStatus | null,
+  seen: string | null,
+) {
+  if (now && (now.bindingVersion ?? null) !== seen) return bindingChanged;
+  if (action === 'sync') return '没有确认同步设置是否保存，请看开关现在的状态，需要时再改一次。';
+  return now ? '没有解除成功，请再试一次。' : '还不能确认有没有解除绑定，请检查网络后再试。';
 }
 
 /** 上一次授权还没处理完时的说明，和「查看绑定状态」按钮放在一起。 */

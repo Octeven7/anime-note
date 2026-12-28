@@ -821,6 +821,174 @@ describe('Bangumi 绑定与导入', { concurrency: 3 }, () => {
     return { ...lab, before: rows(lab.db) };
   }
 
+  async function revisit(page) {
+    for (const tab of ['preferences', 'bangumi']) {
+      const link = page.locator(`a[href="#/settings/${tab}"]`);
+      await link.first().click();
+      await page.locator(`a[href="#/settings/${tab}"][aria-current=page]`).waitFor();
+    }
+    await page.locator('.bgm-source').waitFor();
+  }
+
+  test('BGM-P1 切换分区后解绑完成，无需再次聚焦就显示未绑定', async (t) => {
+    const lab = await previewed(t);
+    const { page, db, user, before } = lab;
+    const held = await holdUnlink(page);
+    try {
+      await button(page, '解除绑定').click();
+      await held.arrived;
+      await revisit(page);
+    } finally {
+      held.release();
+    }
+    await page.getByText('还没有绑定').waitFor({ timeout: 4000 });
+    assert.equal(sent(lab, LINK, 'DELETE').length, 1);
+    assert.equal(prefs(db, user), undefined);
+    assert.equal(sent(lab, APPLY).length, 0);
+    assert.deepEqual(rows(db), before);
+  });
+
+  test('BGM-P1 切换分区后解绑中不能重新读取私密收藏或再解绑', async (t) => {
+    const lab = await previewed(t);
+    const { page, db, before } = lab;
+    const held = await holdUnlink(page);
+    try {
+      await button(page, '解除绑定').click();
+      await held.arrived;
+      await revisit(page);
+      await revisit(page);
+      assert.equal(await button(page, '预览我的收藏').isDisabled(), true);
+      assert.equal(await button(page, '正在解除…').isDisabled(), true);
+      assert.equal(await button(page, '确认导入').count(), 0);
+      assert.equal(sent(lab, PREVIEW).length, 1);
+    } finally {
+      held.release();
+    }
+    await page.getByText('还没有绑定').waitFor();
+    assert.equal(sent(lab, APPLY).length, 0);
+    assert.deepEqual(rows(db), before);
+  });
+
+  for (const rebind of [false, true])
+    test(
+      'BGM-P1 切换分区后导入中不能解绑，返回后显示' + (rebind ? '换绑导致导入失败' : '完成结果'),
+      async (t) => {
+        const lab = await previewed(t);
+        const { page, db, user, before, site, phone } = lab;
+        const slow = gate();
+        site.episodeGate = slow.wait;
+        try {
+          await button(page, '确认导入').click();
+          await button(page, '正在导入…').waitFor();
+          await revisit(page);
+          assert.equal(await button(page, '解除绑定').isDisabled(), true);
+          assert.equal(await button(page, '预览我的收藏').isDisabled(), true);
+          assert.equal(await button(page, '确认导入').count(), 0);
+          if (rebind) await phone.bind(OTHER);
+        } finally {
+          slow.release();
+        }
+        if (rebind) {
+          await page.getByText('Bangumi 绑定信息已变化，这次没有导入').waitFor();
+          await page.getByText('已绑定 @other_test').first().waitFor();
+          assert.deepEqual(rows(db), before);
+        } else {
+          await page.getByText('导入完成，更新了 3 部作品').waitFor();
+          assert.equal(shelf(db, user), 3);
+        }
+        await button(page, '解除绑定').click({ trial: true });
+        assert.equal(sent(lab, APPLY).length, 1);
+        assert.equal(sent(lab, LINK, 'DELETE').length, 0);
+        assert.equal(prefs(db, user)[0], rebind ? 84 : 42);
+      },
+    );
+
+  test('BGM-P1 切换分区后解绑和重查均断网，重试只查状态', async (t) => {
+    const lab = await previewed(t);
+    const { page, db, user, before } = lab;
+    const held = gate(),
+      arrived = gate();
+    let offline = false;
+    await page.route('**' + LINK, async (route) => {
+      if (route.request().method() === 'DELETE') {
+        arrived.release();
+        await held.wait;
+        await route.fetch();
+        offline = true;
+      }
+      return offline ? route.abort() : route.continue();
+    });
+    try {
+      await button(page, '解除绑定').click();
+      await arrived.wait;
+      await revisit(page);
+    } finally {
+      held.release();
+    }
+    await page.getByText('还不能确认有没有解除绑定').waitFor();
+    assert.equal(await button(page, '预览我的收藏').isDisabled(), true);
+    offline = false;
+    await button(page, '重试').click();
+    await page.getByText('还没有绑定').waitFor();
+    assert.equal(prefs(db, user), undefined);
+    assert.equal(sent(lab, LINK, 'DELETE').length, 1);
+    assert.equal(sent(lab, APPLY).length, 0);
+    assert.deepEqual(rows(db), before);
+  });
+
+  test('BGM-P1 切换分区时导入已写入但断网，返回后提示核对且不重发', async (t) => {
+    const lab = await previewed(t);
+    const { page, db, user } = lab;
+    const held = gate(),
+      saved = gate();
+    await page.route('**' + APPLY, async (route) => {
+      await route.fetch();
+      saved.release();
+      await held.wait;
+      await route.abort();
+    });
+    try {
+      await button(page, '确认导入').click();
+      await saved.wait;
+      await page.locator('a[href="#/settings/preferences"]').first().click();
+      await page.locator('.bgm-source').waitFor({ state: 'detached' });
+    } finally {
+      held.release();
+    }
+    await page.locator('a[href="#/settings/bangumi"]').first().click();
+    await page.getByText('还不能确认这次导入有没有完成').waitFor();
+    assert.equal(await button(page, '确认导入').count(), 0);
+    assert.equal(sent(lab, APPLY).length, 1);
+    assert.equal(shelf(db, user), 3);
+  });
+
+  test('BGM-P1 切换分区后再切换站内账号，旧操作和提示不跟过去', async (t) => {
+    const lab = await previewed(t);
+    const { page, signIn } = lab;
+    const held = await holdUnlink(page);
+    const reply = page.waitForResponse(
+      (r) => r.request().method() === 'DELETE' && r.url().endsWith(LINK),
+    );
+    try {
+      await button(page, '解除绑定').click();
+      await held.arrived;
+      await revisit(page);
+      await signIn('other_user');
+      await refocus(page);
+      await page.getByText('还没有绑定').waitFor();
+      assert.equal(await button(page, '绑定 Bangumi').isEnabled(), true);
+    } finally {
+      held.release();
+    }
+    await reply;
+    await revisit(page);
+    await page.getByText('还没有绑定').waitFor();
+    assert.equal(await page.getByText(/momo_test/).count(), 0);
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.equal(await button(page, '绑定 Bangumi').isEnabled(), true);
+    assert.equal(sent(lab, APPLY).length, 0);
+  });
+
   test('BGM-P1 解绑还没到服务端时，鼠标和键盘都不能再确认旧预览', async (t) => {
     const lab = await previewed(t);
     const { page, db, user, before } = lab;

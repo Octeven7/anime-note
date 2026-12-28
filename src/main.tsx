@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import App, { ErrorBoundary } from './App';
 import { silenceNativeTips } from './lib/nativeTips';
 import { AccountProvider, useAccount } from './components/Account';
+import { BangumiOperations } from './components/BangumiConnection';
 import '@fontsource/zcool-kuaile/400.css';
 import './styles.css';
 import './theme.css';
@@ -16,7 +17,11 @@ import './motion/motion.css';
 
 function AccountApp() {
   const { generation } = useAccount();
-  return <App key={generation} />;
+  return (
+    <BangumiOperations key={generation}>
+      <App />
+    </BangumiOperations>
+  );
 }
 
 silenceNativeTips();

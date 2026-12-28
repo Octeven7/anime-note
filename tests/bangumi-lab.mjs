@@ -180,7 +180,7 @@ export const gate = () => {
   return { wait, release };
 };
 
-/** 每个测试文件一套浏览器和网页构建，文件之间可以并发。 */
+/** 整个文件共用一套浏览器和网页构建。运行器会并发执行各文件，拆开会多占内存。 */
 export function suite() {
   let browser, bundle;
   before(async () => {

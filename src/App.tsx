@@ -521,7 +521,9 @@ export default function App() {
                 // 绑定邮箱的链接要求先登录，登录后回到确认页继续。
                 new URLSearchParams(query).get('next') === 'email' && readPendingLink('bind')
                   ? '/auth/email?intent=bind'
-                  : (companionReturnPath(query) ?? '/library'),
+                  : new URLSearchParams(query).get('next') === 'bangumi'
+                    ? '/settings/bangumi'
+                    : (companionReturnPath(query) ?? '/library'),
               )
             }
           />

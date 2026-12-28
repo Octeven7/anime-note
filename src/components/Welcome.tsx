@@ -135,7 +135,7 @@ export function Welcome({
                 Bangumi <ArrowRight size={14} aria-hidden="true" /> 团子手记
               </span>
               <strong>导入以前的记录</strong>
-              <span>在「设置 → Bangumi」预览后导入收藏、观看进度、评分和短评，随时可以再导一次。</span>
+              <span>在「设置 → Bangumi」填主页链接，预览后导入。公开收藏不用绑定，随时可以再导一次。</span>
             </div>
             <div className="welcome-flow is-yellow">
               <span className="welcome-flow-dir">

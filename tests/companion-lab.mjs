@@ -43,7 +43,7 @@ export async function laboratory(
   t,
   browser,
   bundle,
-  { invite = false, communityEnabled = false, secondEpisode = false } = {},
+  { invite = false, communityEnabled = false, secondEpisode = false, app = {} } = {},
 ) {
   const db = openDatabase(':memory:');
   const subjectId = storeBundle(db, {
@@ -65,7 +65,7 @@ export async function laboratory(
           communityEnabled,
         }
       : undefined;
-    return createApp({ db, client: {}, releaseNotes: [], config });
+    return createApp({ db, client: {}, releaseNotes: [], config, ...app });
   });
   const origin = 'http://127.0.0.1:' + api.address().port;
   const context = await browser.newContext({ serviceWorkers: 'block', reducedMotion: 'reduce' });
@@ -310,7 +310,20 @@ export async function laboratory(
     accounts.add(username);
     return (await result.json()).user.id;
   }
-  return { client, desktop, extension, dock, site, uploads, db, choice, errors, signIn, origin };
+  return {
+    client,
+    desktop,
+    extension,
+    dock,
+    site,
+    uploads,
+    db,
+    choice,
+    errors,
+    signIn,
+    password,
+    origin,
+  };
 }
 
 // Simulate the extension APIs, not the worker, popup, video encoder or web bridge.

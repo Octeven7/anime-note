@@ -76,7 +76,9 @@ export function Onboarding({ onChanged }: { onChanged: () => void }) {
             <Download size={22} />
           </span>
           <strong>从 Bangumi 导入</strong>
-          <span>把 Bangumi 上的收藏、评分和短评带过来。绑定账号后还能导入私有收藏和逐集进度。</span>
+          <span>
+            填主页链接就能带来公开的收藏、评分和短评，不用绑定。绑定后还能导入私密收藏和逐集进度。
+          </span>
         </a>
         <button
           type="button"

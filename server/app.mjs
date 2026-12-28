@@ -91,6 +91,8 @@ const AUTH_ERROR_CODES = new Set([
   'BGM_LINK_MISSING',
   'BGM_THROTTLED',
   'BGM_AUTH_BUSY',
+  'BGM_BINDING_CHANGED',
+  'BGM_REAUTH_REQUIRED',
   'BGM_READ_TIMEOUT',
   'BGM_READ_NETWORK',
   'BGM_READ_INVALID',
@@ -407,6 +409,7 @@ export function createApp({
                   if (verified) identify?.(session.user.id);
                 },
               );
+              bangumiImport.invalidateBinding(session.user.id);
               code = 'BGM_AUTH_CONNECTED';
             }
           } catch {
@@ -876,15 +879,19 @@ export function createApp({
             return;
           }
           if (req.method === 'PUT' || req.method === 'DELETE') {
-            const body = await readPersonalJson(req, me, MAX_BODY);
-            if (req.method === 'DELETE') object(body, []);
-            send(
-              res,
-              200,
-              req.method === 'PUT'
-                ? bangumiConnection.setPreferences(me.userId, body)
-                : bangumiConnection.unlink(me.userId),
+            const remove = req.method === 'DELETE';
+            const { bindingVersion, ...settings } = object(
+              await readPersonalJson(req, me, MAX_BODY),
+              remove
+                ? ['bindingVersion']
+                : ['bindingVersion', 'syncCollection', 'syncRating', 'syncWatched'],
             );
+            bangumiConnection.assertBinding(me.userId, bindingVersion);
+            const status = remove
+              ? bangumiConnection.unlink(me.userId)
+              : bangumiConnection.setPreferences(me.userId, settings);
+            if (remove) bangumiImport.invalidateBinding(me.userId);
+            send(res, 200, status);
             return;
           }
         }
@@ -931,7 +938,10 @@ export function createApp({
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/me/bangumi/connect') {
-          object(await readPersonalJson(req, me, MAX_BODY), []);
+          const { bindingVersion } = object(await readPersonalJson(req, me, MAX_BODY), [
+            'bindingVersion',
+          ]);
+          bangumiConnection.assertBinding(me.userId, bindingVersion, true);
           const result = bangumiConnection.start(me.userId, me.token);
           res.operationCode = result.reused ? 'BGM_AUTH_REUSED' : 'BGM_AUTH_STARTED';
           send(res, 200, result);

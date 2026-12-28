@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { UpstreamError } from './bangumi.mjs';
+import { bindingChanged } from './bangumi-connection.mjs';
 import { InputError, storeBundle } from './catalog.mjs';
 import { transaction } from './database.mjs';
 import {
@@ -57,6 +58,7 @@ async function readPage(work, signal, beforeRetry) {
 }
 
 function previewError(error, signal) {
+  if (signal.aborted && signal.reason?.code === 'BGM_BINDING_CHANGED') return signal.reason;
   if (signal.aborted || error.readFailure === 'timeout' || error.name === 'TimeoutError')
     return new ServiceError(504, '读取 Bangumi 收藏超时，未生成预览，请重新预览', 'BGM_READ_TIMEOUT');
   if (error.readFailure === 'invalid' || error instanceof SyntaxError)
@@ -348,7 +350,7 @@ async function exactEpisodes(account, subjectId, signal) {
 export function bangumiImportService(db, client, connection) {
   const plans = new Map();
   const busy = new Map();
-  async function exclusive(userId, key, revalidate, work) {
+  async function exclusive(userId, key, revalidate, work, controller) {
     const running = busy.get(userId);
     if (running) {
       if (running.key !== key)
@@ -362,11 +364,11 @@ export function bangumiImportService(db, client, connection) {
         retryAfter: 15,
       });
     const task = Promise.resolve().then(work);
-    busy.set(userId, { key, task });
+    busy.set(userId, { key, task, controller });
     try {
       return await task;
     } finally {
-      busy.delete(userId);
+      if (busy.get(userId)?.task === task) busy.delete(userId);
     }
   }
   function currentPlan(userId, token) {
@@ -376,10 +378,22 @@ export function bangumiImportService(db, client, connection) {
     return plan;
   }
   return {
+    invalidateBinding(userId) {
+      if (plans.get(userId)?.bindingVersion) plans.delete(userId);
+      const running = busy.get(userId);
+      // Only private previews are cancellable. Never release an in-flight apply.
+      if (running?.controller) {
+        busy.delete(userId);
+        running.controller.abort(bindingChanged());
+      }
+    },
     async preview(userId, input, revalidate) {
-      object(input, ['username', 'authorized']);
+      object(input, ['username', 'authorized', 'bindingVersion']);
       if (input.authorized !== undefined && typeof input.authorized !== 'boolean')
         throw new InputError('无效导入来源');
+      const version = input.authorized ? input.bindingVersion : undefined;
+      if (input.authorized) connection.assertBinding(userId, version);
+      const controller = input.authorized ? new AbortController() : null;
       const publicUsername = sourceName(input.username);
       if (!input.authorized && !/^[a-z\d_-]{1,64}$/i.test(publicUsername))
         throw new ServiceError(
@@ -389,13 +403,17 @@ export function bangumiImportService(db, client, connection) {
         );
       return exclusive(
         userId,
-        input.authorized ? 'authorized' : 'public:' + publicUsername,
+        input.authorized ? 'authorized:' + version : 'public:' + publicUsername,
         revalidate,
         async () => {
-          const signal = AbortSignal.timeout(65_000);
+          const deadline = AbortSignal.timeout(65_000);
+          const signal = controller ? AbortSignal.any([controller.signal, deadline]) : deadline;
           let account, username, items;
           try {
-            account = input.authorized ? await connection.linkedAccount(userId) : null;
+            signal.throwIfAborted();
+            account = input.authorized
+              ? await withinDeadline(connection.linkedAccount(userId), signal)
+              : null;
             username = account?.username ?? publicUsername;
             let lookup = username;
             items = await loadCollections(
@@ -434,6 +452,7 @@ export function bangumiImportService(db, client, connection) {
                 ),
               Boolean(account),
             );
+            signal.throwIfAborted();
           } catch (error) {
             throw previewError(error, signal);
           }
@@ -454,20 +473,24 @@ export function bangumiImportService(db, client, connection) {
             username,
             entries,
             bangumiId: account?.userId,
+            bindingVersion: version,
             expires: time + previewLifetime,
           });
           return {
             token,
             username,
             authorized: Boolean(account),
+            bindingVersion: version,
             rows: entries.map(({ row }) => row),
           };
         },
+        controller,
       );
     },
     async apply(userId, input, revalidate) {
       object(input, [
         'token',
+        'bindingVersion',
         'overwrite',
         'approximate',
         'exact',
@@ -489,6 +512,10 @@ export function bangumiImportService(db, client, connection) {
         throw new InputError('无效导入选项');
       return exclusive(userId, 'apply:' + JSON.stringify(input), revalidate, async () => {
         const plan = currentPlan(userId, input.token);
+        if (plan.bangumiId) {
+          if (input.bindingVersion !== plan.bindingVersion) throw bindingChanged();
+          connection.assertBinding(userId, plan.bindingVersion);
+        }
         const account = plan.bangumiId ? await connection.linkedAccount(userId) : null;
         if (account && account.userId !== plan.bangumiId)
           throw new ServiceError(409, 'Bangumi 绑定已变更，请重新预览', 'IMPORT_PREVIEW_STALE');

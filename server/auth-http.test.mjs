@@ -918,8 +918,11 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     const connected = await request(callback, { headers: { Cookie: headers.Cookie } });
     assert.equal(connected.headers.location, '/#/settings?bangumi=connected');
     const status = await request('/api/me/bangumi/connection', { headers });
+    const { bindingVersion } = status.body;
+    assert.ok(bindingVersion);
     assert.deepEqual(status.body, {
       enabled: true,
+      bindingVersion,
       connection: {
         username: 'bgm-user',
         bangumiId: 42,
@@ -945,7 +948,7 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     await request('/api/me/bangumi/connection', {
       method: 'PUT',
       headers,
-      body: { syncWatched: true },
+      body: { bindingVersion, syncWatched: true },
     });
     assert.equal((await mark(108, true)).body.bangumiSync.ok, true);
     const preceding = [100, 103, 104, 105, 106, 107, 108];
@@ -1016,7 +1019,7 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     await request('/api/me/bangumi/connection', {
       method: 'PUT',
       headers,
-      body: { syncCollection: true },
+      body: { bindingVersion, syncCollection: true },
     });
     slowCollection = true;
     const startTime = performance.now();
@@ -1041,7 +1044,7 @@ test('Bangumi OAuth sync covers manual progress, first impressions, and repair f
     await request('/api/me/bangumi/connection', {
       method: 'PUT',
       headers,
-      body: { syncRating: true },
+      body: { bindingVersion, syncRating: true },
     });
     const post = (path, body) => request(path, { method: 'POST', headers, body });
     const overall = await post('/api/me/notes', {
@@ -2307,4 +2310,239 @@ test('预览校验、未绑定、网络故障与上游状态均可辨认，日�
   }
   const dashboard = await admin.call('admin/dashboard');
   assert.doesNotMatch(JSON.stringify(dashboard.body.errors), /private/);
+});
+
+async function bindingLab(t) {
+  const site = { id: 42, reads: 0, refresh: 0, denied: false, rejectRefresh: false };
+  const page = {
+    total: 1,
+    data: [{ subject_id: 1, subject_type: 2, type: 3, private: true, subject: { name: 'sample' } }],
+  };
+  const lab = await setup({
+    clientOverrides: { publicAnimeCollections: async () => ({ total: 0, data: [] }) },
+    bangumiOptions: {
+      clientId: 'test',
+      clientSecret: 'synthetic',
+      encryptionKey: 'ab'.repeat(32),
+      fetchImpl: async (url, options) => {
+        if (url.endsWith('/oauth/access_token')) {
+          if (options.body.get('grant_type') === 'refresh_token') {
+            site.refresh++;
+            if (site.rejectRefresh) return Response.json({}, { status: 400 });
+          }
+          return Response.json({
+            access_token: 'test-access',
+            refresh_token: 'test-refresh',
+            expires_in: 3600,
+          });
+        }
+        if (url.endsWith('/v0/me'))
+          return Response.json({ id: site.id, username: 'sample_' + site.id });
+        if (url.endsWith('/collections/1/episodes?limit=100&offset=0')) {
+          site.episodeRead.resolve(options.signal);
+          await site.episodes.promise;
+          return Response.json({ total: 1, data: [{ episode: { id: 10 }, type: 2 }] });
+        }
+        if (url.includes('/collections?')) {
+          site.reads++;
+          if (site.denied) return Response.json({}, { status: 401 });
+          if (site.hold) {
+            site.started.resolve(options.signal);
+            await site.hold.promise; // deliberately ignores abort, simulating late data
+          }
+          return Response.json(page);
+        }
+        throw Error('unexpected request');
+      },
+    },
+  });
+  t.after(lab.close);
+  async function session() {
+    const login = await lab.request('/api/auth/login', {
+      method: 'POST',
+      headers: { Origin: ADMIN_ORIGIN },
+      body: { username: 'root_admin', password: PASSWORD },
+    });
+    const headers = {
+      Origin: ADMIN_ORIGIN,
+      Cookie: lab.cookie(login),
+      'X-Expected-User-Id': login.body.user.id,
+    };
+    const call = (path, method = 'GET', body) =>
+      lab.request('/api/me/' + path, { method, body, headers });
+    const state = async () => (await call('bangumi/connection')).body;
+    const connect = (bindingVersion) => call('bangumi/connect', 'POST', { bindingVersion });
+    const bind = async (id) => {
+      site.id = id;
+      const start = await connect((await state()).bindingVersion);
+      assert.equal(start.status, 200);
+      const nonce = new URL(start.body.url).searchParams.get('state');
+      const result = await lab.request(
+        '/api/integrations/bangumi/oauth/callback?code=test&state=' + nonce,
+        { headers },
+      );
+      assert.equal(result.headers.location, '/#/settings?bangumi=connected');
+      return (await state()).bindingVersion;
+    };
+    return {
+      state,
+      connect,
+      bind,
+      put: (bindingVersion, settings) =>
+        call('bangumi/connection', 'PUT', { bindingVersion, ...settings }),
+      unlink: (bindingVersion) => call('bangumi/connection', 'DELETE', { bindingVersion }),
+      preview: (bindingVersion) =>
+        call('import/bangumi/preview', 'POST', { authorized: true, bindingVersion }),
+      publicRead: () => call('import/bangumi/preview', 'POST', { username: 'sample' }),
+      apply: (token, bindingVersion, exact = false) =>
+        call('import/bangumi/apply', 'POST', {
+          token,
+          bindingVersion,
+          overwrite: {},
+          approximate: false,
+          exact,
+        }),
+    };
+  }
+  const a = await session(),
+    b = await session();
+  const version = await a.bind(42);
+  return { a, b, site, version, db: lab.db };
+}
+
+test('异端换绑，缺版本和旧版本都不能读私密、改开关、重授权或解绑', async (t) => {
+  const { a, b, version, db, site } = await bindingLab(t);
+  const old = await a.preview(version);
+  const next = await b.bind(84);
+  assert.equal(old.status, 200);
+  assert.ok(version && next && version !== next);
+  for (const stale of [undefined, null, version]) {
+    for (const res of [
+      await a.preview(stale),
+      await a.put(stale, { syncRating: true }),
+      await a.unlink(stale),
+      await a.connect(stale),
+    ]) {
+      assert.equal(res.status, 409);
+      assert.equal(res.body.code, 'BGM_BINDING_CHANGED');
+    }
+  }
+  assert.equal((await a.apply(old.body.token, version)).status, 409);
+  assert.equal(site.reads, 1);
+  const state = await b.state();
+  assert.equal(state.connection.bangumiId, 84);
+  assert.equal(state.connection.syncRating, false);
+  const current = await b.preview(next);
+  assert.equal(current.body.bindingVersion, next);
+  assert.equal(current.body.username, 'sample_84');
+  for (const stale of [undefined, version])
+    assert.equal((await a.apply(current.body.token, stale)).body.code, 'BGM_BINDING_CHANGED');
+  const count = () => db.prepare('SELECT count(*) n FROM collections').get().n;
+  assert.equal(count(), 0);
+  assert.equal((await b.apply(current.body.token, next)).status, 200);
+  assert.equal(count(), 1);
+  const logs = db.prepare('SELECT * FROM operations').all();
+  assert.deepEqual(
+    logs.filter((row) => row.code === 'BGM_AUTH_STARTED').map((row) => row.action),
+    ['发起 Bangumi 授权', '发起 Bangumi 授权'],
+  );
+  assert.ok(!JSON.stringify(logs).includes(version));
+});
+
+test('连续同号授权保留三个独立选择，换号或解绑重绑关闭，旧预览作废', async (t) => {
+  const { a, b, version, db } = await bindingLab(t);
+  const flags = { syncRating: true, syncCollection: true, syncWatched: true };
+  assert.equal((await a.put(version, flags)).status, 200);
+  const first = await a.preview(version);
+  const newer = await b.bind(42);
+  assert.notEqual(newer, version);
+  const check = async (settings) => {
+    const { connection } = await b.state();
+    for (const key in settings) assert.equal(connection[key], settings[key]);
+  };
+  await check(flags);
+  assert.equal((await a.apply(first.body.token, version)).status, 409);
+  await a.put(newer, { syncWatched: false });
+  const partial = await b.bind(42);
+  await check({ ...flags, syncWatched: false });
+  const prior = await a.preview(partial);
+  assert.equal((await b.unlink(partial)).status, 200);
+  const rebound = await b.bind(42);
+  assert.notEqual(rebound, partial);
+  const off = { syncRating: false, syncCollection: false, syncWatched: false };
+  await check(off);
+  assert.equal((await a.apply(prior.body.token, rebound)).status, 409);
+  assert.equal(db.prepare('SELECT count(*) n FROM collections').get().n, 0);
+  await b.put(rebound, flags);
+  await b.bind(84);
+  await check(off);
+});
+
+test('解绑和换绑立即释放旧私密预览，迟到页不能覆盖新的公开计划', async (t) => {
+  const { a, b, version, site } = await bindingLab(t);
+  let active = version;
+  for (const next of [null, 84]) {
+    site.hold = Promise.withResolvers();
+    site.started = Promise.withResolvers();
+    const pending = a.preview(active);
+    const signal = await Promise.race([site.started.promise, pending.then(() => null)]);
+    try {
+      assert.ok(signal);
+      if (next) await b.bind(next);
+      else assert.equal((await b.unlink(active)).status, 200);
+      assert.ok(signal.aborted);
+      const current = await b.publicRead();
+      assert.equal(current.status, 200);
+      assert.equal((await pending).body.code, 'BGM_BINDING_CHANGED');
+      site.hold.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal((await b.apply(current.body.token)).status, 200);
+    } finally {
+      site.hold.resolve();
+      await pending;
+    }
+    if (!next) active = await b.bind(42);
+  }
+});
+
+test('正常续期不改变绑定版本，撤销和续期拒绝返回固定授权码', async (t) => {
+  const { a, version, db, site } = await bindingLab(t);
+  const before = await a.preview(version);
+  db.exec('UPDATE bangumi_connections SET expires_at=0');
+  assert.equal((await a.apply(before.body.token, version)).status, 200);
+  assert.equal(site.refresh, 1);
+  assert.equal((await a.state()).bindingVersion, version);
+  site.denied = true;
+  const expired = await a.preview(version);
+  assert.equal(expired.body.code, 'BGM_REAUTH_REQUIRED');
+  assert.equal(expired.status, 401);
+  site.denied = false;
+  site.rejectRefresh = true;
+  db.exec('UPDATE bangumi_connections SET expires_at=0');
+  const rejected = await a.preview(version);
+  assert.equal(rejected.body.code, 'BGM_REAUTH_REQUIRED');
+  assert.equal(rejected.status, 401);
+  assert.equal((await a.state()).connection.bangumiId, 42);
+  assert.equal((await a.publicRead()).status, 200);
+});
+
+test('确认导入在途换绑，守住任务名额且旧计划不能落库', async (t) => {
+  const { a, b, version, db, site } = await bindingLab(t);
+  const preview = await a.preview(version);
+  site.episodeRead = Promise.withResolvers();
+  site.episodes = Promise.withResolvers();
+  const applying = a.apply(preview.body.token, version, true);
+  const signal = await Promise.race([site.episodeRead.promise, applying.then(() => null)]);
+  try {
+    assert.ok(signal);
+    await b.bind(84);
+    assert.equal(signal.aborted, false);
+    assert.equal((await b.publicRead()).body.code, 'IMPORT_BUSY');
+  } finally {
+    site.episodes.resolve();
+  }
+  assert.equal((await applying).body.code, 'BGM_BINDING_CHANGED');
+  for (const table of ['collections', 'episode_progress', 'bangumi_private_subjects'])
+    assert.equal(db.prepare('SELECT count(*) n FROM ' + table).get().n, 0);
+  assert.equal((await b.publicRead()).status, 200);
 });

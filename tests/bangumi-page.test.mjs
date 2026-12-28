@@ -801,6 +801,186 @@ describe('Bangumi 绑定与导入', { concurrency: 3 }, () => {
     await page.getByText('导入完成').waitFor();
   });
 
+  /* 解绑和确认私密导入互斥。解绑请求停在到达服务端之前，等待期间的点击都由页面自己处理。 */
+
+  async function holdUnlink(page) {
+    const { wait, release } = gate();
+    const arrived = gate();
+    await page.route('**' + LINK, async (route) => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      arrived.release();
+      await wait;
+      await route.continue();
+    });
+    return { arrived: arrived.wait, release };
+  }
+  async function previewed(t) {
+    const lab = await twoAccounts(t);
+    await button(lab.page, '预览我的收藏').click();
+    await button(lab.page, '确认导入').waitFor();
+    return { ...lab, before: rows(lab.db) };
+  }
+
+  test('BGM-P1 解绑还没到服务端时，鼠标和键盘都不能再确认旧预览', async (t) => {
+    const lab = await previewed(t);
+    const { page, db, user, before } = lab;
+    const held = await holdUnlink(page);
+    // 留住解绑前那个按钮，核对它即使还能被触发也不会提交。
+    const confirm = await button(page, '确认导入').elementHandle();
+    await button(page, '解除绑定').click();
+    await held.arrived;
+    await button(page, '正在解除…').waitFor();
+    assert.equal(await button(page, '确认导入').count(), 0, '旧预览已经收起');
+    await confirm.evaluate((el) => {
+      el.focus();
+      el.click();
+    });
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(300);
+    assert.equal(sent(lab, APPLY).length, 0);
+    assert.deepEqual(rows(db), before);
+    held.release();
+    await page.getByText('还没有绑定').waitFor();
+    await page.waitForTimeout(200);
+    assert.equal(sent(lab, APPLY).length, 0);
+    assert.equal(sent(lab, LINK, 'DELETE').length, 1);
+    assert.equal(prefs(db, user), undefined);
+    assert.deepEqual(rows(db), before);
+  });
+
+  for (const first of ['解除绑定', '确认导入'])
+    test('BGM-P1 同一瞬间连点解绑和确认，只有先点的生效：' + first, async (t) => {
+      const lab = await previewed(t);
+      const { page, db, user, before } = lab;
+      // 在同一段脚本里连点，页面来不及重画，按钮禁用起不了作用，只能靠入口拦。
+      await page.evaluate((first) => {
+        const find = (text) =>
+          [...document.querySelectorAll('button')].find((x) => x.textContent === text);
+        const unlink = find('解除绑定'),
+          confirm = find('确认导入');
+        const order = first === '解除绑定' ? [unlink, confirm] : [confirm, unlink];
+        for (let i = 0; i < 3; i++) order.forEach((x) => x.click());
+      }, first);
+      if (first === '解除绑定') {
+        await page.getByText('还没有绑定').waitFor();
+        await page.waitForTimeout(200);
+        assert.equal(sent(lab, APPLY).length, 0);
+        assert.equal(sent(lab, LINK, 'DELETE').length, 1);
+        assert.deepEqual(rows(db), before);
+      } else {
+        await page.getByText('导入完成，更新了 3 部作品').waitFor();
+        await page.waitForTimeout(200);
+        assert.equal(sent(lab, APPLY).length, 1);
+        assert.equal(sent(lab, LINK, 'DELETE').length, 0);
+        assert.equal(prefs(db, user)[0], 42);
+        assert.equal(shelf(db, user), 3);
+      }
+    });
+
+  test('BGM-P1 先确认导入时不能解绑，导入写完后再解绑，数据保留', async (t) => {
+    const lab = await previewed(t);
+    const { page, db, user, site } = lab;
+    const slow = gate();
+    site.episodeGate = slow.wait;
+    const unlink = await button(page, '解除绑定').elementHandle();
+    await button(page, '确认导入').click();
+    await button(page, '正在导入…').waitFor();
+    assert.equal(await button(page, '解除绑定').isDisabled(), true);
+    await unlink.evaluate((el) => el.click());
+    slow.release();
+    await page.getByText('导入完成，更新了 3 部作品').waitFor();
+    assert.equal(sent(lab, LINK, 'DELETE').length, 0);
+    const saved = rows(db);
+    await button(page, '解除绑定').click();
+    await page.getByText('还没有绑定').waitFor();
+    assert.equal(prefs(db, user), undefined);
+    assert.deepEqual(rows(db), saved, '解绑不撤销已经完成的导入');
+    assert.equal(sent(lab, APPLY).length, 1);
+  });
+
+  for (const [name, reply] of [
+    ['服务端拒绝', (route) => route.fulfill({ status: 500, json: { error: 'x' } })],
+    ['网络中断', (route) => route.abort()],
+  ])
+    test('BGM-P1 解绑失败后先重查，旧预览不恢复，重新预览才能导入：' + name, async (t) => {
+      const lab = await previewed(t);
+      const { page, db, user, before } = lab;
+      const query = gate();
+      let failed = false;
+      await page.route('**' + LINK, async (route) => {
+        if (route.request().method() === 'DELETE') {
+          failed = true;
+          return reply(route);
+        }
+        if (failed) await query.wait;
+        return route.continue();
+      });
+      await button(page, '解除绑定').click();
+      while (!failed) await page.waitForTimeout(20);
+      await page.waitForTimeout(200);
+      // 还没查到实际状态，不给任何私密操作。
+      assert.equal(await button(page, '确认导入').count(), 0);
+      assert.equal(await button(page, '预览我的收藏').isDisabled(), true);
+      query.release();
+      await page.getByText('没有解除成功').waitFor();
+      assert.equal(await button(page, '确认导入').count(), 0, '那次解绑可能还在路上，旧预览不恢复');
+      assert.equal(sent(lab, APPLY).length, 0);
+      assert.equal(sent(lab, LINK, 'DELETE').length, 1, '不自动重试解绑');
+      assert.deepEqual(rows(db), before);
+      assert.equal(prefs(db, user)[0], 42);
+      await button(page, '预览我的收藏').click();
+      await button(page, '确认导入').click();
+      await page.getByText('导入完成，更新了 3 部作品').waitFor();
+      assert.equal(sent(lab, APPLY).length, 1);
+    });
+
+  test('BGM-P1 解绑结果和绑定状态都查不到时，一直不能提交，查到后按实际状态恢复', async (t) => {
+    const lab = await previewed(t);
+    const { page, db, user, before } = lab;
+    // 解绑其实已经生效，只是回应和随后的查询都断了。
+    let gone = false;
+    await page.route('**' + LINK, async (route) => {
+      if (route.request().method() === 'DELETE') {
+        await route.fetch();
+        gone = true;
+        return route.abort();
+      }
+      return gone ? route.abort() : route.continue();
+    });
+    await button(page, '解除绑定').click();
+    await page.getByText('还不能确认有没有解除绑定').waitFor();
+    assert.equal(await button(page, '确认导入').count(), 0);
+    assert.equal(await button(page, '预览我的收藏').isDisabled(), true);
+    await page.unroute('**' + LINK);
+    await button(page, '重试').click();
+    await page.getByText('还没有绑定').waitFor();
+    assert.equal(prefs(db, user), undefined);
+    assert.equal(sent(lab, APPLY).length, 0);
+    assert.deepEqual(rows(db), before);
+  });
+
+  test('BGM-P1 解绑等待期间，公开收藏照常确认，结果也不受影响', async (t) => {
+    const lab = await twoAccounts(t);
+    const { page, db, user } = lab;
+    await source(page, /公开收藏/).check();
+    await field(page).fill('someone');
+    await button(page, '预览收藏').click();
+    await button(page, '确认导入').waitFor();
+    const held = await holdUnlink(page);
+    await button(page, '解除绑定').click();
+    await held.arrived;
+    await button(page, '确认导入').click();
+    await page.getByText('导入完成，更新了 2 部作品').waitFor();
+    held.release();
+    await page.getByText('还没有绑定').waitFor();
+    assert.ok(await page.getByText('导入完成，更新了 2 部作品').isVisible());
+    assert.equal(sent(lab, APPLY).length, 1);
+    assert.equal('bindingVersion' in sent(lab, APPLY)[0], false);
+    assert.equal(shelf(db, user), 2);
+    assert.equal(prefs(db, user), undefined);
+  });
+
   /* 管理后台 */
 
   test('BGM-P0 管理员看得到授权统计，旧接口缺字段时写暂无，普通成员看不到', async (t) => {

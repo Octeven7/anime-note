@@ -51,6 +51,7 @@ export function useBangumiLink() {
   /** 服务端正在处理上一次授权，这时只能查状态，不能再发起。 */
   const [finishing, setFinishing] = useState(false);
   const lock = useRef(false),
+    importing = useRef(false),
     alive = useRef(true),
     turn = useRef(0),
     latest = useRef<Promise<ConnectionStatus | null>>(Promise.resolve(null)),
@@ -123,7 +124,7 @@ export function useBangumiLink() {
 
   /** 同一时间只做一件事。连点或连按回车时，后面的在这里就被挡住，不等界面变灰。 */
   function begin(kind: 'connect' | 'unlink' | 'sync' | 'check') {
-    if (lock.current) return false;
+    if (lock.current || importing.current) return false;
     lock.current = true;
     setBusy(kind);
     setProblem(null);
@@ -132,6 +133,18 @@ export function useBangumiLink() {
   function end() {
     lock.current = false;
     if (alive.current) setBusy(null);
+  }
+  /**
+   * 确认私密导入前先占住绑定，和上面的操作互斥，谁先点谁算。返回 false 表示正在改绑定，不能提交。
+   * 用 ref 当场判断，同一瞬间连点也拦得住，不靠界面重画。
+   */
+  function holdForImport() {
+    if (lock.current) return false;
+    importing.current = true;
+    return true;
+  }
+  function releaseImport() {
+    importing.current = false;
   }
   const trusted = !!data && !unknown && !stale;
   // 用户眼前这份状态的版本。下面的操作都用它，不临时去查。
@@ -236,6 +249,8 @@ export function useBangumiLink() {
     connect,
     check,
     change,
+    holdForImport,
+    releaseImport,
     /** 用户已经去做别的了，之前的操作提示不再留着 */
     dismiss: () => setProblem(null),
   };

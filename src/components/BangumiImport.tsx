@@ -229,11 +229,12 @@ function BangumiImport({
   const source: Source = !link.enabled
     ? 'public'
     : (choice ?? (connection || failedReturn ? 'account' : 'public'));
-  // 私密预览只有在绑定确认过、版本也对得上时才显示，确认按钮随它一起出现。重新读取时先收起。
+  // 私密预览只有在绑定确认过、版本也对得上时才显示，确认按钮随它一起出现。
+  // 重新读取时先收起，开始解绑就不再显示。
   const preview =
     stored &&
     busy !== 'preview' &&
-    (!stored.authorized || (link.trusted && stored.version === version))
+    (!stored.authorized || (link.trusted && link.busy !== 'unlink' && stored.version === version))
       ? stored
       : null;
   const result =
@@ -316,8 +317,10 @@ function BangumiImport({
   // 用户开始改绑定后，上面的说明就过去了。
   useEffect(() => {
     if (link.busy) setNotice('');
+    if (link.busy !== 'unlink') return;
     // 自己要解绑，在途的私密读取先撤掉。服务端也会中止它，但那个回应不该被当成别处换绑。
-    if (link.busy === 'unlink' && working.current === 'preview' && source === 'account') clear();
+    // 已有的私密预览直接作废。解绑没有回应时请求可能还在路上，所以失败了也不放回来。
+    if (stored?.authorized || (working.current === 'preview' && source === 'account')) clear();
   }, [link.busy]);
 
   // 读取时按钮不可点，键盘焦点会丢。结束后交给下一步要看的地方。
@@ -422,6 +425,7 @@ function BangumiImport({
   async function apply(plan: OwnedPreview) {
     if (working.current || waiting) return;
     if (plan.authorized && (!link.trusted || plan.version !== version)) return;
+    if (plan.authorized && !link.holdForImport()) return;
     const mine = ++run.current;
     working.current = 'apply';
     setBusy('apply');
@@ -459,6 +463,8 @@ function BangumiImport({
         onChanged();
       }
       fail(problem, plan.authorized ? 'account' : 'public');
+    } finally {
+      if (plan.authorized) link.releaseImport();
     }
     working.current = null;
     settled.current = true;
@@ -666,6 +672,7 @@ function BangumiImport({
             preview={preview}
             busy={busy}
             waiting={waiting}
+            locked={preview.authorized && !!link.busy}
             failure={failure}
             options={{ overwrite, approximate, exact, overwriteProgress, episodeSubjects }}
             setOverwrite={setOverwrite}
@@ -748,6 +755,7 @@ function PreviewBody({
   preview,
   busy,
   waiting,
+  locked,
   failure,
   options: { overwrite, approximate, exact, overwriteProgress, episodeSubjects },
   setOverwrite,
@@ -765,6 +773,8 @@ function PreviewBody({
   preview: Preview;
   busy: 'preview' | 'apply' | null;
   waiting: number;
+  /** 正在改绑定，先不能确认私密收藏 */
+  locked: boolean;
   failure: Failure | null;
   options: Options;
   setOverwrite: (value: Options['overwrite']) => void;
@@ -908,7 +918,7 @@ function PreviewBody({
       <div className="bgm-confirm" tabIndex={-1}>
         {failure && <ErrorNotice message={failure.message} />}
         {canImport ? (
-          <Button type="button" disabled={!!busy || !!waiting} onClick={onApply}>
+          <Button type="button" disabled={!!busy || !!waiting || locked} onClick={onApply}>
             {busy === 'apply' ? '正在导入…' : waiting ? `${waiting} 秒后可以确认` : '确认导入'}
           </Button>
         ) : (

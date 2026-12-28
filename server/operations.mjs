@@ -4,6 +4,7 @@ import { readFileSync, statfsSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { transaction } from './database.mjs';
 import { brokenTerms } from './search-terms.mjs';
+import { bangumiCallbackPath } from './bangumi-connection.mjs';
 
 // Only accept fixed-size RGB pixels. No user-controlled file headers or metadata.
 export function avatarPng(rgb) {
@@ -197,6 +198,7 @@ export function monitor(db) {
         const now = Date.now(),
           status = res.statusCode;
         const read = req.method === 'GET' || req.method === 'HEAD';
+        const callback = path === bangumiCallbackPath && req.method === 'GET' && status === 303;
         if (
           path.startsWith('/api/') &&
           !(read && (path === '/api/health' || path === '/api/me/admin/dashboard'))
@@ -204,6 +206,7 @@ export function monitor(db) {
           record(read ? 'read' : 'write', status < 400);
         if (
           actor &&
+          !callback &&
           status < 400 &&
           !path.startsWith('/api/me/admin/') &&
           path !== '/api/me/account/delete'
@@ -213,6 +216,7 @@ export function monitor(db) {
           ).run(actor, now, now - 60000, now);
         if (
           status >= 400 ||
+          callback ||
           (actor && req.method !== 'GET' && action && path !== '/api/me/companion')
         ) {
           const key =
@@ -223,13 +227,15 @@ export function monitor(db) {
                   )
                   .digest('hex')
               : null;
-          const route = routes.find(([re]) => re.test(path))?.[1] ?? '其他接口';
+          const route = callback
+            ? bangumiCallbackPath
+            : (routes.find(([re]) => re.test(path))?.[1] ?? '其他接口');
           db.prepare(
             `INSERT INTO operations(actor,action,status,at,method,route,code,upstream,elapsed,edit_key) VALUES(?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(actor,edit_key) DO UPDATE SET times=operations.times+1,at=excluded.at,elapsed=excluded.elapsed`,
           ).run(
             actor,
-            action ?? '接口请求',
+            callback ? 'Bangumi 授权回调' : (action ?? '接口请求'),
             status,
             now,
             req.method,
@@ -304,6 +310,33 @@ export function monitor(db) {
       web: { batches: webBatches, records: webRecords },
       desktop: { batches: desktopBatches, records: desktopRecords },
     };
+    // HTTP 303 means the browser was redirected, not that binding succeeded.
+    const bangumiOAuth = {
+      starts: 0,
+      reused: 0,
+      callbacks: 0,
+      connected: 0,
+      failed: 0,
+      byCode: {},
+    };
+    const outcomes = db
+      .prepare(
+        `
+      SELECT code,count(*) n FROM operations WHERE at>=? AND
+      ((status=303 AND route=?) OR (status=200 AND code IN ('BGM_AUTH_STARTED','BGM_AUTH_REUSED')))
+      GROUP BY code`,
+      )
+      .all(now - 30 * 86400000, bangumiCallbackPath);
+    for (const { code, n } of outcomes) {
+      if (code === 'BGM_AUTH_STARTED') bangumiOAuth.starts = n;
+      else if (code === 'BGM_AUTH_REUSED') bangumiOAuth.reused = n;
+      else {
+        bangumiOAuth.byCode[code] = n;
+        bangumiOAuth.callbacks += n;
+        if (code === 'BGM_AUTH_CONNECTED') bangumiOAuth.connected = n;
+        else bangumiOAuth.failed += n;
+      }
+    }
     const logs = (failed) =>
       db
         .prepare(
@@ -315,6 +348,7 @@ export function monitor(db) {
       rates: structuredClone(counters(now)),
       companion,
       companionSources,
+      bangumiOAuth,
       openFeedback: db.prepare("SELECT count(*) n FROM feedback WHERE status='open'").get().n,
       brokenTerms: brokenTerms(db),
       catalogErrors: db

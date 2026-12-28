@@ -428,3 +428,82 @@ test('rating sync sends only rate, and review sync guards privacy and stale prev
   assert.equal(service.collectionResult(user, id, current.requestId).state, 'failed');
   assert.equal(service.collectionResult('other', id, current.requestId).state, 'unknown');
 });
+
+test('重复授权不废弃首个页面，交换期间拒绝重入，解绑阻止迟到回写', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let calls = 0;
+  const gate = Promise.withResolvers();
+  const service = bangumiConnectionService(db, {
+    origin: 'https://notes.example.com',
+    clientId: 'client',
+    clientSecret: 'test',
+    encryptionKey: 'bc'.repeat(32),
+    fetchImpl: async (url) => {
+      calls++;
+      if (url.endsWith('/v0/me')) return Response.json({ id: 3, username: 'example' });
+      await gate.promise;
+      return Response.json({ access_token: 'sample', expires_in: 3600 });
+    },
+  });
+  const start = (s = 'a') => new URL(service.start(user, s).url).searchParams.get('state');
+  const finish = (state, s = 'a') =>
+    service.callback(user, s, new URLSearchParams({ state, code: 'sample' }), () => {});
+  const state = start();
+  assert.equal(start(), state);
+  await assert.rejects(finish(state, 'other'), { status: 400 });
+  const job = finish(state);
+  assert.throws(() => start(), { code: 'BGM_AUTH_BUSY' });
+  await assert.rejects(finish(state), { status: 400 });
+  assert.equal(calls, 1);
+  service.unlink(user);
+  gate.resolve();
+  await assert.rejects(job, { status: 409 });
+  assert.equal(service.status(user).connection, null);
+  const stale = start();
+  const newer = start('b');
+  assert.notEqual(stale, newer);
+  await assert.rejects(finish(stale), { status: 400 });
+  await finish(newer, 'b');
+  await assert.rejects(finish(newer, 'b'), { status: 400 });
+  assert.equal(service.status(user).connection.username, 'example');
+});
+
+test('重复启动不延长授权期限，过期回调不交换凭据', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let now = Date.now(),
+    calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  const service = bangumiConnectionService(db, {
+    origin: 'https://notes.example.com',
+    clientId: 'client',
+    clientSecret: 'test',
+    encryptionKey: 'ab'.repeat(32),
+    fetchImpl: async () => {
+      calls++;
+      throw Error('unexpected');
+    },
+  });
+  const start = () => new URL(service.start(user, 'a').url).searchParams.get('state');
+  const state = start();
+  now += 599999;
+  assert.equal(start(), state);
+  now++;
+  let reason;
+  await assert.rejects(
+    service.callback(
+      user,
+      'a',
+      new URLSearchParams({ state, code: 'test' }),
+      () => {},
+      (s) => {
+        reason = s;
+      },
+    ),
+    { status: 400 },
+  );
+  assert.equal(reason, 'BGM_AUTH_EXPIRED');
+  assert.equal(calls, 0);
+  assert.notEqual(start(), state);
+});

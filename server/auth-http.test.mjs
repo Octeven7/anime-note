@@ -2190,3 +2190,121 @@ test('RISK-14 社区关闭仍可反馈，拒绝举报，不接受伪造的目标
     201,
   );
 });
+
+test('授权回调按固定阶段计数，兼容 303，不记录回调参数或外站身份', async (t) => {
+  let fail = '';
+  const lab = await setup({
+    bangumiOptions: {
+      clientId: 'client',
+      clientSecret: 'test',
+      encryptionKey: 'ab'.repeat(32),
+      fetchImpl: async (url) => {
+        if (fail && url.endsWith(fail)) throw Error('private-exception');
+        return Response.json(
+          url.endsWith('/v0/me')
+            ? { id: 42, username: 'private-profile' }
+            : { access_token: 'private-token', expires_in: 3600 },
+        );
+      },
+    },
+  });
+  t.after(lab.close);
+  const login = await lab.request('/api/auth/login', {
+    method: 'POST',
+    headers: { Origin: ADMIN_ORIGIN },
+    body: { username: 'root_admin', password: PASSWORD },
+  });
+  const headers = {
+    Origin: ADMIN_ORIGIN,
+    Cookie: lab.cookie(login),
+    'X-Expected-User-Id': login.body.user.id,
+  };
+  const start = async () =>
+    (await lab.request('/api/me/bangumi/connect', { method: 'POST', headers, body: {} })).body;
+  const states = [];
+  async function finish(state, query = 'code=private-code', h = headers) {
+    const res = await lab.request(
+      '/api/integrations/bangumi/oauth/callback?state=' + state + '&' + query,
+      { headers: h },
+    );
+    assert.equal(res.status, 303);
+    assert.equal(res.headers['cache-control'], 'no-store');
+    assert.doesNotMatch(res.headers.location, /private/);
+    return res.headers.location;
+  }
+  for (const step of ['deny', '/oauth/access_token', '/v0/me', '']) {
+    fail = step;
+    const auth = await start();
+    const state = new URL(auth.url).searchParams.get('state');
+    states.push(state);
+    if (step === 'deny') {
+      await finish(state, undefined, {});
+      await finish('private-mismatch');
+      await finish(state, 'error=access_denied&error_description=private-description');
+    } else {
+      if (!step) assert.equal((await start()).url, auth.url);
+      const url = await finish(state);
+      assert.ok(url.startsWith('/#/settings?bangumi=' + (step ? 'failed' : 'connected')));
+    }
+  }
+  const result = await lab.request('/api/me/admin/dashboard', { headers });
+  const stats = result.body.bangumiOAuth;
+  assert.deepEqual(stats, {
+    starts: 4,
+    reused: 1,
+    callbacks: 6,
+    connected: 1,
+    failed: 5,
+    byCode: {
+      BGM_AUTH_NO_SESSION: 1,
+      BGM_AUTH_STATE: 1,
+      BGM_AUTH_DENIED: 1,
+      BGM_AUTH_EXCHANGE: 1,
+      BGM_AUTH_PROFILE: 1,
+      BGM_AUTH_CONNECTED: 1,
+    },
+  });
+  const logs = lab.db.prepare('SELECT * FROM operations').all();
+  const data = JSON.stringify(logs);
+  assert.ok(!data.includes('private-') && !states.some((state) => data.includes(state)));
+  assert.equal(logs.find((r) => r.code === 'BGM_AUTH_NO_SESSION').actor, null);
+  assert.equal(logs.find((r) => r.code === 'BGM_AUTH_STATE').actor, null);
+  assert.equal(logs.find((r) => r.code === 'BGM_AUTH_DENIED').actor, login.body.user.id);
+  assert.equal(logs.find((r) => r.code === 'BGM_AUTH_EXCHANGE').actor, login.body.user.id);
+  const member = await auditSession(lab, 'oauth_stats_member');
+  assert.equal((await member.call('admin/dashboard')).status, 403);
+});
+
+test('预览校验、未绑定、网络故障与上游状态均可辨认，日志不含原始输入', async (t) => {
+  const lab = await setup({
+    clientOverrides: {
+      publicAnimeCollections: async (name) => {
+        if (name === 'private_user') throw new TypeError('private-network-info');
+        throw Object.assign(Error('private-detail'), { status: 404 });
+      },
+    },
+    bangumiOptions: { clientId: 'client', clientSecret: 'secret', encryptionKey: 'ab'.repeat(32) },
+  });
+  t.after(lab.close);
+  const admin = await auditSession(lab);
+  const user = await auditSession(lab, 'import_tester');
+  const read = (body) => user.call('import/bangumi/preview', 'POST', body);
+  for (const [body, status, code] of [
+    [{ username: 'private display name' }, 400, 'BGM_SOURCE_INVALID'],
+    [{ authorized: true }, 409, 'BGM_LINK_REQUIRED'],
+    [{ username: 'private_user' }, 502, 'BGM_READ_NETWORK'],
+    [{ username: 'private_missing' }, 422, 'BGM_USER_MISSING'],
+  ]) {
+    const result = await read(body);
+    assert.equal(result.status, status);
+    assert.equal(result.body.code, code);
+    assert.doesNotMatch(JSON.stringify(result.body), /private/);
+    const log = lab.db
+      .prepare('SELECT * FROM operations WHERE actor=? ORDER BY id DESC LIMIT 1')
+      .get(user.id);
+    assert.equal(log.code, code);
+    if (status === 422) assert.equal(log.upstream, 404);
+  }
+  const dashboard = await admin.call('admin/dashboard');
+  assert.doesNotMatch(JSON.stringify(dashboard.body.errors), /private/);
+});

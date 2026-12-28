@@ -174,7 +174,7 @@ export function bangumiConnectionService(
   async function linkedAccount(userId) {
     requireConfig();
     const link = select.get(userId);
-    if (!link) throw new ServiceError(409, '请先绑定 Bangumi 账号');
+    if (!link) throw new ServiceError(409, '请先绑定 Bangumi 账号', 'BGM_LINK_REQUIRED');
     const token = await accessFor(link);
     function current() {
       const now = select.get(userId);
@@ -943,8 +943,15 @@ export function bangumiConnectionService(
       for (const [owner, attempt] of pending) if (attempt.expiresAt <= time) pending.delete(owner);
       if (!pending.has(userId) && pending.size >= 256)
         throw new ServiceError(429, '当前授权请求较多，请稍后重试', 'RATE_LIMITED');
-      const state = randomBytes(32).toString('base64url');
-      pending.set(userId, { state, session: sessionKey(session), expiresAt: time + stateLifetime });
+      // Same session, same outstanding consent. Never move the original deadline or
+      // replace a callback already exchanging its single-use code.
+      const key = sessionKey(session);
+      const current = pending.get(userId);
+      const reused = current?.session === key;
+      if (reused && current.used)
+        throw new ServiceError(409, '正在完成 Bangumi 授权，请稍后查看绑定状态', 'BGM_AUTH_BUSY');
+      const state = reused ? current.state : randomBytes(32).toString('base64url');
+      if (!reused) pending.set(userId, { state, session: key, expiresAt: time + stateLifetime });
       const url = new URL('/oauth/authorize', oauthOrigin);
       url.search = new URLSearchParams({
         client_id: clientId,
@@ -953,29 +960,37 @@ export function bangumiConnectionService(
         scope: 'write:collection',
         state,
       }).toString();
-      return { url: url.href };
+      return { url: url.href, reused };
     },
-    async callback(userId, session, params, revalidate) {
+    async callback(userId, session, params, revalidate, stage = () => {}) {
+      stage('BGM_AUTH_CONFIG');
       requireConfig();
       const attempt = pending.get(userId);
-      if (
-        !session ||
-        !attempt ||
-        attempt.used ||
-        attempt.expiresAt <= Date.now() ||
-        attempt.state !== params.get('state') ||
-        attempt.session !== sessionKey(session)
-      )
+      stage('BGM_AUTH_STATE');
+      if (!session || !attempt || attempt.state !== params.get('state') || attempt.used)
         throw new ServiceError(400, 'Bangumi 授权请求已失效');
+      stage('BGM_AUTH_SESSION');
+      if (attempt.session !== sessionKey(session))
+        throw new ServiceError(400, '请在发起授权的浏览器中完成绑定');
+      stage('BGM_AUTH_EXPIRED');
+      if (attempt.expiresAt <= Date.now()) {
+        pending.delete(userId);
+        throw new ServiceError(400, 'Bangumi 授权已过期');
+      }
       attempt.used = true;
       try {
+        // Only fixed, local identifiers reach the redirect and operation log.
+        stage(params.get('error') === 'access_denied' ? 'BGM_AUTH_DENIED' : 'BGM_AUTH_CODE', true);
         const code = params.get('code');
-        if (!code || code.length > 512) throw new ServiceError(400, 'Bangumi 授权没有完成');
+        if (params.has('error') || !code || code.length > 512)
+          throw new ServiceError(400, 'Bangumi 授权没有完成');
+        stage('BGM_AUTH_EXCHANGE');
         const tokens = await exchange({
           grant_type: 'authorization_code',
           code,
           state: attempt.state,
         });
+        stage('BGM_AUTH_PROFILE');
         const profile = await api('/v0/me', tokens.access);
         if (
           !Number.isSafeInteger(profile?.id) ||
@@ -985,8 +1000,13 @@ export function bangumiConnectionService(
           profile.username.length > 200
         )
           throw new ServiceError(502, 'Bangumi 返回的账号信息无效');
+        stage('BGM_AUTH_SESSION');
         revalidate();
+        stage('BGM_AUTH_CHANGED');
         if (pending.get(userId) !== attempt) throw new ServiceError(409, 'Bangumi 授权请求已变更');
+        stage('BGM_AUTH_EXPIRED');
+        if (attempt.expiresAt <= Date.now()) throw new ServiceError(400, 'Bangumi 授权已过期');
+        stage('BGM_AUTH_STORE');
         db.prepare(
           `INSERT INTO bangumi_connections(user_id,bangumi_id,username,credentials,expires_at)
           VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET bangumi_id=excluded.bangumi_id,

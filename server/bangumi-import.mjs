@@ -18,18 +18,57 @@ const statuses = [null, 'wish', 'done', 'doing', 'hold', 'dropped'];
 const fields = ['collection', 'rating', 'comment'];
 const previewLifetime = 15 * 60_000;
 
-// Only retry reads; never repeat a write on an ambiguous response.
-async function readPage(work, signal) {
+// A public read can still be waiting in the client's shared queue when the
+// preview expires. Release the user's busy slot even before that queue drains.
+async function withinDeadline(task, signal) {
+  signal.throwIfAborted();
+  let abort;
+  const timeout = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
   try {
-    return await work();
-  } catch (e) {
-    const status = e.upstreamStatus ?? e.status;
-    const transient = !status || status >= 500 || status === 429;
-    const wait = Math.max(400, (e.retryAt || 0) - Date.now());
-    if (!transient || signal.aborted || wait > 3000 || (status === 429 && !e.retryAt)) throw e;
-    await delay(wait, undefined, { signal });
-    return work();
+    return await Promise.race([task, timeout]);
+  } finally {
+    signal.removeEventListener('abort', abort);
   }
+}
+
+// Preview retries the current GET only. Episode reads during apply retain their
+// original two-attempt limit. Never rerun a write or a whole import.
+async function readPage(work, signal, beforeRetry) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    if (attempt) beforeRetry?.();
+    try {
+      const page = work(attempt);
+      return await (beforeRetry ? withinDeadline(page, signal) : page);
+    } catch (e) {
+      const status = e.upstreamStatus ?? e.status;
+      const transient = !status || status >= 500 || status === 429;
+      const wait = Math.max(attempt ? 1200 : 400, (e.retryAt || 0) - Date.now());
+      const limit = beforeRetry && status !== 429 ? 2 : 1;
+      if (attempt >= limit || !transient || signal.aborted || wait > 3000 ||
+          (status === 429 && !e.retryAt) || e.readFailure === 'invalid' || e instanceof SyntaxError)
+        throw e;
+      await delay(wait, undefined, { signal });
+    }
+  }
+}
+
+function previewError(error, signal) {
+  if (signal.aborted || error.readFailure === 'timeout' || error.name === 'TimeoutError')
+    return new ServiceError(504, '读取 Bangumi 收藏超时，未生成预览，请重新预览', 'BGM_READ_TIMEOUT');
+  if (error.readFailure === 'invalid' || error instanceof SyntaxError)
+    return new ServiceError(502, 'Bangumi 收藏列表格式异常，请稍后重新预览', 'BGM_READ_INVALID');
+  if (error.readFailure === 'network' || error instanceof TypeError)
+    return new ServiceError(502, '暂时无法连接 Bangumi，请稍后重新预览', 'BGM_READ_NETWORK');
+  if (error instanceof UpstreamError || (error instanceof ServiceError && error.status >= 500 && !error.code)) {
+    const failure = new ServiceError(502, 'Bangumi 暂时无法返回收藏，请稍后重新预览', 'BGM_READ_UPSTREAM');
+    failure.upstreamStatus = error instanceof UpstreamError ? error.upstreamStatus : error.status;
+    return failure;
+  }
+  return error;
 }
 function sourceName(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
@@ -79,7 +118,7 @@ async function loadCollections(loadPage, includePrivate) {
       throw error;
     }
     if (!Array.isArray(page?.data) || !Number.isSafeInteger(page.total) || page.total < 0)
-      throw new UpstreamError('Bangumi 收藏列表格式无效');
+      throw new ServiceError(502, 'Bangumi 收藏列表格式无效', 'BGM_READ_INVALID');
     total ??= page.total;
     if (
       page.total !== total ||
@@ -343,48 +382,60 @@ export function bangumiImportService(db, client, connection) {
         throw new InputError('无效导入来源');
       const publicUsername = sourceName(input.username);
       if (!input.authorized && !/^[a-z\d_-]{1,64}$/i.test(publicUsername))
-        throw new InputError('请输入 Bangumi 用户名或数字 UID');
+        throw new ServiceError(
+          400,
+          '请填写 Bangumi 个人主页链接、用户名或数字 UID，不要填写昵称或收藏列表链接',
+          'BGM_SOURCE_INVALID',
+        );
       return exclusive(
         userId,
         input.authorized ? 'authorized' : 'public:' + publicUsername,
         revalidate,
         async () => {
           const signal = AbortSignal.timeout(65_000);
-          const account = input.authorized ? await connection.linkedAccount(userId) : null;
-          const username = account?.username ?? publicUsername;
-          let items;
+          let account, username, items;
           try {
+            account = input.authorized ? await connection.linkedAccount(userId) : null;
+            username = account?.username ?? publicUsername;
             let lookup = username;
             items = await loadCollections(
               (offset) =>
-                readPage(async () => {
-                  if (!account) return client.publicAnimeCollections(username, offset, signal);
-                  const request = () =>
-                    account.request(
-                      `/v0/users/${encodeURIComponent(lookup)}/collections?subject_type=2&limit=50&offset=${offset}`,
-                      { signal },
-                    );
-                  try {
-                    return await request();
-                  } catch (error) {
-                    if (
-                      offset !== 0 ||
-                      error.status !== 404 ||
-                      !account.userId ||
-                      lookup === String(account.userId)
-                    )
-                      throw error;
-                    account.current();
-                    lookup = String(account.userId);
-                    return request();
-                  }
-                }, signal),
+                readPage(
+                  async (attempt) => {
+                    if (!account)
+                      return client.publicAnimeCollections(username, offset, signal, attempt);
+                    const request = () =>
+                      account.request(
+                        `/v0/users/${encodeURIComponent(lookup)}/collections?subject_type=2&limit=50&offset=${offset}`,
+                        { signal },
+                      );
+                    try {
+                      return await request();
+                    } catch (error) {
+                      if (
+                        offset !== 0 ||
+                        error.status !== 404 ||
+                        !account.userId ||
+                        lookup === String(account.userId)
+                      )
+                        throw error;
+                      signal.throwIfAborted();
+                      revalidate();
+                      account.current();
+                      lookup = String(account.userId);
+                      return request();
+                    }
+                  },
+                  signal,
+                  () => {
+                    revalidate();
+                    account?.current();
+                  },
+                ),
               Boolean(account),
             );
           } catch (error) {
-            if (signal.aborted)
-              throw new ServiceError(504, '读取 Bangumi 收藏超时，未生成预览，请稍后重试');
-            throw error;
+            throw previewError(error, signal);
           }
           revalidate();
           account?.current();

@@ -315,3 +315,106 @@ test('authorized import retries a stale username with the ID from the same bindi
   assert.equal((await service.preview(user, { authorized: true }, revalidate)).rows.length, 0);
   assert.equal(n, 2);
 });
+
+test('收藏预览两次超时后只重读失败页，完整成功之前不落库', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const offsets = [];
+  const client = new BangumiClient({
+    intervalMs: 0,
+    fetchImpl: async (url) => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      offsets.push(offset);
+      if (offset && offsets.length <= 3) throw new DOMException('timeout', 'TimeoutError');
+      return Response.json({ total: 2, data: [row(offset + 1)] });
+    },
+  });
+  const service = bangumiImportService(db, client);
+  const result = await service.preview(user, { username: 'sample' }, revalidate);
+  assert.deepEqual(offsets, [0, 1, 1, 1]);
+  assert.equal(result.rows.length, 2);
+  assert.equal(db.prepare('SELECT count(*) n FROM collections').get().n, 0);
+});
+
+test('收藏预览耗尽重试给出固定错误码，可重新预览，不重试格式错误', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let mode = 'timeout',
+    count = 0;
+  const service = bangumiImportService(
+    db,
+    new BangumiClient({
+      intervalMs: 0,
+      fetchImpl: async () => {
+        count++;
+        if (mode === 'timeout') throw new DOMException('private', 'TimeoutError');
+        if (mode === 'broken') return new Response('{');
+        return Response.json({ total: 0, data: [] });
+      },
+    }),
+  );
+  const run = () => service.preview(user, { username: 'sample' }, revalidate);
+  await assert.rejects(run(), { status: 504, code: 'BGM_READ_TIMEOUT' });
+  assert.equal(count, 3);
+  mode = 'broken';
+  await assert.rejects(run(), { status: 502, code: 'BGM_READ_INVALID' });
+  assert.equal(count, 4);
+  mode = 'ok';
+  assert.equal((await run()).rows.length, 0);
+});
+
+test('收藏预览排队超过总时限释放名额，旧响应不得替换新预览', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const stuck = Promise.withResolvers();
+  const controller = new AbortController();
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  let first = true;
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    if (ms === 65000 && first) {
+      first = false;
+      return controller.signal;
+    }
+    return original(ms);
+  });
+  const s = bangumiImportService(db, {
+    publicAnimeCollections: async (name) =>
+      name === 'slow' ? stuck.promise : { total: 0, data: [] },
+  });
+  const previous = s.preview(user, { username: 'slow' }, revalidate);
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(previous, { code: 'BGM_READ_TIMEOUT' });
+  const result = await s.preview(user, { username: 'ready' }, revalidate);
+  stuck.resolve({ total: 1, data: [row(1)] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await s.apply(user, options(result), revalidate)).changed, 0);
+});
+
+test('收藏预览重试前账号失效，停止后续读取，私有预览不退到公开路径', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let n = 0;
+  const service = bangumiImportService(
+    db,
+    {},
+    {
+      linkedAccount: async () => ({
+        username: 'sample',
+        current() {},
+        async request() {
+          n++;
+          throw new DOMException('delay', 'TimeoutError');
+        },
+      }),
+    },
+  );
+  await assert.rejects(
+    service.preview(user, { authorized: true }, () => {
+      throw Object.assign(Error('expired'), { status: 401 });
+    }),
+    { status: 401 },
+  );
+  assert.equal(n, 1);
+  assert.equal(db.prepare('SELECT count(*) n FROM collections').get().n, 0);
+});

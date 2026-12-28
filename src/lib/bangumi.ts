@@ -29,6 +29,10 @@ export function sourceHopeless(value: string) {
     : '';
 }
 
+export const bindingChanged = 'Bangumi 绑定信息已变化，请确认当前账号后重新操作。';
+const notImported = 'Bangumi 绑定信息已变化，这次没有导入。请确认当前账号后重新预览。';
+const reauthorize = 'Bangumi 授权已失效，请重新授权后继续。';
+
 /** 授权页只能是 Bangumi 官方地址，其他一律不跳。 */
 export function authorizeUrl(value: unknown) {
   const url = new URL(String(value));
@@ -68,12 +72,18 @@ export function readAuthReturn(hash: string): AuthReturn | null {
 const codeOf = (error: unknown) => (error instanceof ApiError ? error.code : undefined);
 const statusOf = (error: unknown) => (error instanceof ApiError ? error.status : 0);
 const waitOf = (error: unknown) => (error instanceof ApiError ? error.retryAfter : undefined);
-// 令牌被撤销或续期失败时，后端转回 Bangumi 的状态，不带本站错误码。
-const revoked = (error: unknown) => [400, 401, 403].includes(statusOf(error)) && !codeOf(error);
+// 旧版后端在令牌失效时只转回 Bangumi 的状态，不带本站错误码。
+const revoked = (error: unknown) =>
+  codeOf(error) === 'BGM_REAUTH_REQUIRED' ||
+  ([400, 401, 403].includes(statusOf(error)) && !codeOf(error));
 
 /** 发起绑定失败时的提示。BGM_AUTH_BUSY 由调用方单独处理。 */
 export function connectProblem(error: unknown) {
   switch (codeOf(error)) {
+    case 'BGM_BINDING_CHANGED':
+      return bindingChanged;
+    case 'BGM_LINK_REQUIRED':
+      return '之前的绑定已经解除，请确认后重新绑定。';
     case 'FEATURE_DISABLED':
       return '本站暂时不能绑定 Bangumi 账号，可以先导入公开收藏。';
     case 'RATE_LIMITED':
@@ -95,11 +105,13 @@ export type Failure = {
   field?: boolean;
   /** 绑定状态可能变了，需要重新查 */
   recheck?: boolean;
+  /** 重查后发现绑定确实变了，改用这句 */
+  changed?: string;
   /** 下一步是重新授权，重试没有用 */
   rebind?: boolean;
   /** 服务端要求等待的秒数 */
   wait?: number;
-  /** 预览还有效，可以再次确认 */
+  /** 手上的预览还有效，可以再次确认 */
   keep?: boolean;
 };
 
@@ -113,6 +125,8 @@ export function previewFailure(error: unknown, authorized: boolean): Failure {
         field: true,
         message: `没有找到这个 Bangumi 用户。请检查用户名，或直接粘贴个人主页链接，例如 ${sourceExample}。`,
       };
+    case 'BGM_BINDING_CHANGED':
+      return { recheck: true, message: bindingChanged };
     case 'BGM_LINK_REQUIRED':
       return { recheck: true, message: '现在没有绑定 Bangumi 账号，请先绑定。' };
     case 'BGM_LINK_MISSING':
@@ -121,13 +135,17 @@ export function previewFailure(error: unknown, authorized: boolean): Failure {
         message: '没有找到绑定账号的收藏。请到 Bangumi 确认账号正常，或重新授权。',
       };
     case 'IMPORT_BUSY':
-      return { message: '上一次读取或导入还没结束。等它完成后，再重新预览。' };
+      return { keep: true, message: '上一次读取或导入还没结束。等它完成后，再重新预览。' };
     case 'IMPORT_PREVIEW_STALE':
-      return { message: '这份预览已经过期，请重新预览。' };
+      return {
+        recheck: authorized,
+        changed: bindingChanged,
+        message: '这份预览已经失效，请重新预览。',
+      };
     case 'BGM_THROTTLED':
       return { wait, message: 'Bangumi 暂时限制了读取，请等一会儿再重新预览。' };
     case 'IMPORT_CAPACITY':
-      return { wait, message: '现在导入的人比较多，请等一会儿再重新预览。' };
+      return { keep: true, wait, message: '现在导入的人比较多，请等一会儿再重新预览。' };
     case 'BGM_READ_NETWORK':
       return { message: '连不上 Bangumi，没有生成预览。请稍后重新预览。' };
     case 'BGM_READ_UPSTREAM':
@@ -145,8 +163,7 @@ export function previewFailure(error: unknown, authorized: boolean): Failure {
     case 'ACCOUNT_CHANGED':
       return { message: '登录状态有变化，请重新登录后再预览。' };
   }
-  if (authorized && revoked(error))
-    return { rebind: true, message: 'Bangumi 授权已经失效，请重新授权后再预览。' };
+  if (authorized && revoked(error)) return { rebind: true, message: reauthorize };
   // 旧版服务端不带细分错误码，按状态给出稳妥的说法。
   if (!authorized && status === 400) return { field: true, message: wrongSource };
   if (!authorized && status === 422)
@@ -157,11 +174,16 @@ export function previewFailure(error: unknown, authorized: boolean): Failure {
 }
 
 /** 确认导入失败。只有服务端明确拒绝时才说没有导入，其余一律当作结果未知。 */
-export function applyFailure(error: unknown): Failure {
+export function applyFailure(error: unknown, authorized: boolean): Failure {
   const status = statusOf(error),
     wait = waitOf(error);
   if (isApiCode(error, 'IMPORT_PREVIEW_STALE'))
-    return { message: '预览已经过期，或本地记录有变化，这次没有导入。请重新预览。' };
+    return {
+      recheck: authorized,
+      changed: notImported,
+      message: '预览已经过期，或本地记录有变化，这次没有导入。请重新预览。',
+    };
+  if (isApiCode(error, 'BGM_BINDING_CHANGED')) return { recheck: true, message: notImported };
   if (isApiCode(error, 'BGM_LINK_REQUIRED'))
     return { recheck: true, message: '现在没有绑定 Bangumi 账号，这次没有导入。请先绑定。' };
   if (isApiCode(error, 'IMPORT_BUSY'))
@@ -169,7 +191,7 @@ export function applyFailure(error: unknown): Failure {
   if (status === 429)
     return { keep: true, wait, message: '现在导入的人比较多，这次没有开始。请等一会儿再确认。' };
   if (revoked(error))
-    return { rebind: true, message: 'Bangumi 授权已经失效，这次没有导入。请重新授权后再预览。' };
+    return { rebind: true, message: 'Bangumi 授权已失效，这次没有导入。请重新授权后再预览。' };
   if (status === 409 && !codeOf(error))
     return { recheck: true, message: '绑定或收藏有变化，这次没有导入。请重新预览。' };
   if (isApiCode(error, 'VALIDATION_ERROR'))

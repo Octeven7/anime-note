@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isApiCode, useRemote } from '../lib/api';
-import { authorizeUrl, connectProblem } from '../lib/bangumi';
+import { authorizeUrl, bindingChanged, connectProblem } from '../lib/bangumi';
 import { useAccount, usePersonalScope } from './Account';
 import { ErrorNotice } from './common';
 import { Button } from './ui/button';
@@ -8,6 +8,8 @@ import { SettingsRow, SettingsSection, SwitchRow } from './SettingsSection';
 
 type ConnectionStatus = {
   enabled: boolean;
+  /** 每次授权成功都会换新，解绑后为 null。只留在页面内存里，不写进地址、本机存储或日志。 */
+  bindingVersion?: string | null;
   connection: {
     username: string;
     bangumiId: number;
@@ -32,11 +34,16 @@ export type BangumiLink = ReturnType<typeof useBangumiLink>;
 /**
  * 设置页的绑定状态。导入和账号绑定两段共用这一份，解绑后不会各显示各的。
  * 切换站内账号时由外层按 generation 重建。
+ *
+ * 会动到绑定的请求都带上用户点击时看到的那个版本。版本对不上就停下来重新查，
+ * 由用户看过当前账号后再点，这里任何一处都不拿新版本补发原来的操作。
  */
 export function useBangumiLink() {
   const { accountId, mode } = useAccount();
   const [data, setData] = useState<ConnectionStatus | null>(null);
   const [unknown, setUnknown] = useState(false);
+  /** 已经知道手上的状态过时，正在重查。 */
+  const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState<'connect' | 'unlink' | 'sync' | 'check' | null>(null);
   const [problem, setProblem] = useState<{ from: 'connect' | 'change'; message: string } | null>(
     null,
@@ -45,45 +52,70 @@ export function useBangumiLink() {
   const [finishing, setFinishing] = useState(false);
   const lock = useRef(false),
     alive = useRef(true),
-    turn = useRef(0);
+    turn = useRef(0),
+    latest = useRef<Promise<ConnectionStatus | null>>(Promise.resolve(null)),
+    current = useRef<string | null | undefined>(undefined),
+    explained = useRef(false);
 
-  const accept = useCallback((next: ConnectionStatus) => {
-    turn.current++;
+  const show = useCallback((next: ConnectionStatus) => {
+    current.current = next.bindingVersion ?? null;
     setData(next);
-    setUnknown(false);
+    // 服务端说已绑定却没给版本，就没法核对操作对象，按查不到处理。
+    setUnknown(!!next.connection && !next.bindingVersion);
+    setStale(false);
   }, []);
-  /** 重新查绑定状态。只采用最后一次请求的结果，读不到时保留已知状态。 */
-  const refresh = useCallback(async () => {
-    if (mode !== 'invite') return null;
+  /** 重新查绑定状态。只采用最后一次请求的结果，读不到时保留显示，但不能再据此操作。 */
+  const refresh = useCallback((): Promise<ConnectionStatus | null> => {
+    if (mode !== 'invite') return Promise.resolve(null);
     const mine = ++turn.current;
-    try {
-      const next = await api<ConnectionStatus>(path, { accountId });
-      if (mine !== turn.current) return null;
-      accept(next);
+    const work = (async () => {
+      let next: ConnectionStatus | null = null;
+      try {
+        next = await api<ConnectionStatus>(path, { accountId });
+      } catch {
+        // 下面统一处理。
+      }
+      if (!alive.current) return null;
+      // 途中又查了一次，以后一次为准。
+      if (mine !== turn.current) return latest.current;
+      if (next) show(next);
+      else {
+        setUnknown(true);
+        setStale(false);
+      }
       return next;
-    } catch {
-      if (mine === turn.current) setUnknown(true);
-      return null;
-    }
-  }, [accountId, mode, accept]);
+    })();
+    latest.current = work;
+    return work;
+  }, [accountId, mode, show]);
+  /** 操作被服务端拦下：先收起旧状态，再查。调用方自己说明原因。 */
+  const recheck = useCallback(() => {
+    explained.current = true;
+    setStale(true);
+    return refresh();
+  }, [refresh]);
+  // 只管到这次重查有结果为止，之后绑定再变，要重新说明。
+  useEffect(() => {
+    if (!stale) explained.current = false;
+  }, [stale]);
 
   useEffect(() => {
     alive.current = true;
     void refresh();
-    // 可能在别的标签页绑定或解绑过，回到这里时再查一次。
+    // 可能在别的标签页或设备上绑定、解绑过，回到这里时再查一次。
     const onFocus = () => void refresh();
     // 从授权页后退时，浏览器会原样恢复离开前的页面，要先解除等待。
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
       lock.current = false;
       setBusy(null);
+      setStale(true);
       void refresh();
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener('pageshow', onShow);
     return () => {
       alive.current = false;
-      turn.current++;
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pageshow', onShow);
     };
@@ -101,26 +133,39 @@ export function useBangumiLink() {
     lock.current = false;
     if (alive.current) setBusy(null);
   }
+  const trusted = !!data && !unknown && !stale;
+  // 用户眼前这份状态的版本。下面的操作都用它，不临时去查。
+  const seen = data?.bindingVersion ?? null;
 
   async function connect() {
-    if (!begin('connect')) return;
+    if (!trusted || !begin('connect')) return;
     try {
       const { url } = await api<{ url: string; reused?: boolean }>('/api/me/bangumi/connect', {
         method: 'POST',
-        body: {},
+        body: { bindingVersion: seen },
         accountId,
       });
       const destination = authorizeUrl(url);
-      // 已经离开这一页或换了账号，就不再跳走。
+      // 已经离开这一页、换了账号，或途中发现绑定变了，就不再跳走。
       if (!alive.current) return end();
+      if (current.current !== seen) {
+        end();
+        return setProblem({ from: 'connect', message: bindingChanged });
+      }
       // 跳转需要时间，按钮保持等待，直到页面真正离开。
       window.location.assign(destination);
     } catch (error) {
+      if (alive.current) {
+        if (isApiCode(error, 'BGM_AUTH_BUSY')) setFinishing(true);
+        else setProblem({ from: 'connect', message: connectProblem(error) });
+        if (
+          ['BGM_BINDING_CHANGED', 'BGM_LINK_REQUIRED', 'FEATURE_DISABLED'].some((code) =>
+            isApiCode(error, code),
+          )
+        )
+          await recheck();
+      }
       end();
-      if (!alive.current) return;
-      if (isApiCode(error, 'BGM_AUTH_BUSY')) return setFinishing(true);
-      if (isApiCode(error, 'FEATURE_DISABLED')) void refresh();
-      setProblem({ from: 'connect', message: connectProblem(error) });
     }
   }
   /** 授权正在完成时，由用户主动查一次结果。 */
@@ -131,31 +176,37 @@ export function useBangumiLink() {
     end();
   }
   async function change(action: 'unlink' | 'sync', settings = {}) {
-    if (!begin(action)) return false;
+    if (!trusted || !begin(action)) return;
     try {
       const next = await api<ConnectionStatus>(path, {
         method: action === 'unlink' ? 'DELETE' : 'PUT',
-        body: action === 'unlink' ? {} : settings,
+        body: { ...settings, bindingVersion: seen },
         accountId,
       });
-      if (alive.current) accept(next);
-      return true;
-    } catch {
-      if (!alive.current) return false;
+      if (!alive.current) return;
+      // 回应可能来得很晚，这期间又换了绑定，所以只用来先收起旧内容，最后以重查为准。
+      if (current.current === seen) show(next);
+      await refresh();
+    } catch (error) {
+      if (!alive.current) return;
+      const changed = isApiCode(error, 'BGM_BINDING_CHANGED');
+      const unbound = isApiCode(error, 'BGM_LINK_REQUIRED');
+      if (changed) setProblem({ from: 'change', message: bindingChanged });
       // 请求可能已经生效，只是回应没收到，所以先查实际状态再说话。
-      const now = await refresh();
-      if (action === 'unlink' && now && !now.connection) return true;
-      if (alive.current)
-        setProblem({
-          from: 'change',
-          message:
-            action === 'sync'
+      const now = await (changed || unbound ? recheck() : refresh());
+      if (!alive.current || changed) return;
+      if (action === 'unlink' && now && !now.connection) return;
+      setProblem({
+        from: 'change',
+        message:
+          now && (now.bindingVersion ?? null) !== seen
+            ? bindingChanged
+            : action === 'sync'
               ? '没有确认同步设置是否保存，请看开关现在的状态，需要时再改一次。'
               : now
                 ? '没有解除成功，请再试一次。'
                 : '还不能确认有没有解除绑定，请检查网络后再试。',
-        });
-      return false;
+      });
     } finally {
       end();
     }
@@ -165,16 +216,28 @@ export function useBangumiLink() {
     checking: mode === 'invite' && !data && !unknown,
     enabled: !!data?.enabled,
     connection: data?.connection ?? null,
+    /** 界面上这份绑定的版本，没绑定时为 null */
+    version: seen,
+    /** 迟到的响应用它核对，读到的是此刻最新一次查询的版本 */
+    isCurrent: (version: string | null) => current.current === version,
     known: !!data,
+    /** 这次绑定变化是用户操作被拦下时查出来的，操作旁边已经有说明 */
+    isExplained: () => explained.current,
+    /** 状态是确认过的，可以据此操作 */
+    trusted,
+    stale,
     unknown,
     local: mode === 'local',
     busy,
     problem,
     finishing,
     refresh,
+    recheck,
     connect,
     check,
     change,
+    /** 用户已经去做别的了，之前的操作提示不再留着 */
+    dismiss: () => setProblem(null),
   };
 }
 
@@ -214,7 +277,7 @@ export function ConnectButton({
         type="button"
         variant={small ? 'outline' : 'default'}
         className={small ? 'small' : ''}
-        disabled={disabled || !!link.busy}
+        disabled={disabled || !!link.busy || (!link.finishing && !link.trusted)}
         onClick={() => void (link.finishing ? link.check() : link.connect())}
       >
         {link.finishing
@@ -254,14 +317,14 @@ export function BangumiConnection({
         connection.syncRating && '评分',
       ].filter(Boolean)
     : [];
-  const busy = locked || !!link.busy;
+  const busy = locked || !!link.busy || !link.trusted;
   return (
     <SettingsSection title="账号绑定">
       <SettingsRow
         title={connection ? `已绑定 @${connection.username}` : '还没有绑定'}
         hint={
           connection
-            ? on.length > 0 && '重新授权会关掉已打开的同步，需要再打开。'
+            ? on.length > 0 && '重新授权同一账号会保留同步设置。换账号或解绑后，需要重新打开。'
             : '绑定后可以导入私密收藏，也可以选择把记录同步到 Bangumi。'
         }
       >
@@ -299,7 +362,11 @@ export function BangumiConnection({
           <SwitchRow
             id="bangumi-sync-collection"
             title="同步收藏状态到 Bangumi"
-            hint="打分或发送总评时，未收藏的作品会自动加入私密收藏。"
+            hint={
+              connection.syncWatched
+                ? '打分、发送总评或同步已看进度时，未收藏的作品会自动加入私密收藏。'
+                : '打分或发送总评时，未收藏的作品会自动加入私密收藏。'
+            }
             checked={connection.syncCollection}
             disabled={busy}
             onChange={(syncCollection) => void link.change('sync', { syncCollection })}
@@ -307,7 +374,11 @@ export function BangumiConnection({
           <SwitchRow
             id="bangumi-sync-watched"
             title="标记已看或记录单集观感时，同步到 Bangumi"
-            hint="只对已在 Bangumi 收藏的作品生效。"
+            hint={
+              connection.syncCollection
+                ? '未收藏的作品可能先加入 Bangumi 私密收藏，再同步观看进度。'
+                : '只同步已经在 Bangumi 收藏的作品。'
+            }
             checked={connection.syncWatched}
             disabled={busy}
             onChange={(syncWatched) => void link.change('sync', { syncWatched })}

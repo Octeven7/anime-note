@@ -4,7 +4,7 @@ import { api } from './lib/api';
 import { Button } from './components/ui/button';
 import { BangumiAuthOverview } from './components/BangumiAuthOverview';
 import {
-  bangumiAuthLabels,
+  bangumiAuthDetail,
   bangumiErrorLabels,
   type BangumiAuthStats,
 } from './lib/bangumiAuthStats';
@@ -127,8 +127,8 @@ function events(rows: Entry[]) {
           {row.action}
           {row.times > 1 && <b className="ops-count"> ×{row.times}</b>}
           {row.items != null && <small>{row.items} 条记录</small>}
-          {row.code && bangumiAuthLabels.has(row.code) && (
-            <small>{bangumiAuthLabels.get(row.code)}</small>
+          {bangumiAuthDetail(row.action, row.code) && (
+            <small>{bangumiAuthDetail(row.action, row.code)}</small>
           )}
         </span>
         <b>

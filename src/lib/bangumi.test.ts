@@ -3,6 +3,7 @@ import { ApiError } from './api';
 import {
   applyFailure,
   authorizeUrl,
+  bindingChanged,
   connectProblem,
   previewFailure,
   readAuthReturn,
@@ -148,16 +149,46 @@ describe('失败提示', () => {
       [500, undefined],
       [401, 'AUTH_REQUIRED'],
     ] as const) {
-      const result = applyFailure(error(status, code));
+      const result = applyFailure(error(status, code), true);
       expect(result.message).toContain('还不能确认');
       expect(result.message).not.toContain('没有导入');
       expect(result.keep).toBeUndefined();
     }
-    expect(applyFailure(error(409, 'IMPORT_BUSY')).keep).toBe(true);
-    expect(applyFailure(error(429, 'IMPORT_CAPACITY', 15))).toMatchObject({ keep: true, wait: 15 });
-    expect(applyFailure(error(409, 'IMPORT_PREVIEW_STALE')).keep).toBeUndefined();
-    expect(applyFailure(error(409)).recheck).toBe(true);
-    expect(applyFailure(new Error('x')).message).toContain('还不能确认');
+    expect(applyFailure(error(409, 'IMPORT_BUSY'), true).keep).toBe(true);
+    expect(applyFailure(error(429, 'IMPORT_CAPACITY', 15), true)).toMatchObject({
+      keep: true,
+      wait: 15,
+    });
+    expect(applyFailure(error(409, 'IMPORT_PREVIEW_STALE'), true).keep).toBeUndefined();
+    expect(applyFailure(error(409), true).recheck).toBe(true);
+    expect(applyFailure(new Error('x'), true).message).toContain('还不能确认');
+  });
+  it('绑定变化在每个入口都先重查，不留旧预览，也不说成要重新授权', () => {
+    const changed = error(409, 'BGM_BINDING_CHANGED');
+    for (const result of [previewFailure(changed, true), applyFailure(changed, true)]) {
+      expect(result.message).toContain('Bangumi 绑定信息已变化');
+      expect(result).toMatchObject({ recheck: true });
+      expect(result.keep).toBeUndefined();
+      expect(result.rebind).toBeUndefined();
+    }
+    expect(connectProblem(changed)).toBe(bindingChanged);
+    expect(connectProblem(error(409, 'BGM_LINK_REQUIRED'))).toContain('已经解除');
+  });
+  it('授权失效只引导重新授权，不当成站内登录失效', () => {
+    const expired = error(401, 'BGM_REAUTH_REQUIRED');
+    for (const result of [previewFailure(expired, true), applyFailure(expired, true)]) {
+      expect(result.rebind).toBe(true);
+      expect(result.message).toContain('Bangumi 授权已失效');
+      expect(result.recheck).toBeUndefined();
+    }
+  });
+  it('私密预览失效时重查绑定，公开的不用；任务繁忙时保留原预览', () => {
+    const stale = error(409, 'IMPORT_PREVIEW_STALE');
+    expect(applyFailure(stale, true).recheck).toBe(true);
+    expect(applyFailure(stale, false).recheck).toBe(false);
+    const busy = previewFailure(error(409, 'IMPORT_BUSY'), true);
+    expect(busy).toMatchObject({ keep: true });
+    expect(busy.rebind ?? busy.recheck).toBeUndefined();
   });
   it('发起绑定失败时不带请求细节', () => {
     for (const code of ['FEATURE_DISABLED', 'RATE_LIMITED', 'TIMEOUT', 'AUTH_REQUIRED', undefined])

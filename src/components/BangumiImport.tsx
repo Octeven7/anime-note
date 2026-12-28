@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEven
 import { api } from '../lib/api';
 import {
   applyFailure,
+  bindingChanged,
   previewFailure,
   sourceExample,
   sourceHopeless,
@@ -59,9 +60,15 @@ type PreviewRow = {
     }
   > | null;
 };
-type Preview = { token: string; username: string; authorized: boolean; rows: PreviewRow[] };
-/** owner 记下读取时绑定的是哪个 Bangumi 账号，绑定一变，这份预览就不能再用。 */
-type OwnedPreview = Preview & { owner: number | null };
+type Preview = {
+  token: string;
+  username: string;
+  authorized: boolean;
+  bindingVersion?: string;
+  rows: PreviewRow[];
+};
+/** version 是读取私密收藏时的绑定版本，绑定一变就作废，换回同一个账号也一样。公开收藏为 null。 */
+type OwnedPreview = Preview & { version: string | null };
 type ImportResult = {
   changed: number;
   collections: number;
@@ -75,6 +82,7 @@ type ImportResult = {
   exactUnmatched: number;
   exactFailed: { bangumiId: number; title: string }[];
 };
+type OwnedResult = ImportResult & { version: string | null };
 type Source = 'public' | 'account';
 const pageSize = 15;
 const hasConflict = (row: PreviewRow) =>
@@ -117,7 +125,13 @@ export function BangumiSettings({
         onApplying={setApplying}
         onChanged={onChanged}
       />
-      <BangumiConnection link={link} connectShown={connectShown} locked={applying} />
+      {/* 绑定一变就换成新的按钮。按下时还是旧账号、松开时已经换绑，这一下不会算到新账号上。 */}
+      <BangumiConnection
+        key={link.version}
+        link={link}
+        connectShown={connectShown}
+        locked={applying}
+      />
     </>
   );
 }
@@ -139,7 +153,7 @@ function ReturnNotice({
         正在确认绑定结果…
       </p>
     );
-  if (!link.known) return null;
+  if (!link.trusted) return null;
   if (connection)
     return (
       <p className="inline-notice" role="status">
@@ -180,13 +194,17 @@ function BangumiImport({
 }) {
   const { accountId } = useAccount();
   const { connection } = link;
-  const owner = connection?.bangumiId ?? null;
+  const { version } = link;
   const [choice, setChoice] = useState<Source | null>(null);
   const [username, setUsername] = useState('');
   const [fieldError, setFieldError] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
   const [stored, setPreview] = useState<OwnedPreview | null>(null);
-  const [result, setResult] = useState<ImportResult | null>(null);
+  const [imported, setResult] = useState<OwnedResult | null>(null);
+  /** 绑定在别处变了，或换绑前的导入刚处理完，用一句话说明。 */
+  const [notice, setNotice] = useState('');
+  /** 这次读取只要哪些作品的进度，失败后重试时沿用 */
+  const [wanted, setWanted] = useState<number[]>([]);
   const [overwrite, setOverwrite] = useState<Partial<Record<Field, boolean>>>({});
   const [approximate, setApproximate] = useState(false);
   const [exact, setExact] = useState(false);
@@ -211,9 +229,17 @@ function BangumiImport({
   const source: Source = !link.enabled
     ? 'public'
     : (choice ?? (connection || failedReturn ? 'account' : 'public'));
-  // 绑定一变，旧账号的预览当场就不再显示，不等清理动作。
+  // 私密预览只有在绑定确认过、版本也对得上时才显示，确认按钮随它一起出现。重新读取时先收起。
   const preview =
-    stored && (!stored.authorized || !link.known || stored.owner === owner) ? stored : null;
+    stored &&
+    busy !== 'preview' &&
+    (!stored.authorized || (link.trusted && stored.version === version))
+      ? stored
+      : null;
+  const result =
+    imported && busy !== 'preview' && (!imported.version || imported.version === version)
+      ? imported
+      : null;
   const connectShown = source === 'account' && (!connection || !!failure?.rebind);
 
   // 另一段的绑定按钮要在同一帧里让位，不能先出现两个。
@@ -241,34 +267,70 @@ function BangumiImport({
     setBusy(null);
     setPreview(null);
     setResult(null);
+    setWanted([]);
+    resetOptions(false);
     setFieldError('');
+    setNotice('');
     if (!keepFailure) setFailure(null);
   }
-  // 绑定、解绑或换绑后，原账号的预览、选项和提交资格一起作废。公开收藏不受影响。
-  const lastOwner = useRef<number | null | undefined>(undefined);
+  function resetOptions(authorized: boolean, episodes: number[] = []) {
+    setOverwrite({});
+    setApproximate(false);
+    setExact(authorized);
+    setOverwriteProgress(false);
+    setEpisodeSubjects(episodes);
+    setFilter('all');
+    setPage(1);
+  }
+  // 绑定版本一变，原来的私密预览、选项、结果和提交资格一起作废。公开收藏不受影响。
+  const last = useRef<{ version: string | null; id: number | undefined } | null>(null);
   useEffect(() => {
     if (!link.known) return;
-    const before = lastOwner.current;
-    lastOwner.current = owner;
-    if (before === undefined || before === owner) return;
+    const before = last.current;
+    last.current = { version, id: connection?.bangumiId };
+    if (!before || before.version === version) return;
     // 授权回来的提示说的是之前的状态，绑定再变就不适用了。
     onReturnSeen();
+    // 已经提交的导入等它自己的结果，不当作没发生。
     if (working.current === 'apply') return;
-    if (source === 'account' || stored?.authorized) clear(!!failure?.recheck);
+    const explained = link.isExplained();
+    const told = explained || link.busy === 'unlink';
+    if (!explained) link.dismiss();
+    const lost =
+      !!stored?.authorized ||
+      !!imported?.version ||
+      (working.current === 'preview' && source === 'account');
+    if (source === 'account' || stored?.authorized) clear(explained);
+    if (explained && failure?.changed) setFailure({ ...failure, message: failure.changed });
     // 解绑后不停在原账号的导入入口上，除非用户正要用它。
-    if (owner === null && !failure?.recheck) setChoice(null);
-  }, [link.known, owner]);
+    if (version === null && !explained) setChoice(null);
+    if (told || !before.version || (before.id === connection?.bangumiId && !lost)) return;
+    setNotice(
+      !connection
+        ? 'Bangumi 绑定已经在别处解除。'
+        : before.id === connection.bangumiId
+          ? 'Bangumi 绑定信息已变化，之前的预览已经作废，请重新预览。'
+          : `Bangumi 绑定信息已变化，现在绑定的是 @${connection.username}。请确认后重新操作。`,
+    );
+  }, [link.known, version]);
+  // 用户开始改绑定后，上面的说明就过去了。
+  useEffect(() => {
+    if (link.busy) setNotice('');
+    // 自己要解绑，在途的私密读取先撤掉。服务端也会中止它，但那个回应不该被当成别处换绑。
+    if (link.busy === 'unlink' && working.current === 'preview' && source === 'account') clear();
+  }, [link.busy]);
 
   // 读取时按钮不可点，键盘焦点会丢。结束后交给下一步要看的地方。
   useEffect(() => {
-    if (busy || !settled.current) return;
+    if (busy || link.stale || !settled.current) return;
     settled.current = false;
+    const confirm = outcome.current?.querySelector<HTMLElement>('.bgm-confirm');
     if (fieldError) input.current?.focus();
-    else if (failure?.keep) outcome.current?.querySelector<HTMLElement>('.bgm-confirm')?.focus();
-    else if (outcome.current) outcome.current.querySelector('h3')?.focus();
+    else if (failure?.keep && confirm) confirm.focus();
+    else if (outcome.current && !failure) outcome.current.querySelector('h3')?.focus();
     else if (!document.activeElement || document.activeElement === document.body)
       action.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
-  }, [busy]);
+  }, [busy, link.stale]);
   // 从新手引导或授权页过来时，直接停在这一步的操作上。
   const arrived = useRef(!(focusImport || returned));
   useEffect(() => {
@@ -304,33 +366,51 @@ function BangumiImport({
       }
     }
     const authorized = from === 'account';
-    clear();
-    const mine = run.current,
+    // 用户点击时看到的绑定版本。对不上就由服务端拒绝，不在这里换成新的。
+    if (authorized && (!link.trusted || !version)) return;
+    const sent = authorized ? version : null;
+    const mine = ++run.current,
       controller = new AbortController();
     working.current = 'preview';
     reading.current = controller;
     setBusy('preview');
     setChoice(from);
-    setOverwrite({});
-    setApproximate(false);
-    setExact(authorized);
-    setOverwriteProgress(false);
-    setEpisodeSubjects(episodes);
-    setFilter('all');
-    setPage(1);
+    setFieldError('');
+    setFailure(null);
+    setNotice('');
+    setWanted(episodes);
+    link.dismiss();
     onReturnSeen();
     try {
       const next = await api<Preview>('/api/me/import/bangumi/preview', {
         method: 'POST',
         accountId,
         signal: controller.signal,
-        body: authorized ? { authorized: true } : { username: username.trim() },
+        body: authorized
+          ? { authorized: true, bindingVersion: sent }
+          : { username: username.trim() },
       });
       if (mine !== run.current) return;
-      setPreview({ ...next, owner: authorized ? owner : null });
+      if (
+        authorized &&
+        (!next.authorized || next.bindingVersion !== sent || !link.isCurrent(sent))
+      ) {
+        setPreview(null);
+        setResult(null);
+        fail({ recheck: true, message: bindingChanged }, from);
+      } else {
+        setPreview({ ...next, version: sent });
+        setResult(null);
+        resetOptions(authorized, episodes);
+      }
     } catch (error) {
       if (mine !== run.current) return;
       const problem = previewFailure(error, authorized);
+      // 服务端还没开始读时，手上原来的预览仍然有效，照原样放回去。
+      if (!problem.keep) {
+        setPreview(null);
+        setResult(null);
+      }
       if (problem.field) setFieldError(problem.message);
       else fail(problem, from);
     }
@@ -341,16 +421,20 @@ function BangumiImport({
 
   async function apply(plan: OwnedPreview) {
     if (working.current || waiting) return;
+    if (plan.authorized && (!link.trusted || plan.version !== version)) return;
     const mine = ++run.current;
     working.current = 'apply';
     setBusy('apply');
     setFailure(null);
+    setNotice('');
+    link.dismiss();
     try {
       const response = await api<ImportResult>('/api/me/import/bangumi/apply', {
         method: 'POST',
         accountId,
         body: {
           token: plan.token,
+          ...(plan.authorized ? { bindingVersion: plan.version } : {}),
           overwrite,
           approximate,
           exact,
@@ -361,10 +445,13 @@ function BangumiImport({
       });
       onChanged();
       if (mine !== run.current) return;
-      setResult(response);
       setPreview(null);
+      // 导入已经写完，但绑定在途中变了。只说结果，不再列出原账号的内容。
+      if (plan.authorized && !link.isCurrent(plan.version))
+        setNotice(`绑定变化前确认的导入已经完成，更新了 ${response.changed} 部作品。`);
+      else setResult({ ...response, version: plan.version });
     } catch (error) {
-      const problem = applyFailure(error);
+      const problem = applyFailure(error, plan.authorized);
       if (mine !== run.current) return;
       // 除了服务端明确没有开始的情况，这份预览都不能再提交一次。
       if (!problem.keep) {
@@ -382,11 +469,11 @@ function BangumiImport({
     if (problem.wait) setWaitUntil(Date.now() + problem.wait * 1000);
     if (problem.recheck) {
       setChoice(from);
-      void link.refresh();
+      void link.recheck();
     }
   }
 
-  const retrying = !!(failure || preview || result);
+  const retrying = !!(failure || stored || imported);
   const readLabel = (first: string) =>
     busy === 'preview'
       ? '正在读取收藏…'
@@ -414,10 +501,17 @@ function BangumiImport({
           }}
         />
       )}
+      {notice && (
+        <p className="inline-notice" role="status">
+          {notice}
+        </p>
+      )}
       {link.unknown && (
         <ErrorNotice
           message={
-            link.known ? '暂时查不到最新的绑定状态。' : '暂时查不到绑定状态，公开收藏可以照常导入。'
+            link.known
+              ? '暂时查不到最新的绑定状态。确认之前，不能修改绑定或导入私密收藏。'
+              : '暂时查不到绑定状态，公开收藏可以照常导入。'
           }
           retry={() => void link.refresh()}
         />
@@ -502,13 +596,13 @@ function BangumiImport({
             </Button>
           </form>
         ) : connection ? (
-          <div className="bgm-actions">
+          <div className="bgm-actions" key={version}>
             {failure?.rebind && <ConnectButton link={link} label="重新授权" />}
             <Button
               type="button"
               variant={failure?.rebind ? 'outline' : readVariant}
-              disabled={!!busy || !!waiting || !!link.busy}
-              onClick={() => void read('account', failure ? episodeSubjects : [])}
+              disabled={!!busy || !!waiting || !!link.busy || !link.trusted}
+              onClick={() => void read('account', failure ? wanted : [])}
             >
               {readLabel('预览我的收藏')}
             </Button>
@@ -521,6 +615,11 @@ function BangumiImport({
         )}
       </div>
       {connectShown && <ConnectNote link={link} />}
+      {busy === 'apply' && !preview && (
+        <p className="bgm-reading" role="status">
+          绑定变化前确认的导入还在处理，请稍候。
+        </p>
+      )}
       <p className={busy === 'preview' ? 'bgm-reading' : 'sr-only'} role="status">
         {busy === 'preview' &&
           (slow ? '仍在读取收藏，请稍候。' : '正在读取 Bangumi 收藏，收藏较多时可能需要一些时间。')}
@@ -541,7 +640,7 @@ function BangumiImport({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={!!busy || !!waiting}
+                  disabled={!!busy || !!waiting || !!link.busy || !link.trusted}
                   onClick={() =>
                     void read(
                       'account',

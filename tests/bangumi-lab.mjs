@@ -12,12 +12,26 @@ export function fakeBangumi() {
     privateReads: 0,
     episodeFailures: new Set(),
     exchangeFails: false,
-    /** 收藏接口返回前先等它 */
+    /** 令牌被撤销，或续期被拒 */
+    revoked: false,
+    renewFails: false,
+    /** 按 Bangumi 用户名分开的私密收藏，没有写的用 privateItems */
+    shelves: {},
+    /** 每次读私密收藏的用户名 */
+    reads: [],
+    /** 收藏接口返回前先等它。后两个只拦私密收藏和逐集进度 */
     gate: null,
+    privateGate: null,
+    episodeGate: null,
   };
   const page = (all, offset) => ({ total: all.length, data: all.slice(offset, offset + 50) });
-  const fetchImpl = async (target) => {
+  const fetchImpl = async (target, options = {}) => {
     const url = new URL(target);
+    const renewing = String(options.body).includes('grant_type=refresh_token');
+    if (url.pathname === '/oauth/access_token' && renewing && site.renewFails)
+      return Response.json({ error: 'private-upstream-detail' }, { status: 400 });
+    if (url.pathname !== '/oauth/access_token' && url.pathname !== '/v0/me' && site.revoked)
+      return Response.json({ error: 'private-upstream-detail' }, { status: 401 });
     if (url.pathname === '/oauth/access_token')
       return site.exchangeFails
         ? Response.json({ error: 'private-upstream-detail' }, { status: 500 })
@@ -30,6 +44,7 @@ export function fakeBangumi() {
     const episodes = url.pathname.match(/^\/v0\/users\/-\/collections\/(\d+)\/episodes$/);
     if (episodes) {
       const id = Number(episodes[1]);
+      await site.episodeGate;
       if (site.episodeFailures.has(id)) return Response.json({}, { status: 500 });
       return Response.json({
         total: 2,
@@ -38,8 +53,11 @@ export function fakeBangumi() {
     }
     if (/^\/v0\/users\/[^/]+\/collections$/.test(url.pathname)) {
       site.privateReads++;
+      const name = decodeURIComponent(url.pathname.split('/')[3]);
+      site.reads.push(name);
+      const all = [...site.items, ...(site.shelves[name] ?? site.privateItems)];
       await site.gate;
-      const all = [...site.items, ...site.privateItems];
+      await site.privateGate;
       return Response.json(page(all, Number(url.searchParams.get('offset'))));
     }
     return Response.json({}, { status: 404 });
@@ -130,17 +148,46 @@ export async function bangumiLab(t, browser, bundle, invite = true) {
   });
   const count = (path, method = 'POST') =>
     calls.filter((x) => x.path === path && x.method === method).length;
-  /** 走真实接口完成绑定，不经过界面。 */
-  async function bind(userId, query = 'code=synthetic') {
+  /** 走真实接口完成绑定，不经过界面。版本由这次登录自己查。 */
+  async function bind(userId, query = 'code=synthetic', request = page.context().request) {
     const headers = { Origin: origin, 'X-Expected-User-Id': userId };
-    const request = page.context().request;
-    const started = await request.post(origin + '/api/me/bangumi/connect', { headers, data: {} });
+    const now = await (await request.get(origin + LINK, { headers })).json();
+    const started = await request.post(origin + CONNECT, {
+      headers,
+      data: { bindingVersion: now.bindingVersion },
+    });
     const state = new URL((await started.json()).url).searchParams.get('state');
     const back = await request.get(
       origin + '/api/integrations/bangumi/oauth/callback?state=' + state + '&' + query,
       { maxRedirects: 0 },
     );
     return back.headers().location;
+  }
+  /** 另一台设备：独立的浏览器上下文，用同一个站内账号单独登录。 */
+  async function device(userId, username) {
+    const other = await browser.newContext();
+    t.after(() => other.close());
+    const login = await other.request.post(origin + '/api/auth/login', {
+      headers: { Origin: origin },
+      data: { username, password: lab.password },
+    });
+    if (!login.ok()) throw Error('第二台设备登录失败 ' + login.status());
+    const headers = { Origin: origin, 'X-Expected-User-Id': userId };
+    return {
+      async bind(account) {
+        if (account) fake.site.account = account;
+        const back = await bind(userId, 'code=synthetic', other.request);
+        if (!back.endsWith('bangumi=connected')) throw Error('第二台设备绑定失败');
+      },
+      async unlink() {
+        const now = await (await other.request.get(origin + LINK, { headers })).json();
+        const gone = await other.request.delete(origin + LINK, {
+          headers,
+          data: { bindingVersion: now.bindingVersion },
+        });
+        if (!gone.ok()) throw Error('第二台设备解绑失败');
+      },
+    };
   }
   /** 合成的授权页。answer 为 null 时停在授权页，否则带着结果跳回本站。 */
   async function consent(answer) {
@@ -161,8 +208,18 @@ export async function bangumiLab(t, browser, bundle, invite = true) {
     });
     return visits;
   }
+  /** 页面自己最近一次查到的绑定版本，也就是界面正在显示的那份。 */
+  let shown = Promise.resolve(null);
+  page.on('response', (res) => {
+    if (res.url() === origin + LINK && res.request().method() === 'GET' && res.ok())
+      shown = res.json().then(
+        (x) => x.bindingVersion,
+        () => null, // 页面已经离开，读不到就算了
+      );
+  });
+  const version = () => shown;
   const open = (hash = '#/settings/bangumi') => page.goto(origin + '/' + hash);
-  return { ...lab, ...fake, page, calls, count, bind, consent, open };
+  return { ...lab, ...fake, page, calls, count, bind, device, consent, open, version };
 }
 
 export const PREVIEW = '/api/me/import/bangumi/preview',
@@ -198,7 +255,8 @@ export function suite() {
     const user = await lab.signIn('import_user');
     if (!(await lab.bind(user)).endsWith('bangumi=connected')) throw Error('隔离测试绑定失败');
     lab.calls.length = 0;
-    return { ...lab, user };
+    const phone = await lab.device(user, 'import_user');
+    return { ...lab, user, phone };
   }
   async function boundOpen(t, ids) {
     const lab = await bound(t, ids);

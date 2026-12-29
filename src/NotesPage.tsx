@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
 import { Button } from './components/ui/button';
-import { Empty, ErrorNotice, Skeleton, Poster, PosterGridSkeleton } from './components/common';
+import {
+  Empty,
+  ErrorNotice,
+  Feel,
+  Skeleton,
+  Poster,
+  PosterGridSkeleton,
+} from './components/common';
 import { NoteCard } from './components/NoteCard';
 import type { Page, Subject, Note } from './types';
 import { noteTitle } from './lib/noteTitle';
@@ -11,35 +18,145 @@ import { QuickRecordDialog } from './components/QuickRecord';
 import { Onboarding } from './components/Onboarding';
 import { usePlaceholder, useReflow } from './motion/hooks';
 
+function NoteSearch({
+  value,
+  active,
+  onChange,
+  onSearch,
+}: {
+  value: string;
+  /** 正在生效的搜索词，有它才显示清除按钮 */
+  active: string;
+  onChange: (value: string) => void;
+  onSearch: (value: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <form
+      className="note-search"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSearch(value.trim());
+      }}
+    >
+      <div className="search-box">
+        <label>
+          <Search size={17} />
+          <input
+            ref={input}
+            aria-label="搜索笔记正文"
+            placeholder="搜索标题、正文与名场面……"
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        </label>
+        {active && (
+          <button
+            type="button"
+            className="search-clear"
+            aria-label="清除搜索"
+            onClick={() => {
+              onChange('');
+              onSearch('');
+              input.current?.focus();
+            }}
+          >
+            <X size={17} />
+          </button>
+        )}
+      </div>
+      <Button variant="outline" type="submit">
+        检索
+      </Button>
+    </form>
+  );
+}
+
+/** 给请求的发出和到达排先后，只比大小 */
+let clock = 0;
+/** 目录里的话数和番名。更正它们不会改笔记版本 */
+const listing = (note: Note) => `${note.episode?.sort} ${note.subjectTitle}`;
+
+/**
+ * 同一条笔记会从列表和详情两处读到，到达先后不定。留下最新的一份，收起后也用它。
+ * - 版本不同：版本高的一定读得更晚，目录信息也不会更旧。
+ * - 版本相同：笔记内容一样，只有目录信息可能不同。某个话数或番名在请求发出之后才被换下，
+ *   这个请求又把它带回来，那就是旧的。
+ */
+function useNewest() {
+  const newest = useRef<Note | null>(null);
+  /** 被换下的目录信息，和换下的时间 */
+  const replaced = useRef(new Map<string, number>());
+  const keep = (next: Note, asked: number) => {
+    const now = newest.current;
+    if (now && next.version < now.version) return;
+    if (now?.version === next.version && (replaced.current.get(listing(next)) ?? 0) > asked) return;
+    if (now && listing(now) !== listing(next)) replaced.current.set(listing(now), ++clock);
+    newest.current = next;
+  };
+  return [newest, keep] as const;
+}
+
 function NoteIndexRow({
   note,
+  asked,
   revision,
   onChanged,
   onEdit,
   onDeleted,
 }: {
   note: Note;
+  /** 这份列表的请求是什么时候发出的 */
+  asked: number;
   revision: number;
   onChanged: () => void;
   onEdit: (note: Note) => void;
   onDeleted?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [newest, keep] = useNewest();
+  keep(note, asked);
   const full = useRemote<Note | null>(
     `${note.id}:${open}:${revision}`,
-    (signal, ctx) =>
-      open
-        ? api(`/api/me/notes/${note.id}`, { signal, accountId: ctx.accountId })
-        : Promise.resolve(null),
+    async (signal, ctx) => {
+      if (!open) return null;
+      const read = async () => {
+        const asked = ++clock;
+        const got = await api<Note>(`/api/me/notes/${note.id}`, {
+          signal,
+          accountId: ctx.accountId,
+        });
+        keep(got, asked);
+        return got;
+      };
+      const got = await read();
+      // 等待期间列表已带来更新的版本，手上这份过期了，再读一次
+      return got.version < newest.current!.version ? read() : got;
+    },
     usePersonalScope(),
   );
+  // 展开着的时候列表带来更新的版本，正文也要跟上
+  useEffect(() => {
+    if (full.data && !full.loading && full.data.version < note.version) full.reload();
+  }, [note.version]);
+  // 话数、观感和标题取自同一份记录，也不会比已经显示的正文更新
+  const reading = open && !full.loading ? full.data : null;
+  const latest = newest.current!;
+  const shown = reading && reading.version < latest.version ? reading : latest;
+  // 卡片用完整的详情，只有番名和章节跟着行上走，导出才和看到的一致。
+  // 不能直接给 shown：它可能来自列表，没有正文和名场面
+  const card =
+    reading && reading.version === shown.version
+      ? { ...reading, subjectTitle: shown.subjectTitle, episode: shown.episode }
+      : reading;
   return (
     <details className="note-index-row" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
         <span className="note-episode-label">
-          {note.scope === 'overall' ? '总评' : `第 ${note.episode?.sort ?? '?'} 话`}
+          {shown.scope === 'overall' ? '总评' : `第 ${shown.episode?.sort ?? '?'} 话`}
         </span>
-        <span>{noteTitle(note)}</span>
+        <Feel value={shown.draft.feeling} />
+        <span className="note-index-title">{noteTitle(shown)}</span>
       </summary>
       {open &&
         (full.loading ? (
@@ -47,11 +164,11 @@ function NoteIndexRow({
         ) : full.error ? (
           <ErrorNotice message={full.error} retry={full.reload} />
         ) : (
-          full.data && (
+          card && (
             <NoteCard
               hideTitle
               sceneImages
-              note={full.data}
+              note={card}
               onEdit={onEdit}
               onChanged={onChanged}
               onDeleted={onDeleted}
@@ -72,6 +189,7 @@ export function NoteList({
   meaningfulOnly = true,
   compact = false,
   searchable = true,
+  initialQuery = '',
 }: {
   subjectId?: string;
   episodeId?: string;
@@ -83,9 +201,11 @@ export function NoteList({
   meaningfulOnly?: boolean;
   compact?: boolean;
   searchable?: boolean;
+  /** 从番剧列表搜进来时，沿用那边的搜索词 */
+  initialQuery?: string;
 }) {
-  const [q, setQ] = useState(''),
-    [active, setActive] = useState(''),
+  const [q, setQ] = useState(initialQuery),
+    [active, setActive] = useState(initialQuery),
     [page, setPage] = useState(1);
   const params = new URLSearchParams({ page: String(page), limit: '20' });
   if (subjectId) params.set('subjectId', subjectId);
@@ -94,9 +214,16 @@ export function NoteList({
   if (active) params.set('q', active);
   if (meaningfulOnly) params.set('meaningful', 'true');
   if (compact) params.set('view', 'index');
-  const result = useRemote<Page<Note>>(
+  const result = useRemote<Page<Note> & { asked: number }>(
     `${params}:${revision}`,
-    (signal, ctx) => api(`/api/me/notes?${params}`, { signal, accountId: ctx.accountId }),
+    async (signal, ctx) => {
+      const asked = ++clock;
+      const page = await api<Page<Note>>(`/api/me/notes?${params}`, {
+        signal,
+        accountId: ctx.accountId,
+      });
+      return { ...page, asked };
+    },
     usePersonalScope(),
   );
   const waiting = usePlaceholder(String(params), result);
@@ -116,27 +243,15 @@ export function NoteList({
   return (
     <>
       {searchable && (
-        <form
-          className="note-search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setActive(q);
+        <NoteSearch
+          value={q}
+          active={active}
+          onChange={setQ}
+          onSearch={(value) => {
+            setActive(value);
             setPage(1);
           }}
-        >
-          <label className="search-box">
-            <Search size={17} />
-            <input
-              aria-label="搜索笔记正文"
-              placeholder="搜索标题、正文与名场面……"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-          </label>
-          <Button variant="outline" type="submit">
-            检索
-          </Button>
-        </form>
+        />
       )}
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
@@ -149,6 +264,7 @@ export function NoteList({
               <NoteIndexRow
                 key={n.id}
                 note={n}
+                asked={result.data?.asked ?? 0}
                 revision={revision}
                 onEdit={onEdit}
                 onDeleted={() => deleted(n.id)}
@@ -250,6 +366,7 @@ function SubjectNotes({
           key={selected.id}
           subjectId={selected.id}
           scope={scope}
+          initialQuery={active}
           compact
           revision={revision}
           onChanged={onChanged}
@@ -259,27 +376,15 @@ function SubjectNotes({
     );
   return (
     <>
-      <form
-        className="note-search"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setActive(q.trim());
+      <NoteSearch
+        value={q}
+        active={active}
+        onChange={setQ}
+        onSearch={(value) => {
+          setActive(value);
           setPage(1);
         }}
-      >
-        <label className="search-box">
-          <Search size={17} />
-          <input
-            aria-label="搜索笔记正文"
-            placeholder="搜索标题、正文与名场面……"
-            value={q}
-            onChange={(event) => setQ(event.target.value)}
-          />
-        </label>
-        <Button variant="outline" type="submit">
-          检索
-        </Button>
-      </form>
+      />
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
       ) : result.loading ? (

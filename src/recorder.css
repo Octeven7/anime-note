@@ -176,6 +176,22 @@
   color: var(--on-sticker);
   box-shadow: 3px 3px 0 var(--shadow);
 }
+/* 通用的 .feel-N 先加载，会被 .feel-option 的底色盖掉，这里单独给 */
+.feel-option.feel-0 {
+  background: var(--awful-bg);
+}
+.feel-option.feel-1 {
+  background: var(--weak-bg);
+}
+.feel-option.feel-2 {
+  background: var(--fair-bg);
+}
+.feel-option.feel-3 {
+  background: var(--good-bg);
+}
+.feel-option.feel-4 {
+  background: var(--master-bg);
+}
 .markdown-editor {
   border: 2px solid rgb(var(--outline));
   border-radius: 14px;
@@ -219,7 +235,7 @@
   width: 64px;
   border: 0;
   padding: 4px 0;
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 700;
   background: transparent;
 }
@@ -228,9 +244,10 @@
   border-radius: 0;
   outline: none;
   min-height: 160px;
+  /* 随正文长高，超过上限再在框内滚动。不支持的浏览器保持原高度，仍可拖动 */
+  field-sizing: content;
+  max-height: 60dvh;
   padding: 12px 14px;
-  font-size: 16px;
-  line-height: 1.8;
 }
 .markdown-editor .preview {
   min-height: 160px;
@@ -261,7 +278,7 @@
   padding: 0 12px;
 }
 .scene-editor input:first-child {
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .scene-editor .button-ghost {

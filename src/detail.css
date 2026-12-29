@@ -783,7 +783,7 @@
   white-space: nowrap;
 }
 .timestamp {
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 900;
   border-radius: 6px;
   padding: 0 8px;

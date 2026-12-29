@@ -1,11 +1,11 @@
 // Offline installation exercise, using only disposable browser profiles and released ZIPs.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-export async function launchProfile(channel, profile, unpacked) {
+export async function launchProfile(channel, profile, unpacked, { scrollbars = false } = {}) {
   const browser = await chromium.launchPersistentContext(profile, {
     channel,
     headless: true,
-    ignoreDefaultArgs: ['--disable-extensions'],
+    ignoreDefaultArgs: ['--disable-extensions', ...(scrollbars ? ['--hide-scrollbars'] : [])],
     args: [
       '--enable-extensions',
       '--host-resolver-rules=MAP * ~NOTFOUND',

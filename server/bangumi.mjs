@@ -29,7 +29,10 @@ export class BangumiClient {
     this.queue = Promise.resolve();
     this.last = -Infinity;
   }
-  request(path, { method = 'GET', body, signal, anonymous = false, retried = false } = {}) {
+  request(
+    path,
+    { method = 'GET', body, signal, anonymous = false, retried = false, timeoutMs = 15000 } = {},
+  ) {
     const slot = this.queue.then(async () => {
       signal?.throwIfAborted();
       let delay = this.last + this.intervalMs - performance.now();
@@ -51,8 +54,8 @@ export class BangumiClient {
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           headers,
           signal: signal
-            ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
-            : AbortSignal.timeout(15000),
+            ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+            : AbortSignal.timeout(timeoutMs),
           redirect: subjectRead ? 'manual' : 'error',
         });
         if (!response.ok) {
@@ -104,11 +107,20 @@ export class BangumiClient {
           signal?.throwIfAborted();
           return this.request(path, { method, signal, anonymous, retried: true });
         }
-        throw new UpstreamError(
+        const failure = new UpstreamError(
           this.retryCatalogReads
             ? '无法连接 Bangumi（' + reason + '）'
             : '无法连接 Bangumi，请稍后重试',
         );
+        // Keep transport diagnostics separate from the response text and URL.
+        failure.readFailure =
+          e?.name === 'TimeoutError' ||
+          ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(e?.cause?.code)
+            ? 'timeout'
+            : e instanceof SyntaxError
+              ? 'invalid'
+              : 'network';
+        throw failure;
       }
     });
     this.queue = (this.pipeline || this.retryCatalogReads ? slot : work).catch(() => {});
@@ -133,10 +145,12 @@ export class BangumiClient {
   calendar() {
     return this.request('/calendar');
   }
-  publicAnimeCollections(username, offset, signal) {
+  publicAnimeCollections(username, offset, signal, attempt = 0) {
     return this.request(
       `/v0/users/${encodeURIComponent(username)}/collections?subject_type=2&limit=50&offset=${offset}`,
-      { anonymous: true, signal },
+      // A slow page may consistently miss the normal 15s limit. The shared
+      // preview deadline still bounds the last, longer attempt.
+      { anonymous: true, signal, timeoutMs: attempt === 2 ? 25000 : 15000 },
     );
   }
   searchTag(tag, offset = 0) {

@@ -137,15 +137,26 @@
   max-width: 640px;
   margin-bottom: 20px;
 }
+.note-search > button {
+  flex: none;
+  white-space: nowrap;
+}
 .search-box {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  border: 2px solid rgb(var(--outline));
+  border-radius: 14px;
+  background: rgb(var(--surface));
+}
+.search-box label {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 14px;
-  border: 2px solid rgb(var(--outline));
-  border-radius: 14px;
-  background: rgb(var(--surface));
 }
 .search-box input {
   flex: 1;
@@ -154,6 +165,23 @@
   outline: 0;
   background: transparent;
   padding: 10px 0;
+}
+/* 占用输入框右侧的内边距，点击区域比图标大一圈 */
+.search-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin: 0 6px 0 -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgb(var(--ink));
+}
+.search-clear:hover {
+  background: rgb(var(--surface-2));
 }
 .note-subject-grid {
   display: grid;
@@ -257,20 +285,34 @@
   max-width: 680px;
   margin-inline: auto;
 }
-/* 行标题已写明作品和集数，卡片里不再重复 */
+.note-index-row summary > .feel {
+  flex: none;
+}
+/* 话数和观感不收缩，长标题在剩下的宽度里换行，没有空格也能断开 */
+.note-index-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* 行标题已写明作品、集数和观感，卡片里不再重复 */
 .note-index-row > .note-card .note-subject,
-.note-index-row > .note-card .note-scope {
+.note-index-row > .note-card .note-scope,
+.note-index-row > .note-card .note-metadata > .feel {
   display: none;
 }
 .note-index-row > .note-card .prose-note {
   max-width: 40em;
   margin-top: 0;
+}
+/* 写、预览、展开读用同一套字号和行高，切换时字不跳 */
+.markdown-editor textarea,
+.markdown-editor .prose-note,
+.note-index-row > .note-card .prose-note {
   font-size: 17px;
   line-height: 1.9;
   letter-spacing: 0.01em;
 }
-.note-index-row > .note-card .prose-note p + p {
-  margin-top: 0.9em;
+.markdown-editor .prose-note {
+  margin-top: 0;
 }
 .note-index-row > .note-card .scene-line {
   font-size: 15px;
@@ -553,6 +595,8 @@
   .note-index-row > .note-card {
     padding: 18px 16px 12px;
   }
+  .markdown-editor textarea,
+  .markdown-editor .prose-note,
   .note-index-row > .note-card .prose-note {
     font-size: 16px;
     line-height: 1.85;

@@ -161,8 +161,20 @@
   margin-top: 12px;
   overflow-wrap: anywhere;
 }
-.prose-note p + p {
-  margin-top: 12px;
+/* 段落、引用、列表前后留同样的空。小标题离上文远、离下文近，看得出归哪一段 */
+.prose-note > * + *,
+.prose-note blockquote > * + *,
+.prose-note li > p + * {
+  margin-top: 0.85em;
+}
+.prose-note > * + :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 1.6em;
+}
+.prose-note > :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 0.4em;
+}
+.prose-note li + li {
+  margin-top: 0.25em;
 }
 .prose-note ul {
   list-style: disc;
@@ -186,11 +198,9 @@
   background: var(--soft);
   padding: 12px;
 }
-.prose-note h1,
-.prose-note h2,
-.prose-note h3 {
+.prose-note :is(h1, h2, h3, h4, h5, h6) {
   font-size: 18px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .spoiler-inline {
   display: inline;

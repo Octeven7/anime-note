@@ -136,3 +136,59 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+/* Bangumi 授权概况：几个次数排成一行，原因收起 */
+.ops-auth {
+  margin: 12px 0;
+  padding: 12px 0;
+  border-block: 1px solid rgb(var(--muted) / 0.2);
+}
+.ops-auth h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 900;
+}
+.ops-auth h3 small {
+  display: inline;
+  margin-left: 6px;
+  font-weight: 400;
+}
+.ops-auth p {
+  margin: 6px 0;
+}
+.ops-auth dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  margin: 0;
+}
+.ops-auth dl div {
+  display: flex;
+  gap: 6px;
+}
+.ops-auth dt {
+  color: rgb(var(--muted));
+}
+.ops-auth dd {
+  margin: 0;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.ops-auth ul {
+  display: grid;
+  gap: 6px;
+  max-width: 480px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.ops-auth li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgb(var(--muted) / 0.2);
+}
+.ops-auth li b {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}

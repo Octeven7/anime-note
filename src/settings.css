@@ -132,6 +132,11 @@
   min-height: 60px;
   padding: 10px 0;
 }
+/* 用户名可以有 64 个连续字母，要能在行内断开，不撑出横向滚动 */
+.set-row .pref-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 /* 首尾行的留白由分段自己给 */
 .set-body > .set-row:first-child {
   margin-top: -6px;
@@ -481,5 +486,239 @@
   }
   .set-themes {
     gap: 12px;
+  }
+}
+
+/* Bangumi：两种导入来源、当前一步的操作、收起的同步设置 */
+.bgm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+/* 绑定状态一般很快就到。这段时间只占位置，超过 0.4 秒再把公开导入露出来。 */
+.bgm-panel.is-checking {
+  animation: bgm-reveal 0s 0.4s both;
+}
+@keyframes bgm-reveal {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+.bgm-source {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.bgm-source label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 16px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius);
+  background: rgb(var(--surface));
+  cursor: pointer;
+}
+.bgm-source label:hover {
+  background: rgb(var(--surface-2));
+}
+.bgm-source label:has(input:checked) {
+  background: var(--yellow);
+  color: var(--on-sticker);
+}
+.bgm-source label:has(input:focus-visible) {
+  outline: 3px solid rgb(var(--brand));
+  outline-offset: 2px;
+}
+.bgm-source:disabled label {
+  cursor: not-allowed;
+}
+.bgm-source input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 4px 0 0;
+  outline: none;
+  accent-color: var(--on-sticker);
+}
+.bgm-source label > span {
+  display: grid;
+  min-width: 0;
+}
+.bgm-source strong {
+  font-weight: 900;
+}
+.bgm-source span span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: rgb(var(--muted));
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.bgm-source label:has(input:checked) span span {
+  color: inherit;
+}
+.bgm-form {
+  display: grid;
+  grid-template: 'field button' auto 'note note' auto / minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px 12px;
+}
+.bgm-form .login-field {
+  grid-area: field;
+  min-width: 0;
+}
+.bgm-form p {
+  grid-area: note;
+  margin: 0;
+}
+.bgm-form .button {
+  grid-area: button;
+}
+.bgm-form input {
+  height: 50px;
+  border: 2px solid rgb(var(--outline));
+  border-radius: var(--radius);
+}
+.bgm-form input::placeholder {
+  color: rgb(var(--muted));
+  opacity: 0.8;
+}
+.bgm-form input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.bgm-field-error {
+  color: var(--danger);
+  font-size: 14px;
+  font-weight: 700;
+}
+.bgm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+}
+.bangumi-import .alert,
+.bangumi-import .inline-notice {
+  margin: 0;
+}
+.bgm-return {
+  flex-wrap: wrap;
+}
+.bgm-return p {
+  flex: 1 1 260px;
+}
+.bgm-reading {
+  margin: 0;
+}
+.bangumi-import h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 900;
+}
+.bangumi-import h3:focus,
+.bgm-confirm:focus {
+  outline: none;
+}
+.bangumi-import h3,
+.bgm-confirm {
+  scroll-margin: 96px 0;
+}
+.bangumi-import-preview,
+.bangumi-import-result {
+  padding-top: 18px;
+  border-top: 2px dashed rgb(var(--line));
+}
+.bangumi-import-preview {
+  gap: 16px;
+}
+.bangumi-import-result {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+.bangumi-import-options label,
+.bangumi-import-check {
+  padding: 4px 0;
+}
+.bgm-confirm {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  width: 100%;
+}
+.bgm-confirm .alert {
+  width: 100%;
+}
+.bgm-rows {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+}
+.bgm-rows .bangumi-import-filter {
+  align-items: center;
+  justify-self: start;
+  font-weight: 700;
+}
+.bgm-rows .bangumi-import-filter select {
+  min-height: 40px;
+  padding-right: 28px;
+  font-weight: 400;
+}
+.bgm-sync summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 12px 0;
+}
+.bgm-sync summary::before {
+  content: '';
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  margin-right: -2px;
+  border: solid rgb(var(--ink));
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.bgm-sync[open] summary::before {
+  transform: rotate(45deg);
+}
+.bgm-sync summary::-webkit-details-marker {
+  display: none;
+}
+.bgm-sync summary span {
+  color: rgb(var(--muted));
+  font-size: 14px;
+}
+.bgm-sync .set-row + .set-row {
+  margin-top: 0;
+}
+@media (max-width: 760px) {
+  .bgm-source {
+    gap: 8px;
+  }
+  .bgm-source label {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .bgm-form {
+    grid-template: 'field' auto 'note' auto 'button' auto / minmax(0, 1fr);
+  }
+  .bgm-actions > .button {
+    flex: 1 1 auto;
   }
 }

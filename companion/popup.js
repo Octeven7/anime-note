@@ -27,7 +27,8 @@ const ui = {
   episodeId: '',
   suggestEp: '',
   record: null, // { batch, row }：刚记下、正在编辑的那一条
-  recordDraft: null, // { time, text }
+  recordDraft: null, // { time, text, row, saved, known, restored, failed, lost, copied }
+  unread: false, // 新一条读过了，但没有读到
   editTime: false,
   busy: '',
   view: 'home', // home | batches | settings
@@ -240,11 +241,17 @@ function grow(el) {
 // ---------- 渲染 ----------
 function render() {
   if (!data) return;
+  // 重画会换掉输入框，打断正在进行的组字。选完词再补画。
+  if (ui.recordDraft?.composing) {
+    ui.recordDraft.redraw = true;
+    return;
+  }
   const active = document.activeElement;
   const key = active?.dataset?.key,
     start = active?.selectionStart,
     end = active?.selectionEnd;
   app.replaceChildren(...[view()].flat(Infinity).filter(Boolean));
+  stash();
   if (key) {
     const again = app.querySelector(`[data-key="${key}"]`);
     if (again) {
@@ -764,12 +771,20 @@ function recordRow() {
   return b && { batch: b, row: b.rows.find((r) => r.id === ui.record.row) };
 }
 function recordBlock() {
-  const found = recordRow();
-  if (!found?.row)
-    return h('section', { class: 'record' }, h('p', { class: 'muted' }, '正在读取刚记下的画面…'));
-  const { batch, row } = found;
-  if (!ui.recordDraft) ui.recordDraft = { time: clock(row.seconds), text: row.text || '' };
+  const fresh = recordRow()?.row;
+  if (!fresh && !ui.recordDraft) return unreadBlock();
+  if (!ui.recordDraft)
+    ui.recordDraft = {
+      time: clock(fresh.seconds),
+      text: fresh.text || '',
+      known: [{ seconds: fresh.seconds, text: fresh.text || '' }],
+    };
   const d = ui.recordDraft;
+  // 草稿还在就一直画出来。这次没读到原记录时，用上次读到的。
+  if (fresh) d.row = fresh;
+  if (d.lost) return lostBlock(d);
+  const { row } = d;
+  const batch = { id: ui.record.batch };
   const seconds = parseClock(d.time);
   return h(
     'section',
@@ -788,6 +803,7 @@ function recordBlock() {
             dataset: { key: 'rec-time' },
             oninput: (e) => {
               d.time = e.target.value;
+              stash();
             },
             onkeydown: (e) => {
               if (e.key === 'Enter') {
@@ -842,12 +858,33 @@ function recordBlock() {
         oninput: (e) => {
           d.text = e.target.value;
           grow(e.target);
+          stash();
         },
+        oncompositionstart: () => compose(d),
+        oncompositionend: (e) => {
+          d.text = e.target.value;
+          stash();
+          d.composed?.();
+        },
+        onblur: () => d.composed?.(),
+        'aria-describedby': d.failed ? 'record-failed' : null,
         onkeydown: (e) => {
           if (!e.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveRecord();
         },
       }),
     ),
+    h(
+      'p',
+      { class: 'record-tip is-error record-unsafe', role: 'status', hidden: !d.unprotected },
+      '这几个字暂时没有临时保护。换集前请先保存，或复制一份。',
+    ),
+    d.failed
+      ? h(
+          'p',
+          { class: 'record-tip is-error', id: 'record-failed' },
+          '还没存上，内容都在，可以再保存一次。',
+        )
+      : null,
     h(
       'button',
       {
@@ -861,8 +898,149 @@ function recordBlock() {
     ),
   );
 }
+/** 新一条还没读到。读过仍没有时给出口，不猜是不是被删了。 */
+function unreadBlock() {
+  if (!ui.unread)
+    return h('section', { class: 'record' }, h('p', { class: 'muted' }, '正在读取刚记下的画面…'));
+  return h(
+    'section',
+    { class: 'record' },
+    h('p', { class: 'record-tip' }, '暂时没读到刚记下的画面。'),
+    h(
+      'div',
+      { class: 'row' },
+      h('button', { type: 'button', class: 'btn', onclick: closeRecord }, '收起'),
+      h('button', { type: 'button', class: 'btn btn-yellow', onclick: openRecord }, '重新读取'),
+    ),
+  );
+}
+/** 原记录已删除或已封存，字存不进去了。留住原文，由用户复制或放弃。 */
+function lostBlock(d) {
+  return h(
+    'section',
+    { class: 'record', 'aria-label': '没保存的文字' },
+    h(
+      'div',
+      { class: 'record-head' },
+      h('h2', null, '这段字没保存'),
+      h('span', { class: 'time-chip' }, d.time),
+    ),
+    h(
+      'p',
+      { class: 'record-tip', role: 'alert' },
+      d.lost === 'deleted'
+        ? '这张截图已不在这台电脑上，字存不进去了。'
+        : d.lost === 'changed'
+          ? '这张的内容和刚才不一样了，没有覆盖它。可以把字复制下来。'
+          : d.lost === 'unknown'
+            ? '暂时读不到这张的状态，字先留在这里。'
+            : // 有上传回执才说明网页里有这份草稿。
+              recordRow()?.batch.receipt
+              ? '这批记录已进入同步，不能再改。可以复制后到网页里补上。'
+              : '这批记录已进入同步，不能再改。可以先把字复制下来。',
+    ),
+    h(
+      'label',
+      { class: 'record-note' },
+      h('span', { class: 'sr-only' }, '没保存的文字'),
+      h('textarea', {
+        class: 'grow',
+        rows: 2,
+        readonly: true,
+        dataset: { key: 'rec-text' },
+        value: d.text,
+        oncopy: (e) => {
+          const { selectionStart, selectionEnd, value } = e.target;
+          if (selectionStart === 0 && selectionEnd === value.length) d.copied = true;
+        },
+      }),
+    ),
+    h(
+      'div',
+      { class: 'row' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-yellow',
+          dataset: { key: 'rec-copy' },
+          onclick: () => copyLost(d),
+        },
+        d.copied ? icon('check', 14) : null,
+        d.copied ? '已复制' : '复制文字',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn',
+          dataset: { key: 'rec-drop' },
+          onclick: () => dropLost(d),
+        },
+        recordWaiting() ? '放弃，写新截图' : '放弃文字',
+      ),
+      d.lost === 'unknown'
+        ? h('button', { type: 'button', class: 'btn', onclick: () => void refresh() }, '重新读取')
+        : null,
+    ),
+  );
+}
+/** 浮窗里没有剪贴板权限，用选中加复制命令，只在用户点击时执行。 */
+function copyLost(d) {
+  const field = app.querySelector('[data-key="rec-text"]');
+  field.focus();
+  field.select();
+  if (!document.execCommand('copy')) return toast('没能复制，请选中文字后按 Ctrl+C', true);
+  d.copied = true;
+  render();
+  app.querySelector('[data-key="rec-copy"]')?.focus();
+}
+function dropLost(d) {
+  const drop = () => {
+    if (ui.recordDraft !== d) return;
+    // 浮窗地址还停在这一条时直接收起，否则打开地址里最新的那一条。
+    if (dockParams().get('record') === recordKey()) return closeRecord();
+    ui.record = null;
+    dropDraft();
+    void readHash();
+  };
+  if (d.copied) return drop();
+  if (document.querySelector('dialog[open]')) return;
+  confirmDialog({
+    title: '放弃这段字？',
+    body: '还没有复制，放弃后找不回来。',
+    action: '放弃',
+    run: drop,
+    cancel: stay,
+  });
+}
+/** 不关了、先不看设置：请宿主换回之前的地址，等着写的新截图还在里面。 */
+function stay() {
+  const params = dockParams();
+  if (params.get('view')) S.toDock('stay', { tick: Number(params.get('t')) });
+}
+const recordKey = () => ui.record.batch + ':' + ui.record.row;
+/** 地址里已经是另一张截图，正等着编辑。 */
+function recordWaiting() {
+  const target = dockParams().get('record');
+  return !!target && target !== recordKey();
+}
+/** 输入法组字期间不重画也不切换画面，等选完词。 */
+function compose(d) {
+  if (d.composing) return;
+  d.composing = new Promise((resolve) => {
+    d.composed = () => {
+      delete d.composing;
+      delete d.composed;
+      resolve();
+      if (d.redraw) setTimeout(render);
+      delete d.redraw;
+    };
+  });
+}
 function recordDirty(d) {
-  const row = recordRow()?.row;
+  // 刚写入的内容可能还没读回 data，以写入成功的那次为准。
+  const row = d.saved || recordRow()?.row;
   return (
     d.writing || !row || d.text.trim() !== (row.text || '') || parseClock(d.time) !== row.seconds
   );
@@ -871,18 +1049,66 @@ function saveRecord() {
   const record = ui.record;
   const d = ui.recordDraft;
   if (!record || !d || ui.busy) return;
+  if (d.lost) return dropLost(d);
   if (parseClock(d.time) == null) return toast('请先修改时间，再保存这张画面', true);
   act('edit', async () => {
-    if (recordDirty(d)) await persistRecord(record, d);
-    if (ui.recordDraft !== d) return;
+    if (!(await settleRecord(record, d))) return;
     // A capture or dock close may be waiting for this write, including after a retry.
-    if (dockParams().get('record') !== record.batch + ':' + record.row) {
+    if (dockParams().get('record') !== recordKey()) {
       await readHash();
       return;
     }
     toast('已保存');
     closeRecord();
   });
+}
+/**
+ * 离开这条之前调用：等选完词，把最后的内容写进本机。返回 true 时调用方要立刻换掉输入框，
+ * 中间不能再有等待，否则这段时间打的字没有归属。返回 false 表示已经换到别的画面。
+ */
+async function settleRecord(record, d) {
+  for (;;) {
+    await d.composing;
+    if (ui.recordDraft !== d || d.lost) return false;
+    if (recordDirty(d)) {
+      try {
+        await persistRecord(record, d);
+        d.failed = false;
+      } catch (e) {
+        const lost = await whyLost(record);
+        if (ui.recordDraft !== d) return false;
+        if (d.composing) continue;
+        if (!lost) {
+          d.failed = parseClock(d.time) != null;
+          throw e;
+        }
+        const kept = d.saved || d.row;
+        if (d.text.trim() && d.text.trim() !== (kept.text || '')) {
+          d.lost = lost;
+          return false;
+        }
+        // 没有要留住的字，不拦着用户。已封存的记录还在，要说明改动没进去。
+        if (lost === 'sealed') toast('这批记录已进入同步，刚才的改动没有保存', true);
+        return true;
+      }
+    }
+    if (ui.recordDraft !== d) return false;
+    if (!d.composing) return true;
+  }
+}
+/**
+ * 写入被拒后，查原记录还能不能写。封存有明确标记，读到就算。
+ * 一次没读到不能说明已删除，要连着两次读取成功都没有。其余都当临时失败，返回空。
+ */
+async function whyLost(record) {
+  for (let turn = 0; turn < 2; turn++) {
+    if (turn) await new Promise((done) => setTimeout(done, 150));
+    if (!(await load())) return '';
+    const batch = data.batches.find((x) => x.id === record.batch);
+    if (batch?.sealed) return 'sealed';
+    if (batch?.rows.some((r) => r.id === record.row)) return '';
+  }
+  return 'deleted';
 }
 // Manual save and the next capture share the pending write for this editor.
 function persistRecord(record, d) {
@@ -893,8 +1119,15 @@ function persistRecord(record, d) {
         const text = d.text.trim();
         const seconds = parseClock(time);
         if (seconds == null) throw Error('请先修改时间，再保存这张画面');
+        // 先记下发出去的值。浮窗若在回应前被拆掉，晚到的这一笔不算别人改的。
+        if (!d.known.some((value) => holds(value, { seconds, text })))
+          d.known.push({ seconds, text });
+        stash();
         await S.editRow(record.batch, record.row, seconds, text);
-        if (time === d.time && text === d.text.trim()) break;
+        d.saved = { seconds, text };
+        d.known = [d.saved];
+        stash();
+        if (d.composing || (time === d.time && text === d.text.trim())) break;
       }
     })().finally(() => {
       delete d.writing;
@@ -924,7 +1157,8 @@ function recordDone(params) {
 function closeRecord() {
   if (!ui.record) return;
   ui.record = null;
-  ui.recordDraft = null;
+  dropDraft();
+  ui.unread = false;
   ui.editTime = false;
   recordDone(dockParams());
   render();
@@ -999,7 +1233,8 @@ function confirmBatchDelete(batch) {
       }),
   });
 }
-function confirmDialog({ title, body, action, run }) {
+function confirmDialog({ title, body, action, run, cancel }) {
+  let agreed = false;
   const prompt = h(
     'dialog',
     { class: 'batch-limit', 'aria-labelledby': 'confirm-title' },
@@ -1019,6 +1254,7 @@ function confirmDialog({ title, body, action, run }) {
           type: 'button',
           class: 'btn btn-danger',
           onclick: () => {
+            agreed = true;
             prompt.close();
             run();
           },
@@ -1027,7 +1263,15 @@ function confirmDialog({ title, body, action, run }) {
       ),
     ),
   );
-  prompt.addEventListener('close', () => prompt.remove(), { once: true });
+  // 按钮和 Esc 都走这里。
+  prompt.addEventListener(
+    'close',
+    () => {
+      prompt.remove();
+      if (!agreed) cancel?.();
+    },
+    { once: true },
+  );
   document.body.append(prompt);
   prompt.showModal();
 }
@@ -1523,13 +1767,45 @@ function episodeStep() {
 }
 
 // ---------- 启动 ----------
-async function refresh() {
+let asked = 0,
+  shown = 0;
+/** 读回插件状态，返回是否成功。先发出的请求晚到时，不能盖掉更新的结果。 */
+async function load() {
+  const turn = ++asked;
   try {
-    data = await S.state();
+    const next = await S.state();
+    if (turn < shown) return true;
+    shown = turn;
+    data = next;
   } catch (e) {
     data = data || { page: {}, batches: [] };
     toast(e.message || '读取插件状态失败', true);
+    return false;
   }
+  if (ui.recordDraft?.lost) recheckLost(ui.record, ui.recordDraft);
+  return true;
+}
+/** 停在恢复界面时，状态还会变。按最新读到的更新原因。 */
+function recheckLost(record, d) {
+  const found = recordRow();
+  if (found?.batch.sealed) d.lost = 'sealed';
+  // 又能读到、也没封存，说明之前判断错了，回到正常编辑。重建取回的字还要核对内容。
+  else if (found?.row) d.lost = d.restored ? against(d, found.row) : '';
+  else if (d.lost !== 'deleted' && !d.checking) {
+    // 一次没读到不算已删除，再确认一遍。确认不了就保持原样，下次读取再看。
+    d.checking = true;
+    void whyLost(record)
+      .then((lost) => {
+        if (lost && d.lost) d.lost = lost;
+      })
+      .finally(() => {
+        delete d.checking;
+        if (ui.recordDraft === d) render();
+      });
+  }
+}
+async function refresh() {
+  await load();
   render();
 }
 
@@ -1574,25 +1850,63 @@ function showBatchLimit(mode) {
   limitDialog.showModal();
 }
 
+/** 读到当前这一条后聚焦随想输入框。没读到就给「重新读取」。 */
+async function openRecord() {
+  const record = ui.record;
+  if (ui.unread) {
+    ui.unread = false;
+    render();
+  }
+  await refresh();
+  if (ui.record === record) focusRecord();
+}
+function focusRecord() {
+  if (!ui.recordDraft && !recordRow()?.row) {
+    ui.unread = true;
+    render();
+  }
+  app.querySelector('[data-key="rec-text"]')?.focus();
+}
+function readLimit(params) {
+  const limit = params.get('limit');
+  if (limit === 'reached' || limit === 'blocked') showBatchLimit(limit);
+}
 async function readHash() {
   const hash = location.hash;
   const params = dockParams();
   const [batch, row] = (params.get('record') || '').split(':');
   const next = batch && row ? { batch, row } : null;
-  if (next?.row !== ui.record?.row || next?.batch !== ui.record?.batch) {
-    const d = ui.recordDraft;
-    if (d && recordDirty(d)) {
-      try {
-        await persistRecord(ui.record, d);
-      } catch (e) {
-        toast((e.message || '未能写入本机') + '，请重试保存', true);
+  const record = ui.record;
+  const d = ui.recordDraft;
+  const leaving = d && (next?.row !== record?.row || next?.batch !== record?.batch);
+  if (leaving) {
+    // 先读到新一条，再写完上一条。这期间旧输入框照常归上一条，写完就在同一步换成新的。
+    if (next) await load();
+    try {
+      const settled = await settleRecord(record, d);
+      if (hash !== location.hash) return;
+      if (!settled) {
+        if (ui.recordDraft !== d) return;
+        // 有字没保存。先停在这一条，等用户复制或放弃。
+        render();
+        const asked = params.get('view');
+        if (asked === 'close') dropLost(d);
+        else if (asked) {
+          toast('先复制或放弃这段字', true);
+          stay();
+        }
+        readLimit(params);
         return;
       }
-      if (hash !== location.hash || d !== ui.recordDraft) return;
+    } catch (e) {
+      toast((e.message || '未能写入本机') + '，请重试保存', true);
+      render();
+      return;
     }
-    ui.recordDraft = null;
+    dropDraft();
   }
   ui.record = next;
+  ui.unread = false;
   ui.editTime = false;
   // 浮窗顶栏的设置按钮：#view=settings
   const view = params.get('view');
@@ -1603,11 +1917,142 @@ async function readHash() {
   } else if (next) ui.view = 'home';
   if (next) {
     ui.picking = false;
-    // 等数据刷新到这一条后再聚焦随想输入框。
-    void refresh().then(() => app.querySelector('[data-key="rec-text"]')?.focus());
+    if (leaving) {
+      render();
+      focusRecord();
+    } else void openRecord();
   } else render();
-  const limit = params.get('limit');
-  if (limit === 'reached' || limit === 'blocked') showBatchLimit(limit);
+  readLimit(params);
+}
+
+// ---------- 浮窗被网页拆掉时保住没保存的字 ----------
+// 只在播放页浮窗里用扩展自己的 sessionStorage，随输入同步写，不依赖后台和卸载事件。
+// 只存当前这一条的字、时间和核对用的值。写进记录仍只走原来的保存。
+const KEPT = 'dango-draft:';
+const instance = EMBED ? new URLSearchParams(location.search).get('i') : '';
+const keptKey = /^[0-9a-f]{32}$/.test(instance || '') ? KEPT + instance : '';
+const ownersOf = (b) => [b.owner, b.binding?.account, b.receipt?.account].filter(Boolean);
+const holds = (row, value) =>
+  row.seconds === value.seconds && (row.text || '') === (value.text || '');
+
+function forget() {
+  try {
+    if (keptKey) sessionStorage.removeItem(keptKey);
+  } catch {}
+}
+/** 这条编辑结束：保存确认、换到下一张，或用户明确放弃。 */
+function dropDraft() {
+  forget();
+  ui.recordDraft = null;
+}
+function stash() {
+  const d = ui.recordDraft;
+  const record = ui.record;
+  if (!keptKey || !d || !record) return;
+  // 和确认写入过的内容一致、也没有在途写入时，不留副本。
+  const clean =
+    !d.lost &&
+    d.known.length === 1 &&
+    holds(d.known[0], { seconds: parseClock(d.time), text: d.text.trim() });
+  let unprotected = false;
+  if (clean) forget();
+  else {
+    const batch = data.batches.find((x) => x.id === record.batch);
+    if (batch) d.owner = { site: batch.site, owners: ownersOf(batch) };
+    try {
+      sessionStorage.setItem(
+        keptKey,
+        JSON.stringify({
+          v: 1,
+          batch: record.batch,
+          row: record.row,
+          time: d.time,
+          text: d.text,
+          known: d.known,
+          ...(d.owner || { owners: [] }),
+          at: Date.now(),
+        }),
+      );
+    } catch {
+      // 更早的那份已经过时，留着会在重建后冒充最新的字。
+      forget();
+      unprotected = true;
+    }
+  }
+  d.unprotected = unprotected;
+  const tip = app.querySelector('.record-unsafe');
+  if (tip) tip.hidden = !unprotected;
+}
+/** 取回本实例的副本。别的实例（换过页、恢复的浏览器会话）留下的，过期后清掉。 */
+function readKept() {
+  if (!keptKey) return null;
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith(KEPT) || key === keptKey) continue;
+      let at = 0;
+      try {
+        at = JSON.parse(sessionStorage.getItem(key)).at;
+      } catch {}
+      if (!(Date.now() - at < 12 * 60 * 60 * 1000)) sessionStorage.removeItem(key);
+    }
+    const kept = JSON.parse(sessionStorage.getItem(keptKey));
+    if (
+      kept?.v === 1 &&
+      [kept.batch, kept.row, kept.time, kept.text].every((x) => typeof x === 'string') &&
+      Array.isArray(kept.known) &&
+      Array.isArray(kept.owners)
+    )
+      return kept;
+  } catch {}
+  forget();
+  return null;
+}
+/** 重建取回的字能不能接着写：记录须是拆掉前见过或发出过的样子。 */
+function against(d, row) {
+  const mine = { seconds: parseClock(d.time), text: d.text.trim() };
+  return holds(row, mine) || d.known.some((value) => holds(row, value)) ? '' : 'changed';
+}
+/** 浮窗刚载入时取回没保存的字。返回 true 表示编辑框已经还给它，地址里的指令先不执行。 */
+async function restoreDraft() {
+  const kept = readKept();
+  if (!kept) return false;
+  const record = { batch: kept.batch, row: kept.row };
+  // 第二次读取排在后台队列之后，拆掉前发出的写入这时已经落盘。
+  let read = (await load()) && (await load());
+  const find = () => data.batches.find((x) => x.id === record.batch);
+  let gone = '';
+  if (read && !find()?.rows.some((r) => r.id === record.row)) {
+    gone = await whyLost(record);
+    if (!gone && !find()?.rows.some((r) => r.id === record.row)) read = false;
+  }
+  const batch = find();
+  // 站点或归属账号对不上的批次，不显示这段字。
+  if (
+    batch &&
+    ((kept.site && batch.site !== kept.site) ||
+      (kept.owners.length && ownersOf(batch).some((owner) => !kept.owners.includes(owner))))
+  )
+    return false;
+  const row = batch?.rows.find((r) => r.id === record.row);
+  const d = { time: kept.time, text: kept.text, known: kept.known, restored: true, row };
+  d.owner = { site: kept.site, owners: kept.owners };
+  d.lost = gone || (!read ? 'unknown' : batch.sealed ? 'sealed' : against(d, row));
+  // 已经原样写进去了，没有要留的。
+  if (
+    row &&
+    d.lost !== 'unknown' &&
+    holds(row, { seconds: parseClock(d.time), text: d.text.trim() })
+  ) {
+    forget();
+    return false;
+  }
+  ui.record = record;
+  ui.recordDraft = d;
+  ui.view = 'home';
+  ui.picking = false;
+  render();
+  app.querySelector('[data-key="rec-text"]')?.focus();
+  return true;
 }
 
 S.onChange(() => void refresh());
@@ -1636,10 +2081,15 @@ document.addEventListener('keydown', (e) => {
 
 if (EMBED) {
   document.documentElement.classList.add('is-embed');
-  window.addEventListener('hashchange', readHash);
+  const restoring = restoreDraft().catch(() => false);
+  window.addEventListener('hashchange', () => void restoring.then(readHash));
   // 内容高度报给宿主，浮窗随内容伸缩；超过可用高度时在浮窗里滚动。
-  new ResizeObserver(() => S.toDock('size', { height: app.offsetHeight })).observe(app);
-  if (location.hash) readHash();
+  // 多报一个物理像素：缩放后高度带小数，取整少了会多出一条没用的滚动条。
+  new ResizeObserver(() =>
+    S.toDock('size', { height: app.getBoundingClientRect().height + 1 / devicePixelRatio }),
+  ).observe(app);
+  if (location.hash)
+    void restoring.then((restored) => (restored ? readLimit(dockParams()) : readHash()));
   // 浮窗常开：重新可见或获得焦点时重读一次状态，快捷键等设置改了也能跟上。
   // The editor already refreshes on hash and storage changes. Replacing its
   // controls on focus can swallow the first pointer-up.

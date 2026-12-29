@@ -68,8 +68,11 @@ if (
   existsSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
 ) {
   suites.push(['Chrome 和 Edge 插件升级', null, 'tests/installed-companion.mjs']);
+  suites.push(['Chrome 和 Edge 正式版升级与回退', null, 'tests/installed-rollback.mjs']);
   suites.push(['Chrome 和 Edge 双端陪看', null, 'tests/installed-dual.mjs']);
-} else report.excluded.push('Windows Chrome 和 Edge 插件原位升级及双端陪看');
+  suites.push(['Chrome 和 Edge 浮窗尺寸', null, 'tests/installed-resize.mjs']);
+  suites.push(['Chrome 和 Edge 全屏与恢复', null, 'tests/installed-panel.mjs']);
+} else report.excluded.push('Windows Chrome 和 Edge 插件原位升级与回退、双端陪看、浮窗尺寸、全屏与恢复');
 for (const [title, folder, ...command] of suites) {
   const start = Date.now();
   const suite = { title, status: 'running', checks: [] };

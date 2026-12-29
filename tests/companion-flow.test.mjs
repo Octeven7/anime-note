@@ -320,6 +320,441 @@ test('EXT-05 片尾浮窗上一帧的迟到关闭通知不影响新一帧', asyn
   );
   assert.deepEqual(errors, []);
 });
+// BUG-24. The next capture used to retire the draft before its textarea left the page.
+// Log each typed character with the frame on screen, then compare with what was stored.
+async function logTyping(panel, stateDelay = 0) {
+  await panel.evaluate((ms) => {
+    window.typed = [];
+    document.addEventListener(
+      'input',
+      (e) => {
+        if (e.target.dataset.key !== 'rec-text') return;
+        window.typed.push([document.querySelector('.time-chip').textContent, e.data]);
+      },
+      true,
+    );
+    const state = DangoSource.state;
+    DangoSource.state = async () => {
+      const result = await state();
+      await new Promise((done) => setTimeout(done, ms));
+      return result;
+    };
+  }, stateDelay);
+}
+async function assertTyped(client, panel, text) {
+  const typed = await panel.evaluate(() => window.typed);
+  assert.equal(typed.map(([, ch]) => ch).join(''), text, '有字没有进输入框');
+  const [batch] = await client.evaluate(() => window.batches());
+  const stored = batch.rows.map((r) => r.text);
+  const shown = ['00:11', '00:22', '00:33', '00:44'].slice(0, stored.length).map((time) =>
+    typed
+      .filter(([at]) => at === time)
+      .map(([, ch]) => ch)
+      .join(''),
+  );
+  assert.deepEqual(stored, shown, '本机文字与打字时看到的画面对不上');
+  assert.ok(stored[0] && stored.at(-1), '打字没有跨过切换');
+}
+test('EXT-05 连截时不停打字，每个字都留在当时看到的那一帧', { timeout: 30000 }, async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await logTyping(panel, 60);
+  await input.focus();
+  const text = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const typing = client.keyboard.type(text, { delay: 15 });
+  for (const [seconds, color] of [
+    [22, 'blue'],
+    [33, 'green'],
+    [44, 'orange'],
+  ]) {
+    await delay(200);
+    await client.evaluate(([s, c]) => window.shoot(s, c), [seconds, color]);
+  }
+  await typing;
+  await panel.waitForFunction(() => document.querySelector('.time-chip')?.textContent === '00:44');
+  await input.press('Escape');
+  await input.waitFor({ state: 'hidden' });
+  await assertTyped(client, panel, text);
+  assert.deepEqual(errors, []);
+});
+test('EXT-05 保存还没写完就再截，切换时继续打字不丢也不串', { timeout: 30000 }, async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await logTyping(panel, 60);
+  await input.focus();
+  await client.keyboard.type('first');
+  await panel.evaluate(() => {
+    const edit = DangoSource.editRow;
+    DangoSource.editRow = async (...args) => {
+      DangoSource.editRow = edit;
+      await new Promise((resolve) => (window.resumeEdit = resolve));
+      return edit(...args);
+    };
+  });
+  await input.press('Control+Enter');
+  await panel.waitForFunction(() => !!window.resumeEdit);
+  const before = await panel.evaluate(() => location.hash);
+  await client.evaluate(() => window.shoot(22, 'blue'));
+  await panel.waitForFunction((hash) => location.hash !== hash, before);
+  const typing = client.keyboard.type('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ', { delay: 12 });
+  await delay(60);
+  await panel.evaluate(() => window.resumeEdit());
+  await typing;
+  await panel.waitForFunction(
+    () => !ui.busy && document.querySelector('.time-chip')?.textContent === '00:22',
+  );
+  await input.press('Escape');
+  await input.waitFor({ state: 'hidden' });
+  await assertTyped(client, panel, 'first0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  assert.deepEqual(errors, []);
+});
+// CDP drives the browser's own composition, unlike a synthetic isComposing event.
+async function compose(client, panel) {
+  await panel.evaluate(() => {
+    window.compositions = [];
+    for (const type of ['compositionstart', 'compositionend'])
+      document.addEventListener(type, (e) => window.compositions.push([type, e.data]), true);
+  });
+  const cdp = await client.context().newCDPSession(client);
+  return {
+    type: (text) =>
+      cdp.send('Input.imeSetComposition', {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      }),
+    commit: (text) => cdp.send('Input.insertText', { text }),
+  };
+}
+for (const phase of ['组字时再截', '上一帧慢写时开始组字'])
+  test('EXT-05 ' + phase + '，选完词才切换，拼音不留在任何一帧', { timeout: 30000 }, async (t) => {
+    const { client, dock, errors } = await laboratory(t, browser, bundle);
+    const panel = await dock();
+    const input = panel.locator('[data-key="rec-text"]');
+    const ime = await compose(client, panel);
+    await input.focus();
+    await client.keyboard.insertText('开头');
+    const slow = phase !== '组字时再截';
+    if (slow) {
+      await panel.evaluate(() => {
+        const edit = DangoSource.editRow;
+        DangoSource.editRow = async (...args) => {
+          DangoSource.editRow = edit;
+          await new Promise((resolve) => (window.resumeEdit = resolve));
+          return edit(...args);
+        };
+      });
+      await client.evaluate(() => window.shoot(22, 'blue'));
+      await panel.waitForFunction(() => !!window.resumeEdit);
+    }
+    const field = await input.elementHandle();
+    await ime.type('liu');
+    await ime.type("liu'xing");
+    if (slow) await panel.evaluate(() => window.resumeEdit());
+    else await client.evaluate(() => window.shoot(22, 'blue'));
+    await delay(400);
+    assert.deepEqual(
+      await panel.evaluate(() => window.compositions.map(([type]) => type)),
+      ['compositionstart'],
+      '组字被打断',
+    );
+    assert.ok(await field.evaluate((el) => el.isConnected), '组字时输入框被换掉');
+    assert.equal(await panel.locator('.time-chip').innerText(), '00:11');
+    assert.equal(await input.inputValue(), "开头liu'xing");
+    await ime.commit('流星');
+    await panel.waitForFunction(
+      () => document.querySelector('.time-chip')?.textContent === '00:22',
+    );
+    assert.equal(await input.inputValue(), '');
+    await ime.type('yin');
+    await ime.commit('音乐');
+    await input.press('Escape');
+    await input.waitFor({ state: 'hidden' });
+    const [batch] = await client.evaluate(() => window.batches());
+    assert.deepEqual(
+      batch.rows.map((r) => r.text),
+      ['开头流星', '音乐'],
+    );
+    assert.deepEqual(errors, []);
+  });
+for (const gone of ['封存', '删除'])
+  test(
+    'EXT-05 组字时批次被' + gone + '，不打断组字，写不进时提示并保留原文',
+    { timeout: 30000 },
+    async (t) => {
+      const { client, dock, errors } = await laboratory(t, browser, bundle);
+      const panel = await dock();
+      const input = panel.locator('[data-key="rec-text"]');
+      const ime = await compose(client, panel);
+      await input.focus();
+      await client.keyboard.insertText('开头');
+      const field = await input.elementHandle();
+      await ime.type("liu'xing");
+      const [batch] = await client.evaluate(() => window.batches());
+      // The worker only accepts a delete from the extension's own pages.
+      if (gone === '删除') await panel.evaluate((id) => DangoSource.deleteBatch(id), batch.id);
+      else
+        await client.evaluate((id) => chrome.runtime.sendMessage({ type: 'finish', id }), batch.id);
+      await panel.waitForFunction(() => !new URLSearchParams(location.hash.slice(1)).has('record'));
+      await delay(300);
+      assert.ok(await field.evaluate((el) => el.isConnected), '组字时输入框被换掉');
+      assert.equal(await input.inputValue(), "开头liu'xing");
+      await ime.commit('流星');
+      await panel
+        .getByRole('alert')
+        .filter({ hasText: gone === '删除' ? '已不在这台电脑上' : '记录已进入同步' })
+        .waitFor();
+      // Memory is not enough. Wait out the toast and redraws, then look at the page itself.
+      await delay(500);
+      await panel.evaluate(() => refresh());
+      assert.equal(await input.isVisible(), true, '原文不可见');
+      assert.equal(await input.inputValue(), '开头流星');
+      assert.equal(await panel.evaluate(() => ui.recordDraft?.text), '开头流星');
+      assert.equal(await panel.evaluate(() => ui.busy), '');
+      const left = await client.evaluate(() => window.batches());
+      // Nothing may write the old caption back into a sealed or deleted batch.
+      if (gone === '删除') assert.deepEqual(left, []);
+      else assert.deepEqual([left[0].sealed, left[0].rows], [true, batch.rows]);
+      assert.deepEqual(errors, []);
+    },
+  );
+// Leave the panel holding text its own row can no longer take.
+async function lose(lab, panel, gone, text) {
+  const { client } = lab;
+  const input = panel.locator('[data-key="rec-text"]');
+  const [batch] = await client.evaluate(() => window.batches());
+  if (text) await input.fill(text);
+  if (gone === '删除') await panel.evaluate((id) => DangoSource.deleteBatch(id), batch.id);
+  else await client.evaluate((id) => chrome.runtime.sendMessage({ type: 'finish', id }), batch.id);
+  return batch;
+}
+const byTime = (list) =>
+  list.flatMap((b) => b.rows.map((r) => [r.seconds, r.text])).sort((x, y) => x[0] - y[0]);
+for (const gone of ['封存', '删除'])
+  test(
+    'EXT-05 批次被' + gone + '后原文可复制，放弃后进入连截的最后一张',
+    { timeout: 30000 },
+    async (t) => {
+      const lab = await laboratory(t, browser, bundle);
+      const { client, dock, errors } = lab;
+      const panel = await dock();
+      const input = panel.locator('[data-key="rec-text"]');
+      const old = await lose(lab, panel, gone, '没存上的\n第二行 🎵');
+      const copy = panel.getByRole('button', { name: '复制文字' });
+      await copy.waitFor();
+      for (const [seconds, color] of [
+        [22, 'blue'],
+        [33, 'green'],
+      ])
+        await client.evaluate(([s, c]) => window.shoot(s, c), [seconds, color]);
+      await panel.getByRole('button', { name: /写新截图/ }).waitFor();
+      assert.equal(await input.isVisible(), true);
+      assert.equal(await input.inputValue(), '没存上的\n第二行 🎵');
+      assert.equal(await panel.locator('.record-shot').count(), 0);
+      // Selecting by hand must survive a redraw too.
+      await input.focus();
+      await input.press('Control+A');
+      await panel.evaluate(() => refresh());
+      assert.equal(
+        await input.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)),
+        '没存上的\n第二行 🎵',
+      );
+      await copy.click();
+      await panel.getByRole('button', { name: '已复制' }).waitFor();
+      await client.evaluate(() => {
+        const box = document.createElement('textarea');
+        box.id = 'paste';
+        document.body.append(box);
+        box.focus();
+      });
+      await client.keyboard.press('Control+V');
+      assert.equal(await client.locator('#paste').inputValue(), '没存上的\n第二行 🎵');
+      await panel.getByRole('button', { name: /写新截图/ }).click();
+      await panel.waitForFunction(
+        () => document.querySelector('.time-chip')?.textContent === '00:33',
+      );
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await panel.locator('dialog[open]').count(), 0, '复制过还要再确认');
+      await input.fill('最新一张');
+      await panel.locator('.record .btn-yellow').click();
+      await input.waitFor({ state: 'hidden' });
+      await client.reload();
+      const saved = await client.evaluate(() => window.batches());
+      assert.deepEqual(byTime(saved), [
+        ...(gone === '删除' ? [] : [[11, '']]),
+        [22, ''],
+        [33, '最新一张'],
+      ]);
+      const kept = saved.find((b) => b.id === old.id);
+      if (gone === '删除') assert.equal(kept, undefined, '已删除的批次被恢复');
+      else assert.deepEqual([kept.sealed, kept.rows], [true, old.rows], '已封存的批次被改写');
+      assert.deepEqual(errors, []);
+    },
+  );
+test(
+  'EXT-05 没复制就放弃要先确认，取消后原文还在，关浮窗也不会丢',
+  { timeout: 30000 },
+  async (t) => {
+    const lab = await laboratory(t, browser, bundle);
+    const { client, dock, errors } = lab;
+    const panel = await dock();
+    const input = panel.locator('[data-key="rec-text"]');
+    await lose(lab, panel, '删除', '还没复制');
+    await panel.getByRole('button', { name: '放弃文字' }).click();
+    await panel.getByRole('button', { name: '取消' }).click();
+    assert.equal(await input.inputValue(), '还没复制');
+    await client.evaluate(() => window.shoot(22, 'blue'));
+    await panel.getByRole('button', { name: /写新截图/ }).waitFor();
+    await client.getByRole('button', { name: '关闭浮窗' }).click();
+    await panel.locator('dialog[open]').waitFor();
+    assert.equal(await client.locator('iframe').isVisible(), true);
+    assert.equal(await input.inputValue(), '还没复制');
+    await panel.locator('dialog .btn-danger').click();
+    await client.locator('iframe').waitFor({ state: 'hidden' });
+    assert.deepEqual(byTime(await client.evaluate(() => window.batches())), [[22, '']]);
+    assert.deepEqual(errors, []);
+  },
+);
+for (const gone of ['封存', '删除'])
+  test(
+    'EXT-05 没有未保存的字时批次被' + gone + '，再截直接进入新一帧',
+    { timeout: 30000 },
+    async (t) => {
+      const lab = await laboratory(t, browser, bundle);
+      const { client, dock, errors } = lab;
+      const panel = await dock();
+      const input = panel.locator('[data-key="rec-text"]');
+      await lose(lab, panel, gone);
+      await input.waitFor({ state: 'hidden' });
+      await client.evaluate(() => window.shoot(22, 'blue'));
+      await panel.waitForFunction(
+        () => document.querySelector('.time-chip')?.textContent === '00:22',
+      );
+      assert.equal(await panel.getByRole('button', { name: '复制文字' }).count(), 0);
+      await input.fill('照常记');
+      await input.press('Escape');
+      await input.waitFor({ state: 'hidden' });
+      assert.deepEqual(byTime(await client.evaluate(() => window.batches())).at(-1), [
+        22,
+        '照常记',
+      ]);
+      assert.deepEqual(errors, []);
+    },
+  );
+for (const trouble of ['读取报错', '一次读空'])
+  test(
+    'EXT-05 写入失败又' + trouble + '，不能当成已删除，原地重试后进入新一帧',
+    { timeout: 30000 },
+    async (t) => {
+      const { client, dock, errors } = await laboratory(t, browser, bundle);
+      const panel = await dock();
+      const input = panel.locator('[data-key="rec-text"]');
+      await input.fill('先别丢');
+      await panel.evaluate((trouble) => {
+        const { editRow, state } = DangoSource;
+        DangoSource.editRow = async () => {
+          DangoSource.editRow = editRow;
+          // Every read fails, or only the first one after the write comes back empty.
+          DangoSource.state = async () => {
+            if (trouble === '读取报错') throw Error('测试读取失败');
+            DangoSource.state = state;
+            return { ...(await state()), batches: [] };
+          };
+          window.recover = () => (DangoSource.state = state);
+          throw Error('测试写入失败');
+        };
+      }, trouble);
+      await client.evaluate(() => window.shoot(22, 'blue'));
+      const note = panel.getByText('还没存上', { exact: false });
+      await note.waitFor();
+      await delay(2800);
+      assert.equal(await note.isVisible(), true, '失败提示没有留到重试成功');
+      assert.equal(await input.inputValue(), '先别丢');
+      assert.equal(await input.isEditable(), true);
+      assert.equal(await panel.getByRole('button', { name: '复制文字' }).count(), 0);
+      await input.fill('先别丢，补一句');
+      await panel.evaluate(() => window.recover());
+      await panel.locator('.record .btn-yellow').click();
+      await panel.waitForFunction(
+        () => !ui.busy && document.querySelector('.time-chip')?.textContent === '00:22',
+      );
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await note.count(), 0);
+      await input.fill('第二张');
+      await input.press('Escape');
+      await input.waitFor({ state: 'hidden' });
+      assert.deepEqual(byTime(await client.evaluate(() => window.batches())), [
+        [11, '先别丢，补一句'],
+        [22, '第二张'],
+      ]);
+      assert.deepEqual(errors, []);
+    },
+  );
+test('EXT-05 新截图暂时读不到，可以重新读取，不说成已删除', { timeout: 30000 }, async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await input.press('Escape');
+  await input.waitFor({ state: 'hidden' });
+  await panel.evaluate(() => {
+    const { state } = DangoSource;
+    DangoSource.state = async () => {
+      throw Error('测试读取失败');
+    };
+    window.recover = () => (DangoSource.state = state);
+  });
+  await client.evaluate(() => window.shoot(22, 'blue'));
+  const again = panel.getByRole('button', { name: '重新读取' });
+  await again.click();
+  await again.waitFor();
+  assert.equal(await panel.getByText('已不在这台电脑上').count(), 0);
+  await panel.evaluate(() => window.recover());
+  await again.click();
+  await input.fill('读到了');
+  await input.press('Escape');
+  await input.waitFor({ state: 'hidden' });
+  assert.deepEqual(byTime(await client.evaluate(() => window.batches())), [
+    [11, ''],
+    [22, '读到了'],
+  ]);
+  assert.deepEqual(errors, []);
+});
+test('EXT-05 截图前发出的旧状态晚到，不能撤掉新一帧的输入框', { timeout: 30000 }, async (t) => {
+  const { client, dock, errors } = await laboratory(t, browser, bundle);
+  const panel = await dock();
+  const input = panel.locator('[data-key="rec-text"]');
+  await panel.evaluate(() => {
+    const state = DangoSource.state;
+    DangoSource.state = async () => {
+      DangoSource.state = state;
+      const old = await state();
+      await new Promise((resolve) => (window.deliverOld = resolve));
+      return old;
+    };
+    void refresh();
+  });
+  await panel.waitForFunction(() => !!window.deliverOld);
+  await client.evaluate(() => window.shoot(22, 'blue'));
+  await panel.waitForFunction(() => document.querySelector('.time-chip')?.textContent === '00:22');
+  await input.focus();
+  await client.keyboard.type('new');
+  await panel.evaluate(async () => {
+    window.deliverOld();
+    await new Promise((done) => setTimeout(done, 50));
+  });
+  await client.keyboard.type('frame');
+  assert.equal(await input.inputValue(), 'newframe');
+  await input.press('Escape');
+  await input.waitFor({ state: 'hidden' });
+  const [batch] = await client.evaluate(() => window.batches());
+  assert.deepEqual(
+    batch.rows.map((r) => r.text),
+    ['', 'newframe'],
+  );
+  assert.deepEqual(errors, []);
+});
 async function miniEditor(lab) {
   const { client, desktop } = lab;
   await desktop();
@@ -1217,12 +1652,10 @@ for (const large of [false, true])
           db.prepare("UPDATE users SET role='admin' WHERE id=?").run(other);
         for (const id of ids)
           for (const path of ['notes/' + id, 'companion/' + id + '/images']) {
-            const response = await client
-              .context()
-              .request.get(origin + '/api/me/' + path, {
-                headers: { Origin: origin, 'X-Expected-User-Id': other },
-                maxRedirects: 0,
-              });
+            const response = await client.context().request.get(origin + '/api/me/' + path, {
+              headers: { Origin: origin, 'X-Expected-User-Id': other },
+              maxRedirects: 0,
+            });
             assert.equal(response.status(), 404);
           }
       }
@@ -1846,12 +2279,10 @@ test('AUTH-05 私密截图与正文，普通用户和管理员都不能通过页
     body: '未公开正文' + secret,
   });
   const get = async (path, user) =>
-    client
-      .context()
-      .request.get(origin + '/api/me/' + path, {
-        headers: { Origin: origin, 'X-Expected-User-Id': user },
-        maxRedirects: 0,
-      });
+    client.context().request.get(origin + '/api/me/' + path, {
+      headers: { Origin: origin, 'X-Expected-User-Id': user },
+      maxRedirects: 0,
+    });
   for (const admin of [false, true]) {
     const user = await signIn(admin ? 'isolated_admin' : 'isolated_reader');
     if (admin) db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user);

@@ -86,6 +86,7 @@ for (const channel of ['chrome', 'msedge']) {
             reportCheck(channel + ' upgrade-repair');
           } else {
             await quickTimeEdit(browser, page, id);
+            await typeAcrossCaptures(browser, page, id);
             await fullscreen(browser, page, id);
             reportCheck(channel + ' restart-capture');
           }
@@ -149,6 +150,122 @@ async function quickTimeEdit(browser, page, id) {
   );
   await player.close();
   console.log('PASS immediate time edit, caption and JPEG');
+}
+
+// BUG-24. Type the moment the panel moves on to the next frame, before it had
+// replaced the old textarea in 0.3.10. The batch keeps every caption on its own frame.
+async function typeAcrossCaptures(browser, page, id) {
+  const url = 'https://www.bilibili.com/video/BV1TEST00004/';
+  await browser.route(url, (r) =>
+    r.fulfill({ contentType: 'text/html', body: '<video width="720" height="405" muted></video>' }),
+  );
+  const player = await browser.newPage();
+  player.setDefaultTimeout(8000);
+  await player.goto(url);
+  await player.evaluate(async () => {
+    const c = document.createElement('canvas'),
+      v = document.querySelector('video');
+    v.srcObject = c.captureStream(12);
+    c.getContext('2d').fillRect(0, 0, 300, 150);
+    await v.play();
+  });
+  const mark = async () => {
+    const reply = await page.evaluate(async (url) => {
+      const [tab] = await chrome.tabs.query({ url });
+      return chrome.tabs.sendMessage(tab.id, { type: 'mark', quality: 720 });
+    }, url);
+    assert.ok(reply.ok, reply.error);
+  };
+  const opened = player.waitForEvent('framenavigated', {
+    predicate: (f) => f.url().startsWith('chrome-extension://' + id + '/panel.html'),
+  });
+  await mark();
+  const panel = await opened;
+  const field = panel.locator('[data-key="rec-text"]');
+  const texts = Array.from({ length: 13 }, (_, i) => '连截 ' + i);
+  await field.fill(texts[0]);
+  for (const text of texts.slice(1)) {
+    const typed = panel.evaluate(async (text) => {
+      const old = ui.record.row;
+      const { port1, port2 } = new MessageChannel();
+      const until = performance.now() + 5000;
+      while (ui.record.row === old) {
+        if (performance.now() > until) throw Error('没有切到下一帧');
+        await new Promise((done) => {
+          port1.onmessage = done;
+          port2.postMessage(0);
+        });
+      }
+      const el = document.querySelector('[data-key="rec-text"]');
+      el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((done) => setTimeout(done, 120));
+    }, text);
+    await mark();
+    await typed;
+  }
+  await field.press('Escape');
+  await field.waitFor({ state: 'hidden' });
+  const batch = await page.evaluate(async () =>
+    Object.values(await chrome.storage.local.get(null)).find((b) => b?.rows?.length === 13),
+  );
+  assert.deepEqual(
+    batch?.rows.map((r) => r.text),
+    texts,
+    '连截切换时丢字或串帧',
+  );
+  console.log('PASS typing across 12 captures');
+  // Delete the batch under unsaved text. Copying runs in a cross-origin frame here.
+  const drop = async (id) => {
+    const reply = await page.evaluate(
+      (id) => chrome.runtime.sendMessage({ type: 'deleteBatch', id }),
+      id,
+    );
+    assert.ok(!reply?.error, reply?.error);
+  };
+  await mark();
+  await field.fill('没存上的字 🎵');
+  await drop(batch.id);
+  const copy = panel.getByRole('button', { name: '复制文字' });
+  await copy.waitFor();
+  await mark();
+  const leave = panel.getByRole('button', { name: '放弃，写新截图' });
+  await leave.waitFor();
+  assert.equal(await field.isVisible(), true);
+  assert.equal(await field.inputValue(), '没存上的字 🎵');
+  await player.bringToFront();
+  await copy.click();
+  await panel.getByRole('button', { name: '已复制' }).waitFor();
+  await page.bringToFront();
+  await page.evaluate(() => {
+    const box = document.createElement('textarea');
+    box.id = 'paste';
+    document.body.append(box);
+    box.focus();
+  });
+  await page.keyboard.press('Control+V');
+  assert.equal(await page.locator('#paste').inputValue(), '没存上的字 🎵');
+  await page.evaluate(() => document.getElementById('paste').remove());
+  await player.bringToFront();
+  await leave.click();
+  await panel.locator('.record-shot').waitFor();
+  assert.equal(await field.inputValue(), '');
+  await field.fill('放弃后写的');
+  await field.press('Escape');
+  await field.waitFor({ state: 'hidden' });
+  const after = await page.evaluate(async () =>
+    Object.values(await chrome.storage.local.get(null)),
+  );
+  assert.ok(!after.some((b) => b?.id === batch.id), '已删除的批次被恢复');
+  const next = after.filter((b) => b?.rows?.some((r) => r.text === '放弃后写的'));
+  assert.deepEqual(
+    next.map((b) => b.rows.length),
+    [1],
+  );
+  // Leave room in the five-batch queue, or the next capture opens the limit dialog.
+  await drop(next[0].id);
+  await player.close();
+  console.log('PASS unsaved text copied after its batch was deleted');
 }
 
 async function fullscreen(browser, page, id, text = '全屏片尾补写', key = 'Escape') {

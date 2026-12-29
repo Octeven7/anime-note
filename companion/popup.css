@@ -134,6 +134,18 @@ html[data-embed='panel'] #app {
   padding: 12px 12px 10px;
   gap: 12px;
 }
+/* 有截图预览时，滚动条的宽度一直留着，内容不会随它出现或消失而变宽变窄。否则截图按宽度算高度，
+   高度又决定要不要滚动条，浮窗会来回缩放。html 不滚动，改由 body 滚动，下面的 100vw 才是浮窗全宽，
+   留出的宽度抵掉右边距，截图尽量不变窄。 */
+html[data-embed='panel']:has(.record-shot) {
+  overflow: hidden;
+}
+html[data-embed='panel']:has(.record-shot) body {
+  scrollbar-gutter: stable;
+}
+html[data-embed='panel']:has(.record-shot) #app {
+  padding-right: max(0px, 12px - (100vw - 100%));
+}
 html[data-embed='panel'] .toast {
   left: 10px;
   right: 10px;
@@ -567,6 +579,22 @@ kbd {
 .record-note textarea:focus {
   outline: 3px solid rgb(58 91 217 / 0.45);
   outline-offset: 1px;
+}
+/* 没存上的长文字在框里滚动，两个按钮一直看得到。 */
+.record-note textarea[readonly] {
+  max-height: 180px;
+  overflow-y: auto;
+}
+.record .row > .btn {
+  padding-inline: 8px;
+}
+.record-tip {
+  margin: 0;
+  font-size: 13px;
+}
+.record-tip.is-error {
+  color: #a81f39;
+  font-weight: 700;
 }
 
 /* ---------- 底部：待同步计数 · 胶囊按钮 ---------- */
@@ -1129,7 +1157,7 @@ kbd {
 }
 .toast.is-error {
   background: var(--pink-soft);
-  color: var(--danger);
+  color: #a81f39;
 }
 @keyframes pop {
   from {

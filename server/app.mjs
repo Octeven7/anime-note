@@ -90,6 +90,15 @@ const AUTH_ERROR_CODES = new Set([
   'BGM_PAGE_MISSING',
   'BGM_LINK_MISSING',
   'BGM_THROTTLED',
+  'BGM_AUTH_BUSY',
+  'BGM_BINDING_CHANGED',
+  'BGM_REAUTH_REQUIRED',
+  'BGM_READ_TIMEOUT',
+  'BGM_READ_NETWORK',
+  'BGM_READ_INVALID',
+  'BGM_READ_UPSTREAM',
+  'BGM_LINK_REQUIRED',
+  'BGM_SOURCE_INVALID',
   'IMPORT_BUSY',
   'IMPORT_CAPACITY',
   'EPISODE_ALREADY_WATCHED',
@@ -386,17 +395,33 @@ export function createApp({
         if (req.method === 'GET' && url.pathname === bangumiCallbackPath) {
           const session = auth.sessionFromRequest(req);
           const token = requestSessionToken(req, runtime);
-          let outcome = 'failed';
+          let code = 'BGM_AUTH_NO_SESSION';
           try {
             if (session && token) {
-              await bangumiConnection.callback(session.user.id, token, url.searchParams, () =>
-                revalidatePersonal(req, { mode: runtime.mode, userId: session.user.id }),
+              await bangumiConnection.callback(
+                session.user.id,
+                token,
+                url.searchParams,
+                () => revalidatePersonal(req, { mode: runtime.mode, userId: session.user.id }),
+                (stage, verified) => {
+                  code = stage;
+                  // Only attribute callbacks that matched the initiating account and session.
+                  if (verified) identify?.(session.user.id);
+                },
               );
-              outcome = 'connected';
+              bangumiImport.invalidateBinding(session.user.id);
+              code = 'BGM_AUTH_CONNECTED';
             }
           } catch {
-            // Redirect without exposing authorization codes or credentials.
+            // The provider's error, query and response may contain sensitive values.
           }
+          res.operationCode = code;
+          const connected = code === 'BGM_AUTH_CONNECTED';
+          const outcome = connected
+            ? 'connected'
+            : code === 'BGM_AUTH_NO_SESSION'
+              ? 'failed'
+              : 'failed&reason=' + code;
           res.writeHead(303, {
             Location: `/#/settings?bangumi=${outcome}`,
             'Cache-Control': 'no-store',
@@ -854,15 +879,19 @@ export function createApp({
             return;
           }
           if (req.method === 'PUT' || req.method === 'DELETE') {
-            const body = await readPersonalJson(req, me, MAX_BODY);
-            if (req.method === 'DELETE') object(body, []);
-            send(
-              res,
-              200,
-              req.method === 'PUT'
-                ? bangumiConnection.setPreferences(me.userId, body)
-                : bangumiConnection.unlink(me.userId),
+            const remove = req.method === 'DELETE';
+            const { bindingVersion, ...settings } = object(
+              await readPersonalJson(req, me, MAX_BODY),
+              remove
+                ? ['bindingVersion']
+                : ['bindingVersion', 'syncCollection', 'syncRating', 'syncWatched'],
             );
+            bangumiConnection.assertBinding(me.userId, bindingVersion);
+            const status = remove
+              ? bangumiConnection.unlink(me.userId)
+              : bangumiConnection.setPreferences(me.userId, settings);
+            if (remove) bangumiImport.invalidateBinding(me.userId);
+            send(res, 200, status);
             return;
           }
         }
@@ -909,8 +938,13 @@ export function createApp({
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/me/bangumi/connect') {
-          object(await readPersonalJson(req, me, MAX_BODY), []);
-          send(res, 200, bangumiConnection.start(me.userId, me.token));
+          const { bindingVersion } = object(await readPersonalJson(req, me, MAX_BODY), [
+            'bindingVersion',
+          ]);
+          bangumiConnection.assertBinding(me.userId, bindingVersion, true);
+          const result = bangumiConnection.start(me.userId, me.token);
+          res.operationCode = result.reused ? 'BGM_AUTH_REUSED' : 'BGM_AUTH_STARTED';
+          send(res, 200, result);
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/me/import/bangumi/preview') {

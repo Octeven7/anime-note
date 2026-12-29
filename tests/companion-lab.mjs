@@ -43,7 +43,7 @@ export async function laboratory(
   t,
   browser,
   bundle,
-  { invite = false, communityEnabled = false, secondEpisode = false } = {},
+  { invite = false, communityEnabled = false, secondEpisode = false, app = {} } = {},
 ) {
   const db = openDatabase(':memory:');
   const subjectId = storeBundle(db, {
@@ -56,7 +56,7 @@ export async function laboratory(
     persons: [],
   });
   const choice = { subjectId, episodeId: 'bgm-episode-102', label: '测试动画 · 第 1 话' };
-  const api = await listenLoopback((port) => {
+  const serve = (port) => {
     const config = invite
       ? {
           mode: 'invite',
@@ -65,8 +65,17 @@ export async function laboratory(
           communityEnabled,
         }
       : undefined;
-    return createApp({ db, client: {}, releaseNotes: [], config });
-  });
+    return createApp({ db, client: {}, releaseNotes: [], config, ...app });
+  };
+  const api = await listenLoopback(serve);
+  /** 同一个库换一份全新的服务，等于进程重启。只在内存里的状态都会丢。 */
+  function restart() {
+    const fresh = serve(api.address().port);
+    const [handler] = fresh.listeners('request');
+    api.removeAllListeners('request');
+    api.on('request', handler);
+    t.after(() => fresh.emit('close'));
+  }
   const origin = 'http://127.0.0.1:' + api.address().port;
   const context = await browser.newContext({ serviceWorkers: 'block', reducedMotion: 'reduce' });
   t.after(async () => {
@@ -310,7 +319,21 @@ export async function laboratory(
     accounts.add(username);
     return (await result.json()).user.id;
   }
-  return { client, desktop, extension, dock, site, uploads, db, choice, errors, signIn, origin };
+  return {
+    client,
+    desktop,
+    extension,
+    dock,
+    site,
+    uploads,
+    db,
+    choice,
+    errors,
+    signIn,
+    restart,
+    password,
+    origin,
+  };
 }
 
 // Simulate the extension APIs, not the worker, popup, video encoder or web bridge.

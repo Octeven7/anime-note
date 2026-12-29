@@ -2,6 +2,12 @@ import { useEffect, useState, useRef } from 'react';
 import { useAccount } from './components/Account';
 import { api } from './lib/api';
 import { Button } from './components/ui/button';
+import { BangumiAuthOverview } from './components/BangumiAuthOverview';
+import {
+  bangumiAuthDetail,
+  bangumiErrorLabels,
+  type BangumiAuthStats,
+} from './lib/bangumiAuthStats';
 import './dashboard.css';
 
 type Entry = {
@@ -38,6 +44,7 @@ type Snapshot = {
   brokenTerms?: number;
   companion: { today: number; month: number; records: number; users: number };
   companionSources?:Record<'web'|'desktop',{batches:number;records:number}>;
+  bangumiOAuth?: BangumiAuthStats;
   catalogErrors: { subject: number; attempts: number; retry: number; reason: string }[];
   stalledAttempts: number | null;
   now: number;
@@ -120,6 +127,9 @@ function events(rows: Entry[]) {
           {row.action}
           {row.times > 1 && <b className="ops-count"> ×{row.times}</b>}
           {row.items != null && <small>{row.items} 条记录</small>}
+          {bangumiAuthDetail(row.action, row.code) && (
+            <small>{bangumiAuthDetail(row.action, row.code)}</small>
+          )}
         </span>
         <b>
           {row.status}{' '}
@@ -127,6 +137,7 @@ function events(rows: Entry[]) {
             {
               (
                 {
+                  303: '已跳转',
                   400: '请求有误',
                   401: '未通过身份验证',
                   403: '权限不足',
@@ -155,7 +166,8 @@ function events(rows: Entry[]) {
                 {row.code && (
                   <>
                     {' '}
-                    · {reasons[row.code] ?? '错误码'}（{row.code}）
+                    · {reasons[row.code] ?? bangumiErrorLabels.get(row.code) ?? '错误码'}（
+                    {row.code}）
                   </>
                 )}
                 {row.upstream && <> · 上游 HTTP {row.upstream}</>}
@@ -371,6 +383,7 @@ export function Dashboard() {
         {data.watched > 0 && (
           <small>已看进度最多尝试 {data.stalledAttempts} 次，尚未安排重试。</small>
         )}
+        <BangumiAuthOverview stats={data.bangumiOAuth} />
         <details>
           <summary>今日接口失败 {data.failuresToday} 次 · 查看最近 20 条</summary>
           {events(data.errors)}

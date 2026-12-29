@@ -64,8 +64,8 @@ import { Button } from './components/ui/button';
 import { ErrorNotice, Empty } from './components/common';
 import { DangoLogo } from './components/Brand';
 import { YearFeelings } from './components/YearFeelings';
-import { BangumiImport } from './components/BangumiImport';
-import { BangumiConnection } from './components/BangumiConnection';
+import { BangumiSettings } from './components/BangumiImport';
+import { readAuthReturn } from './lib/bangumi';
 import { useAccount, usePersonalScope } from './components/Account';
 
 interface Trash {
@@ -147,16 +147,46 @@ export default function DataSettings({
     setError('');
   }, [tab]);
   // 从新手引导进入时（#/settings?section=bangumi-import）滚到对应模块。
+  const [section, setSection] = useState(() =>
+    new URLSearchParams(location.hash.split('?')[1] || '').get('section'),
+  );
   useEffect(() => {
-    const section = new URLSearchParams(location.hash.split('?')[1] || '').get('section');
     if (!section) return;
     const timer = setTimeout(() => {
       const target = document.getElementById(section);
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      target?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true });
+      // 导入区要等绑定状态回来，才知道该停在哪个操作上，由它自己处理焦点。
+      if (section !== 'bangumi-import')
+        target?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true });
     }, 120);
     return () => clearTimeout(timer);
   }, []);
+  // Bangumi 授权回跳的结果只提示一次：读出后马上从地址里去掉，刷新或后退都不会再出现。
+  const [returned, setReturned] = useState(() => readAuthReturn(location.hash)),
+    [arrivals, setArrivals] = useState(0);
+  useEffect(() => {
+    const consume = () => {
+      const next = readAuthReturn(location.hash);
+      if (!next) return null;
+      history.replaceState(history.state, '', `#${settingsUrl('bangumi')}`);
+      return next;
+    };
+    // 页面没有重新加载就收到回跳时，之前查到的绑定状态已经过时，整块重建后再查。
+    const onHash = () => {
+      const next = consume();
+      if (!next) return;
+      setReturned(next);
+      setArrivals((n) => n + 1);
+    };
+    consume();
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  useEffect(() => {
+    if (tab === 'bangumi') return;
+    setReturned(null);
+    setSection(null);
+  }, [tab]);
   const health = useRemote<{
     catalogCount: number;
     searchableCount: number;
@@ -306,9 +336,14 @@ export default function DataSettings({
             </p>
           )}
           {!account.canPersonal && tab !== 'preferences' && (
-            <Empty title="登录后管理自己的记录">
+            <Empty
+              title={returned ? '还没有确认绑定结果' : '登录后管理自己的记录'}
+              description={
+                returned ? '这个浏览器没有登录团子手记。登录后就能查看，或重新绑定。' : undefined
+              }
+            >
               <Button asChild>
-                <a href="#/login">去登录</a>
+                <a href={tab === 'bangumi' ? '#/login?next=bangumi' : '#/login'}>去登录</a>
               </Button>
             </Empty>
           )}
@@ -440,14 +475,13 @@ export default function DataSettings({
           )}
 
           {tab === 'bangumi' && account.canPersonal && (
-            <>
-              <BangumiConnection key={`connection-${scope.generation}`} />
-              <BangumiImport
-                key={`import-${scope.generation}`}
-                accountId={account.accountId}
-                onChanged={onChanged}
-              />
-            </>
+            <BangumiSettings
+              key={`${scope.generation}:${arrivals}`}
+              returned={returned}
+              onReturnSeen={() => setReturned(null)}
+              focusImport={section === 'bangumi-import'}
+              onChanged={onChanged}
+            />
           )}
 
           {tab === 'data' && account.canPersonal && (

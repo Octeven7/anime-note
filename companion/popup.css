@@ -593,7 +593,7 @@ kbd {
   font-size: 13px;
 }
 .record-tip.is-error {
-  color: #b3223d;
+  color: #a81f39;
   font-weight: 700;
 }
 
@@ -1157,7 +1157,7 @@ kbd {
 }
 .toast.is-error {
   background: var(--pink-soft);
-  color: var(--danger);
+  color: #a81f39;
 }
 @keyframes pop {
   from {

@@ -93,7 +93,7 @@ function usage() {
 
 async function main() {
   const [command, subcommand, ...rest] = process.argv.slice(2);
-  const db = openDatabase();
+  const db = openDatabase(undefined, { allowWatchlists: true });
   try {
     if (command === 'create-admin') {
       const parsed = parse([subcommand, ...rest].filter((value) => value !== undefined));

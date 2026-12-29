@@ -3,10 +3,18 @@ import assert from 'node:assert/strict';
 import { statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { laboratory, launch, webBundle } from './companion-lab.mjs';
-import { LOCAL_USER_ID, getNote, createNote, saveDraft } from '../server/personal.mjs';
+import {
+  LOCAL_USER_ID,
+  getNote,
+  createNote,
+  saveDraft,
+  setCollection,
+  setEpisode,
+} from '../server/personal.mjs';
 import { companionImages, importCompanion } from '../server/companion.mjs';
 import { exportPersonal, restorePersonal } from '../server/backup.mjs';
 import { openDatabase } from '../server/database.mjs';
+import { bangumiConnectionService } from '../server/bangumi-connection.mjs';
 import { checkFrames } from './frame-proof.mjs';
 
 let browser, bundle;
@@ -2260,6 +2268,112 @@ test(
   },
 );
 
+test('网页恢复只写站内，旧同步无法重试，手机重复恢复也不外发', async (t) => {
+  let outbound = 0;
+  const { client, db, origin, signIn, choice, errors } = await laboratory(t, browser, bundle, {
+    invite: true,
+    bangumiOptions: {
+      clientId: 'test',
+      clientSecret: 'test',
+      encryptionKey: 'ab'.repeat(32),
+      fetchImpl: async () => {
+        outbound++;
+        throw new Error('unexpected sync');
+      },
+    },
+  });
+  const owner = await signIn('restore_test');
+  setCollection(db, owner, choice.subjectId, { status: 'wish' });
+  db.prepare(
+    "INSERT INTO bangumi_connections(user_id,bangumi_id,username,credentials,expires_at,sync_collection) VALUES(?,42,'test','opaque',0,1)",
+  ).run(owner);
+  db.prepare(
+    "INSERT INTO restore_sync(user_id,subject_id,batch,target,payload,result) VALUES(?,?,'old',42,?,'读回未确认')",
+  ).run(owner, choice.subjectId, JSON.stringify({ collection: 'wish' }));
+  const saved = () => db.prepare('SELECT * FROM restore_sync WHERE user_id=?').all(owner);
+  const original = saved();
+  const backup = exportPersonal(db, owner);
+  await client.goto(origin + '/#/settings/data');
+  await client.getByRole('button', { name: '跳过引导', exact: true }).click();
+  const button = (name) => client.getByRole('button', { name, exact: true });
+  const select = async () => {
+    await client.getByLabel('选择备份文件').setInputFiles({
+      name: 'backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(backup)),
+    });
+    await button('预检恢复').click();
+  };
+  backup.data.collections[0].status = 'done';
+  await select();
+  await client.getByText(/本次恢复只写入团子手记/).waitFor();
+  assert.equal(await button('重试未确认项').count(), 0);
+  await client.getByRole('radio', { name: /使用备份/ }).check();
+  await button('确认恢复并覆盖 1 项').click();
+  await button('覆盖并恢复').click();
+  await client.getByText(/仅写入团子手记，未向 Bangumi 同步/).waitFor();
+  assert.equal(exportPersonal(db, owner).data.collections[0].status, 'done');
+  await client.setViewportSize({ width: 360, height: 800 });
+  await select();
+  await client.getByText(/本次恢复只写入团子手记/).waitFor();
+  const result = client.waitForResponse((r) => r.url().endsWith('/backup/restore'));
+  await button('确认恢复').click();
+  assert.equal((await (await result).json()).pending, 0);
+  const request = client.context().request;
+  const headers = { Origin: origin, 'X-Expected-User-Id': owner };
+  const url = origin + '/api/me/backup/sync';
+  // A daily task arriving after preview must also be rejected for old clients.
+  backup.data.collections[0].status = 'wish';
+  const restore = async (payload) =>
+    request.post(origin + '/api/me/backup/restore', { headers, data: { backup, ...payload } });
+  const plan = await (await restore({ dryRun: true })).json();
+  assert.equal(plan.conflicts.length, 1);
+  db.prepare(
+    "INSERT INTO bangumi_collection_jobs(user_id,subject_id,request_id,retry_at) VALUES(?,?,'daily',?)",
+  ).run(owner, choice.subjectId, Date.now() + 3600000);
+  const denied = await restore({ dryRun: false, token: plan.token, choices: '1' });
+  assert.equal(denied.status(), 409);
+  assert.equal((await denied.json()).code, 'WL_DAILY_PENDING');
+  await select();
+  await client.getByText(/这部番有待完成的日常同步/).waitFor();
+  assert.equal(await client.getByRole('radio', { name: /使用备份/ }).isDisabled(), true);
+  assert.equal(await button('确认恢复').isDisabled(), true);
+  await client.getByRole('radio', { name: /保留现有/ }).check();
+  const kept = client.waitForResponse((r) => r.url().endsWith('/backup/restore'));
+  await button('确认恢复').click();
+  assert.equal((await (await kept).json()).pending, 0);
+  assert.equal(exportPersonal(db, owner).data.collections[0].status, 'done');
+  assert.equal(
+    db.prepare('SELECT request_id FROM bangumi_collection_jobs WHERE user_id=?').get(owner)
+      .request_id,
+    'daily',
+  );
+  setEpisode(db, owner, choice.subjectId, choice.episodeId, { watched: true });
+  db.prepare(
+    "INSERT INTO bangumi_watched_retries(user_id,episode_id,request_id,retry_at) VALUES(?,?,'paused',NULL)",
+  ).run(owner, choice.episodeId);
+  await select();
+  await client.getByText(/已看同步已暂停/).waitFor();
+  assert.equal(await client.getByRole('radio', { name: /使用备份/ }).isDisabled(), true);
+  assert.equal(
+    await client.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    true,
+  );
+  await client.getByRole('radio', { name: /保留现有/ }).check();
+  const paused = client.waitForResponse((r) => r.url().endsWith('/backup/restore'));
+  await button('确认恢复').click();
+  assert.equal((await (await paused).json()).pending, 0);
+  assert.equal(
+    db.prepare('SELECT retry_at FROM bangumi_watched_retries WHERE user_id=?').get(owner).retry_at,
+    null,
+  );
+  assert.equal((await (await request.get(url, { headers })).json()).enabled, false);
+  assert.equal((await request.post(url, { headers, data: { batch: 'old' } })).status(), 410);
+  assert.deepEqual(saved(), original);
+  assert.equal(outbound, 0);
+  assert.deepEqual(errors, []);
+});
+
 test('AUTH-05 私密截图与正文，普通用户和管理员都不能通过页面、导出或直接读取取得', async (t) => {
   const lab = await laboratory(t, browser, bundle, { invite: true, communityEnabled: true });
   const { db, client, choice, origin, signIn, errors } = lab;
@@ -2305,5 +2419,60 @@ test('AUTH-05 私密截图与正文，普通用户和管理员都不能通过页
   const back = await get('companion/' + note.id + '/images', same);
   assert.equal(back.status(), 200);
   assert.ok((await back.json())[0].image === photo);
+  assert.deepEqual(errors, []);
+});
+
+test('只看过番外且同步暂停时，章节页允许手动补同步，成功后不再显示无效入口', async (t) => {
+  const sent = [];
+  const options = {
+    clientId: 'test',
+    clientSecret: 'test',
+    encryptionKey: 'ab'.repeat(32),
+    fetchImpl: async (url, opts) => {
+      if (url.endsWith('/access_token'))
+        return Response.json({ access_token: 'demo', expires_in: 3600 });
+      if (url.endsWith('/v0/me')) return Response.json({ id: 42, username: 'demo' });
+      if (opts.method === 'PATCH' && url.endsWith('/episodes')) {
+        sent.push(JSON.parse(opts.body));
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/episodes?'))
+        return Response.json({ total: 1, data: [{ episode: { id: 102 }, type: 2 }] });
+      throw Error('unexpected sync');
+    },
+  };
+  const { client, db, origin, signIn, choice, errors } = await laboratory(t, browser, bundle, {
+    invite: true,
+    bangumiOptions: options,
+  });
+  const owner = await signIn('paused_extra');
+  const service = bangumiConnectionService(db, { ...options, origin });
+  const state = new URL(service.start(owner, 'session').url).searchParams.get('state');
+  await service.callback(owner, 'session', new URLSearchParams({ state, code: 'test' }), () => {});
+  service.setPreferences(owner, { syncWatched: true });
+  db.prepare('UPDATE episodes SET type=1 WHERE id=?').run(choice.episodeId);
+  setEpisode(db, owner, choice.subjectId, choice.episodeId, { watched: true });
+  db.prepare(
+    "INSERT INTO bangumi_watched_retries(user_id,episode_id,request_id,retry_at) VALUES(?,?,'sp',NULL)",
+  ).run(owner, choice.episodeId);
+  await client.setViewportSize({ width: 390, height: 844 });
+  await client.goto(origin + '/#/subject/' + choice.subjectId);
+  const button = (name) => client.getByRole('button', { name, exact: true });
+  await button('跳过引导').click();
+  await button('章节').click();
+  const sync = button('同步已看进度到 Bangumi');
+  await sync.waitFor({ timeout: 5000 });
+  await button('显示特别篇').press('Enter', { timeout: 3000 });
+  assert.equal(
+    await client.evaluate(() => document.activeElement.closest('label')?.textContent.trim()),
+    '包含特别篇 / OP / ED',
+  );
+  assert.equal(await client.getByRole('checkbox', { name: /包含特别篇/ }).isChecked(), true);
+  assert.deepEqual(sent, []);
+  await sync.press('Enter');
+  await client.getByText('已向 Bangumi 同步 1 集。', { exact: true }).waitFor();
+  await sync.waitFor({ state: 'hidden', timeout: 5000 });
+  assert.deepEqual(sent, [{ episode_id: [102], type: 2 }]);
+  assert.equal(service.pendingWatched(owner, choice.episodeId), false);
   assert.deepEqual(errors, []);
 });

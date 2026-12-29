@@ -52,7 +52,7 @@
 }
 .ops-row {
   display: grid;
-  grid-template-columns: 2fr 2fr 1fr 2fr;
+  grid-template-columns: 2fr 2fr 1fr;
 }
 .ops-post p {
   white-space: pre-wrap;
@@ -69,10 +69,6 @@
 .ops-count {
   white-space: nowrap;
   color: rgb(var(--muted));
-}
-.ops-diagnostic {
-  grid-column: 1/-1;
-  overflow-wrap: anywhere;
 }
 .ops-thumb {
   cursor: zoom-in;
@@ -191,4 +187,108 @@
 .ops-auth li b {
   flex: none;
   font-variant-numeric: tabular-nums;
+}
+.card > .ops-auth {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.card > .ops-auth h3 {
+  font-size: 20px;
+}
+.ops h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+.ops-health {
+  display: grid;
+  gap: 16px;
+}
+.ops-health header p,
+.ops-health section p {
+  margin: 0;
+}
+.ops-health header p {
+  margin-top: 4px;
+  font-weight: 700;
+}
+.ops-health section {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  gap: 8px 24px;
+  padding-top: 16px;
+  border-top: 1px solid rgb(var(--muted) / 0.2);
+}
+.ops-health h3 {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+.ops-health section small {
+  margin-top: 4px;
+  font-size: 14px;
+}
+.ops-health details {
+  margin-top: 4px;
+}
+.ops-state {
+  padding: 2px 10px;
+  border: 1.5px solid rgb(var(--muted) / 0.5);
+  border-radius: 999px;
+  color: rgb(var(--muted));
+  font-size: 13px;
+}
+.ops-state.is-wait {
+  border-color: transparent;
+  color: var(--on-sticker);
+  background: var(--yellow-soft);
+}
+.ops-state.is-bad {
+  border-color: var(--danger);
+}
+.ops-health .is-bad {
+  color: var(--danger);
+  font-weight: 700;
+}
+.ops-health .ops-failures li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  padding: 12px 0;
+}
+.ops-health .ops-failures :is(p, small) {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.ops-health .ops-failures small {
+  font-size: 13px;
+}
+.ops-health ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ops-health li {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px 14px;
+  padding: 8px 0;
+  border-top: 1px solid rgb(var(--muted) / 0.2);
+  font-size: 14px;
+}
+@media (max-width: 720px) {
+  .ops-health section {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ops-health h3 {
+    flex-flow: row wrap;
+    align-items: center;
+  }
+  .ops-health li {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

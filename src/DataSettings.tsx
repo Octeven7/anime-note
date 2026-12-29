@@ -1,17 +1,20 @@
-import { RestoreReview, RestoreSync, type Plan } from './RestoreReview';
+import { RestoreReview, type Plan } from './RestoreReview';
 import {
-  downloadPersonalBackup,
   prepareRestoreFile,
   restoreFileLimit,
   RestoreTransfer,
   type RestoreFile,
 } from './lib/restoreFile';
+import { ExportButton, ExportResult, useBackupExport } from './backup/BackupExport';
+import { ScopedRestorePanel, Steps } from './backup/ScopedRestorePanel';
+import { useScopedRestore } from './backup/useScopedRestore';
+import { autoBackupLists, isPart, originOf, readScoped, type AutoBackup } from './backup/model';
+import { useWatchlists } from './watchlists/context';
 import { Avatar, AvatarSettings } from './Avatar';
 import { SettingsRow, SettingsSection, SwitchRow } from './components/SettingsSection';
 import { RecordTiles, SettingsStatus } from './components/SettingsOverview';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  Download,
   Upload,
   Check,
   LogOut,
@@ -27,6 +30,7 @@ import {
   Database,
   Sun,
   Moon,
+  X,
 } from 'lucide-react';
 import {
   api,
@@ -102,6 +106,34 @@ export function settingsTab(path: string, query: string): SettingsTab {
 export const settingsUrl = (tab: SettingsTab) =>
   tab === 'overview' ? '/settings' : `/settings/${tab}`;
 
+/** 分两份的备份：只恢复了一份时明说还差哪份，不当成全部完成。 */
+function Halves({
+  halves: { personal, watchlists },
+  onClose,
+}: {
+  halves: { personal: boolean; watchlists: boolean };
+  onClose: () => void;
+}) {
+  const both = personal && watchlists;
+  return (
+    <div className={`backup-status${both ? ' is-ok' : ''}`} role="status">
+      <span className="backup-icon" aria-hidden="true">
+        {both ? <Check size={18} strokeWidth={3} /> : '1/2'}
+      </span>
+      <span>
+        <strong>{both ? '两份备份都已恢复' : '这是两份备份中的一份，还没有全部恢复'}</strong>
+        <span>
+          个人记录：{personal ? '已恢复' : '还没恢复'}　片单：{watchlists ? '已恢复' : '还没恢复'}
+        </span>
+        {!both && <span>请接着上传另一份文件。</span>}
+      </span>
+      <button type="button" className="rs-close" aria-label="关闭提示" onClick={onClose}>
+        <X size={16} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 export default function DataSettings({
   tab,
   revision,
@@ -132,6 +164,32 @@ export default function DataSettings({
     [filename, setFilename] = useState(''),
     [sharingYear, setSharingYear] = useState<number | null>(null);
   const transfer = useRef<RestoreTransfer | null>(null);
+  // 分成两份的备份各自恢复，这里记住同一次导出的哪一份已经完成。
+  const [halves, setHalves] = useState<{
+    origin: string;
+    personal: boolean;
+    watchlists: boolean;
+  } | null>(null);
+  const finishHalf = (origin: string, half: 'personal' | 'watchlists', part: boolean) =>
+    setHalves((old) =>
+      old?.origin === origin || part
+        ? {
+            ...(old?.origin === origin ? old : { origin, personal: false, watchlists: false }),
+            [half]: true,
+          }
+        : old,
+    );
+  const { phase: listPhase } = useWatchlists();
+  const hasLists = listPhase === 'enabled' || listPhase === 'readOnly';
+  const exporting = useBackupExport();
+  const scoped = useScopedRestore((file, result) => {
+    if (result.scope !== 'watchlists') {
+      onChanged();
+      trash.reload();
+    } else if (!file.personal) finishHalf(originOf(file.archive), 'watchlists', isPart(file.name));
+  });
+  const scopedBusy =
+    scoped.stage.at === 'saving' || (scoped.stage.at === 'unknown' && scoped.stage.working);
   const cancelRestore = () => {
     transfer.current?.cancel();
     transfer.current = null;
@@ -139,6 +197,7 @@ export default function DataSettings({
     setPlan(null);
     setMessage('');
     setError('');
+    scoped.open(null);
   };
   useEffect(() => () => transfer.current?.cancel(), [account.accountId]);
   // 切换二级页时清掉上一页的提示。
@@ -209,12 +268,14 @@ export default function DataSettings({
     scope,
   );
   // 自动备份状态只在本机模式提供；邀请制返回 FEATURE_DISABLED，不请求。
-  const { data: automaticBackup, reload: reloadAutomaticBackup } = useRemote<{
-    enabled: boolean;
-    file: string | null;
-    lastSuccess: string | null;
-    error: string | null;
-  }>(
+  const { data: automaticBackup, reload: reloadAutomaticBackup } = useRemote<
+    AutoBackup & {
+      enabled: boolean;
+      file: string | null;
+      lastSuccess: string | null;
+      error: string | null;
+    }
+  >(
     String(revision),
     (signal, ctx) => api('/api/me/backup/status', { signal, accountId: ctx.accountId }),
     { ...scope, enabled: local && account.canPersonal },
@@ -244,6 +305,11 @@ export default function DataSettings({
   }
   async function prepare(value: unknown, name: string, size: number) {
     const header = value as { format?: string; version?: number; data?: unknown } | null;
+    const withLists = readScoped(value, name);
+    if (withLists) {
+      scoped.open(withLists);
+      return;
+    }
     let selected = value;
     if (header?.format === 'paper-screen-personal') {
       if (
@@ -272,7 +338,7 @@ export default function DataSettings({
     if (!backup) return;
     if (dryRun) transfer.current = new RestoreTransfer(account.accountId);
     const current = transfer.current;
-    if (!current || (!dryRun && !plan)) return;
+    if (!current || (!dryRun && (!plan?.localOnly || plan.sync.length))) return;
     let result: Plan;
     try {
       result = dryRun
@@ -297,6 +363,11 @@ export default function DataSettings({
           localStorage.setItem('paper-screen:legacy-migrated-at', new Date().toISOString());
         } catch {}
       setMessage(result.message);
+      finishHalf(
+        originOf(backup.backup as { owner?: unknown; exportedAt?: unknown }),
+        'personal',
+        isPart(filename),
+      );
       setPlan(null);
       setBackup(null);
       onChanged();
@@ -487,7 +558,7 @@ export default function DataSettings({
           {tab === 'data' && account.canPersonal && (
             <SettingsSection
               title="备份与恢复"
-              hint="含私密正文、草稿和发布历史。恢复前先预检，再选择保留或覆盖冲突项。新增和覆盖的笔记均为私密。网页支持最高 128 MiB 的文件，其中截图最多 100 MiB，其他内容最多 16 MiB。"
+              hint={`含私密正文、草稿、发布历史${hasLists ? '和片单' : ''}，请妥善保管。恢复前会先核对，有冲突时由你选择。恢复的笔记都是私密的。`}
             >
               {local && automaticBackup && (
                 <div
@@ -513,6 +584,9 @@ export default function DataSettings({
                             ? formatDate(automaticBackup.lastSuccess)
                             : '尚未成功'}
                         </span>
+                        {hasLists && automaticBackup.lastSuccess && (
+                          <span className="side-sub">{autoBackupLists(automaticBackup)}</span>
+                        )}
                       </>
                     ) : (
                       <>
@@ -527,18 +601,7 @@ export default function DataSettings({
               )}
               {local && automaticBackup?.error && <ErrorNotice message={automaticBackup.error} />}
               <div className="data-actions">
-                <Button
-                  className="button-blue"
-                  disabled={busy}
-                  onClick={() =>
-                    void action(async () => {
-                      setMessage(await downloadPersonalBackup(account.accountId));
-                    })
-                  }
-                >
-                  <Download size={16} />
-                  下载个人备份
-                </Button>
+                <ExportButton backup={exporting} disabled={busy || scopedBusy} />
                 {account.canPersonal && (
                   <label className="button button-outline file-button">
                     <Upload size={16} />
@@ -547,12 +610,14 @@ export default function DataSettings({
                       aria-label="选择备份文件"
                       type="file"
                       accept=".json,application/json"
-                      disabled={busy}
+                      disabled={busy || scopedBusy}
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
+                        if (!file) return;
                         cancelRestore();
-                        if (file)
+                        exporting.close();
+                        {
                           void action(async () => {
                             if (file.size > restoreFileLimit)
                               throw new Error('网页恢复最多 128 MiB。请保留原文件，不要公开分享。');
@@ -565,27 +630,25 @@ export default function DataSettings({
                             }
                             await prepare(value, file.name, file.size);
                           });
+                        }
                       }}
                     />
                   </label>
                 )}
               </div>
-              {!local && <RestoreSync revision={revision} />}
+              <ExportResult backup={exporting} />
+              {halves && <Halves halves={halves} onClose={() => setHalves(null)} />}
+              <ScopedRestorePanel
+                key={scoped.file ? originOf(scoped.file.archive) + scoped.file.name : ''}
+                restore={scoped}
+                onClose={cancelRestore}
+              />
               {error && backup !== null && <ErrorNotice message={error} />}
               {backup !== null && (
                 <div className="restore-plan drop-in">
-                  <ol className="steps">
-                    {['选择文件', '预检', '写入'].map((label, i) => (
-                      <li
-                        key={label}
-                        className={step > i ? 'is-done' : step === i + 1 ? 'is-current' : ''}
-                      >
-                        <span>{step > i + 1 ? '✓' : i + 1}</span>
-                        {label}
-                      </li>
-                    ))}
-                  </ol>
+                  <Steps labels={['选择文件', '预检', '写入']} step={step} />
                   <p>待恢复：{filename}</p>
+                  {hasLists && <p>这份文件不含片单，你现有的片单不会改变。</p>}
                   {backup.groups.length > 0 && (
                     <p>截图将分批上传，预检后请在 15 分钟内确认。超时可重新预检。</p>
                   )}

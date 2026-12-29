@@ -37,6 +37,7 @@ export class ApiError extends Error {
     message: string,
     public code?: ApiCode,
     public retryAfter?: number,
+    public details?: unknown,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -118,6 +119,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
         value.error || '请求失败',
         typeof value.code === 'string' ? value.code : undefined,
         Number.isFinite(retry) && retry > 0 ? retry : undefined,
+        typeof value.code === 'string' && value.code.startsWith('WL_') ? value.details : undefined,
       );
     }
     return value as T;

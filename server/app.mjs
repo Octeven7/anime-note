@@ -37,8 +37,9 @@ import {
   ratingHistory,
   addRating,
 } from './personal.mjs';
-import { exportPersonal } from './backup.mjs';
-import { restoreUpload, restoreQueue } from './restore.mjs';
+import { restoreUpload } from './restore.mjs';
+import { watchlistRoute, watchlistService } from './watchlists.mjs';
+import { WatchlistError } from './watchlist-common.mjs';
 import { restoreParts } from './restore-parts.mjs';
 import { autoBackup } from './auto-backup.mjs';
 import { calendarService } from './calendar.mjs';
@@ -58,6 +59,7 @@ import { accountEmailService } from './auth-email.mjs';
 import * as community from './community.mjs';
 
 import { monitor, avatarPng, restrict } from './operations.mjs';
+import { crashReport, failureCode } from './operation-codes.mjs';
 import { series, overrideSeries } from './series.mjs';
 import * as seriesAdmin from './series-admin.mjs';
 import * as handbooks from './handbooks.mjs';
@@ -151,6 +153,8 @@ export async function readJson(
 }
 
 function errorCode(error) {
+  if (error instanceof WatchlistError) return error.code;
+  if (error instanceof ServiceError && error.code === 'WL_DAILY_PENDING') return error.code;
   if (error?.code && AUTH_ERROR_CODES.has(error.code)) return error.code;
   if (error instanceof InputError) return 'VALIDATION_ERROR';
   if (error instanceof ServiceError && error.status === 404) return 'NOT_FOUND';
@@ -166,10 +170,12 @@ export function createApp({
   config,
   authOptions,
   bangumiOptions,
+  watchlistOptions,
   emailOptions,
   releaseNotes,
 }) {
   const runtime = completeRuntimeConfig(config);
+  const watchlists = watchlistService(db, watchlistOptions);
   const desktop = desktopService(db, runtime.mode);
   const ops = runtime.mode === 'invite' ? monitor(db) : null;
   const auth = createAuthService(db, { ...authOptions, config: runtime });
@@ -179,7 +185,13 @@ export function createApp({
     if (!communityEnabled)
       throw new ServiceError(403, '邀请制内测暂未开启社区功能', 'FEATURE_DISABLED');
   }
-  const backups = runtime.mode === 'local' ? autoBackup(db, { directory: backupDirectory }) : null;
+  const backups =
+    runtime.mode === 'local'
+      ? autoBackup(db, {
+          directory: backupDirectory,
+          canExport: watchlists.handle(null, { op: 'capabilities' }).canExport === true,
+        })
+      : null;
   const inFlight = new Map();
   const calendar = calendarService(db, client);
   const bangumiConnection = bangumiConnectionService(db, {
@@ -188,30 +200,22 @@ export function createApp({
     onDelivery: ops?.onDelivery,
     origin: runtime.appOrigin,
   });
-  const restores = restoreQueue(db, bangumiConnection);
   const parts = restoreParts();
   const bangumiImport = bangumiImportService(db, client, bangumiConnection);
   const poster = posterService(db, posterOptions);
   try {
     messages.syncReleaseNotes(db, releaseNotes ?? messages.loadReleaseNotes());
   } catch (error) {
-    console.error(`Release notes skipped: ${error.message}`);
+    console.error('Release notes skipped', crashReport(error));
   }
-  let cleanupTimer;
+  let cleanupTimer, watchlistTimer;
   const send = (res, status, data, headers = {}) => {
     if (status >= 400) {
       if (data?.code === 'AUTH_REQUIRED')
         res.operationCode = requestSessionToken(res.req, runtime)
           ? 'SESSION_INVALID'
           : 'SESSION_MISSING';
-      res.operationCode ??= AUTH_ERROR_CODES.has(data?.code)
-        ? data.code
-        : {
-            413: 'PAYLOAD_TOO_LARGE',
-            405: 'METHOD_NOT_ALLOWED',
-            500: 'INTERNAL_ERROR',
-            502: 'UPSTREAM_ERROR',
-          }[status];
+      res.operationCode ??= failureCode(status, data?.code);
       if (Number.isInteger(data?.upstreamStatus)) res.operationUpstream = data.upstreamStatus;
     }
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
@@ -599,6 +603,17 @@ export function createApp({
           if (!me) return;
         }
         if (me) identify?.(me.userId);
+        const listRoute = me && watchlistRoute(req.method, url.pathname);
+        if (listRoute) {
+          const large = ['preview', 'watchlists'].includes(listRoute.op);
+          const body =
+            req.method === 'GET'
+              ? undefined
+              : await readPersonalJson(req, me, large ? 17 * 1024 * 1024 : 512 * 1024);
+          const result = watchlists.handle(me, listRoute, body, () => revalidatePersonal(req, me));
+          send(res, listRoute.op === 'create' ? 201 : 200, result);
+          return;
+        }
         if (req.method === 'POST' && url.pathname === '/api/me/desktop/approve') {
           const body = await readPersonalJson(req, me, 1024);
           send(
@@ -932,7 +947,7 @@ export function createApp({
           if (!result)
             throw new ServiceError(
               409,
-              '请确认已开启 Bangumi 已看同步，且有在团子手记记录的正篇进度。',
+              '请确认已开启 Bangumi 已看同步，且有本站记录的正篇进度或已暂停的其他章节。',
             );
           send(res, 200, result);
           return;
@@ -1236,7 +1251,9 @@ export function createApp({
             return;
           }
           if (req.method === 'GET' && action === 'progress') {
-            send(res, 200, progress(db, me.userId, id));
+            const current = progress(db, me.userId, id);
+            if (bangumiConnection.hasPausedExtras(me.userId, id)) current.pausedExtras = true;
+            send(res, 200, current);
             return;
           }
           if (req.method === 'GET' && action === 'collection') {
@@ -1334,18 +1351,25 @@ export function createApp({
         }
         if (req.method === 'GET' && url.pathname === '/api/me/backup') {
           res.setHeader('Content-Disposition', 'attachment; filename="dango-note-personal.json"');
-          send(res, 200, exportPersonal(db, me.userId));
+          send(
+            res,
+            200,
+            watchlists.handle(
+              me,
+              { op: 'download', split: url.searchParams.get('split') === '1' },
+              null,
+              () => revalidatePersonal(req, me),
+            ),
+          );
           return;
         }
         if (url.pathname === '/api/me/backup/sync' && req.method === 'POST') {
           const payload = await readPersonalJson(req, me, MAX_BODY);
           object(payload, ['batch']);
-          restores.retry(me.userId, payload.batch);
-          send(res, 200, restores.status(me.userId));
-          return;
+          throw new ServiceError(410, '恢复同步已停用，旧任务不会发送。');
         }
         if (url.pathname === '/api/me/backup/sync' && req.method === 'GET') {
-          send(res, 200, restores.status(me.userId));
+          send(res, 200, { enabled: false, total: 0, pending: 0, confirmed: 0, errors: [] });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/me/backup/parts') {
@@ -1355,18 +1379,28 @@ export function createApp({
         }
         if (req.method === 'POST' && url.pathname === '/api/me/backup/restore') {
           const payload = await readPersonalJson(req, me, 17 * 1024 * 1024);
+          if (payload?.backup?.version === 3) {
+            if (!['personal', 'all'].includes(payload.scope))
+              throw new WatchlistError(400, 'WL_SCOPE_REQUIRED', '请选择恢复范围。');
+            const route = {
+              op: payload.scope,
+              method: 'POST',
+              path: url.pathname,
+              write: payload.dryRun === false,
+              parts,
+            };
+            send(
+              res,
+              200,
+              watchlists.handle(me, route, payload, () => revalidatePersonal(req, me)),
+            );
+            return;
+          }
           object(payload, ['backup', 'dryRun', 'choices', 'token', 'upload']);
           const result = parts.restore(me, payload, (assembled) =>
-            restoreUpload(
-              db,
-              me.userId,
-              runtime.mode === 'invite',
-              assembled,
-              bangumiConnection.status(me.userId).connection,
-            ),
+            restoreUpload(db, me.userId, runtime.mode === 'invite', assembled),
           );
           send(res, 200, result);
-          if (result.pending) restores.start();
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -1508,13 +1542,18 @@ export function createApp({
                 ? 502
                 : 500;
         const code = errorCode(error);
-        if (status === 500) console.error('API error:', error.message);
+        if (status === 500) {
+          const report = crashReport(error);
+          res.operationCode = report.code;
+          console.error('API error', report);
+        }
         if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
         // Don't keep draining an upload that has already timed out.
         if (status === 408) res.setHeader('Connection', 'close');
         send(res, status, {
           error: status === 500 ? '服务器内部错误' : error.message,
           ...(code ? { code } : {}),
+          ...(error instanceof WatchlistError && error.details ? { details: error.details } : {}),
           ...(Number.isInteger(error.upstreamStatus)
             ? { upstreamStatus: error.upstreamStatus }
             : {}),
@@ -1529,9 +1568,19 @@ export function createApp({
   }
   let watchedTimer;
   server.on('listening', () => {
-    restores.start();
+    if (watchlists.cleanup) {
+      const sweep = () => {
+        try {
+          watchlists.cleanup();
+        } catch {
+          console.error('Watchlist cleanup failed');
+        }
+      };
+      sweep();
+      watchlistTimer = setInterval(sweep, 10000);
+      watchlistTimer.unref();
+    }
     watchedTimer = setInterval(() => {
-      restores.start();
       Promise.all([
         bangumiConnection.retryDueWatched(),
         bangumiConnection.retryDueRating(),
@@ -1544,7 +1593,7 @@ export function createApp({
       auth.cleanup();
       accountEmail.cleanup();
     } catch (error) {
-      console.error('Auth cleanup failed:', error.message);
+      console.error('Auth cleanup failed', crashReport(error));
     }
     cleanupTimer = setInterval(
       () => {
@@ -1552,7 +1601,7 @@ export function createApp({
           auth.cleanup();
           accountEmail.cleanup();
         } catch (error) {
-          console.error('Auth cleanup failed:', error.message);
+          console.error('Auth cleanup failed', crashReport(error));
         }
       },
       60 * 60 * 1000,
@@ -1561,9 +1610,9 @@ export function createApp({
     backups?.start();
   });
   server.on('close', () => {
+    clearInterval(watchlistTimer);
     clearInterval(watchedTimer);
     clearInterval(cleanupTimer);
-    restores.close();
     parts.close();
     backups?.close();
     poster.close();

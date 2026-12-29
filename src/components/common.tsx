@@ -253,7 +253,7 @@ function flipTo(el: HTMLElement | null, swap: () => void) {
 }
 
 /** 只有团子海报的占位，不请求真海报。 */
-function StandInPoster({ scene }: { scene: number }) {
+export function StandInPoster({ scene }: { scene: number }) {
   return (
     <div className="poster">
       <div className="poster-default" dangerouslySetInnerHTML={defaultPosterHtml(scene)} />

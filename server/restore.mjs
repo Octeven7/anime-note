@@ -1,34 +1,78 @@
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { checkCompanionQuota } from './companion.mjs';
-import { exportPersonal, restorePersonal } from './backup.mjs';
+import { dailyPending, exportPersonal, restorePersonal } from './backup.mjs';
 import { ServiceError, addRating } from './personal.mjs';
 import { InputError } from './catalog.mjs';
 
 const secret = randomBytes(32);
 const invalid = () => {
-  throw new ServiceError(409, '记录或同步设置已变化，请重新预检。');
+  throw new ServiceError(409, '记录已变化，请重新预检。');
 };
 const labels = { doing: '在看', wish: '想看', done: '看过', hold: '搁置', dropped: '抛弃' };
 const latest =
   'SELECT * FROM overall_ratings WHERE user_id=? AND subject_id=? ORDER BY rated_at DESC,rowid DESC LIMIT 1';
 
-export function restoreUpload(db, userId, hosted, payload, connection) {
+// Older callers may still supply a fifth argument with connection metadata.
+// It must never change transaction ownership or trigger a delivery.
+export function restoreUpload(db, userId, hosted, payload) {
+  return mergeUpload(db, userId, hosted, payload);
+}
+
+export function mergeV3Records(db, userId, payload, bindV3) {
+  if (!db.isTransaction || typeof bindV3 !== 'function')
+    throw new Error('Missing v3 restore context');
+  return mergeUpload(db, userId, true, payload, bindV3);
+}
+
+function mergeUpload(db, userId, hosted, payload, bindV3) {
   const { backup, dryRun, token, choices, upload } = payload;
   if (typeof dryRun !== 'boolean' || !backup?.data)
     throw new InputError('请先选择本站个人备份并预检。');
-  // Bind every image to the preview without serializing two full image collections at once.
-  const snapshot = JSON.stringify(
-    [userId, upload, backup, connection, exportPersonal(db, userId).data],
-    (key, value) =>
-      key === 'images' && typeof value === 'string'
-        ? createHash('sha256').update(value).digest('hex')
-        : value,
-  );
-  const digest = createHmac('sha256', secret).update(snapshot).digest('hex');
-  if (!dryRun && (token !== digest || typeof choices !== 'string' || /[^01]/.test(choices)))
-    invalid();
+  let pending, digest;
+  function begin(shelves) {
+    pending = shelves;
+    if (Array.isArray(data.revisions))
+      for (const r of data.revisions) {
+        if (
+          typeof r?.id === 'string' &&
+          typeof r?.note_id === 'string' &&
+          !hasRevision.get(r.id, userId, r.note_id)
+        )
+          extraHistory.add(r.note_id);
+      }
+
+    // A pending task with no shelf adds a choice to the plan. Bind these extra
+    // positions so a finished task cannot shift later choices onto other rows.
+    const incomingShelves = new Set(data.collections.map((c) => c?.subject_id));
+    const external = new Set(
+      data.subjects.filter((s) => incomingShelves.has(s?.id)).map((s) => s?.bangumi_id),
+    );
+    const subject = db.prepare('SELECT bangumi_id FROM subjects WHERE id=?');
+    const current = exportPersonal(db, userId).data;
+    const collected = new Set(current.collections.map((c) => c.subject_id));
+    const missing = [...pending.keys()]
+      .filter((sid) => !collected.has(sid) && external.has(subject.get(sid)?.bangumi_id))
+      .sort();
+    const snapshot = JSON.stringify(
+      [userId, upload, backup, 'local-only-v2', current],
+      (key, value) =>
+        key === 'images' && typeof value === 'string'
+          ? createHash('sha256').update(value).digest('hex')
+          : value,
+    );
+    const proof = createHmac('sha256', secret).update(snapshot).digest('hex');
+    digest = missing.length
+      ? createHmac('sha256', secret)
+          .update(JSON.stringify([proof, missing]))
+          .digest('hex')
+      : proof;
+    if (bindV3) digest = bindV3(digest);
+    if (!dryRun) {
+      if (missing.length && token === proof) throw dailyPending();
+      if (token !== digest || typeof choices !== 'string' || /[^01]/.test(choices)) invalid();
+    }
+  }
   const conflicts = [],
-    jobs = new Map(),
     kept = new Set(),
     replacing = new Set(),
     ratingGroups = new Map(),
@@ -44,15 +88,6 @@ export function restoreUpload(db, userId, hosted, payload, connection) {
   const hasRevision = db.prepare(
     'SELECT 1 FROM note_revisions r JOIN notes n ON n.id=r.note_id WHERE r.id=? AND n.user_id=? AND r.note_id=?',
   );
-  if (Array.isArray(data.revisions))
-    for (const r of data.revisions) {
-      if (
-        typeof r?.id === 'string' &&
-        typeof r?.note_id === 'string' &&
-        !hasRevision.get(r.id, userId, r.note_id)
-      )
-        extraHistory.add(r.note_id);
-    }
   const incoming = new Map();
   for (const r of data.ratings ?? [])
     if (r && (incoming.get(r.subject_id)?.rated_at ?? '') <= r.rated_at)
@@ -61,7 +96,7 @@ export function restoreUpload(db, userId, hosted, payload, connection) {
     (Array.isArray(data.subjects) ? data.subjects : []).map((s) => [s?.bangumi_id, s?.id]),
   );
   let replaced = 0;
-  function ask(kind, row, current, next) {
+  function ask(kind, row, current, next, locked = false, paused = false) {
     const name = db
       .prepare("SELECT coalesce(nullif(name_cn,''),name) name FROM subjects WHERE id=?")
       .get(row.subject_id)?.name;
@@ -74,18 +109,17 @@ export function restoreUpload(db, userId, hosted, payload, connection) {
         name: name + (ep != null ? ' · 第 ' + ep + ' 集' : ''),
         current,
         next,
+        ...(locked ? { dailyPending: true } : {}),
+        ...(paused ? { dailyPaused: true } : {}),
       }) - 1;
     if (dryRun) return false;
     if (choices[index] === undefined) invalid();
     if (choices[index] === '1') {
+      if (locked) throw dailyPending();
       replaced++;
       return true;
     }
     return false;
-  }
-  function job(sid) {
-    if (!jobs.has(sid)) jobs.set(sid, {});
-    return jobs.get(sid);
   }
   function handle(table, row, old) {
     if (old?.user_id && old.user_id !== userId)
@@ -169,15 +203,20 @@ export function restoreUpload(db, userId, hosted, payload, connection) {
       const shelf = table === 'collections',
         field = shelf ? 'status' : 'watched',
         label = (v) => (shelf ? labels[v] : v ? '已看' : '未看');
+      const locked = shelf && pending.has(sid);
       if (
-        old &&
-        old[field] !== row[field] &&
-        !ask(shelf ? '收藏' : '进度', row, label(old[field]), label(row[field]))
+        (old || locked) &&
+        old?.[field] !== row[field] &&
+        !ask(
+          shelf ? '收藏' : '进度',
+          row,
+          old ? label(old[field]) : '未收藏',
+          label(row[field]),
+          locked,
+          locked && pending.get(sid),
+        )
       )
         return true;
-      if (shelf && connection?.syncCollection) job(sid).collection = row.status;
-      if (!shelf && connection?.syncWatched && row.watched)
-        (job(sid).episodes ??= []).push(row.episode_id);
       if (old) {
         if (old[field] !== row[field]) {
           if (shelf)
@@ -195,7 +234,21 @@ export function restoreUpload(db, userId, hosted, payload, connection) {
     if (table === 'watch_events' && old) {
       if (old.subject_id !== sid || old.episode_id !== row.episode_id)
         throw new InputError('观看历史关联不一致');
-      if (old.watched_at !== row.watched_at && ask('观看时间', row, old.watched_at, row.watched_at))
+      if (old.watched_at === row.watched_at) return true;
+      // The catch-up button relies on this event matching current progress.
+      // Keep that evidence until the pending episode is resolved.
+      const task =
+        pending.has(sid) &&
+        db
+          .prepare(
+            `
+        SELECT q.retry_at FROM bangumi_watched_retries q
+        JOIN episode_progress p ON p.user_id=q.user_id AND p.episode_id=q.episode_id
+        WHERE q.user_id=? AND q.episode_id=? AND p.subject_id=? AND p.watched=1 AND p.updated_at=?
+      `,
+          )
+          .get(userId, row.episode_id, sid, old.watched_at);
+      if (ask('观看时间', row, old.watched_at, row.watched_at, !!task, task?.retry_at === null))
         db.prepare('UPDATE watch_events SET watched_at=? WHERE user_id=? AND id=?').run(
           row.watched_at,
           userId,
@@ -231,126 +284,26 @@ export function restoreUpload(db, userId, hosted, payload, connection) {
     if (!dryRun && choices.length !== conflicts.length) invalid();
     for (const [sid, score] of ratingGroups) {
       if (!score) continue;
-      let rating = db.prepare(latest).get(userId, sid);
-      if (rating?.score !== score) rating = addRating(db, userId, sid, { score }).current;
-      if (connection?.syncRating) job(sid).rating = rating.id;
+      const rating = db.prepare(latest).get(userId, sid);
+      if (rating?.score !== score) addRating(db, userId, sid, { score });
     }
-    const batch = randomUUID();
-    if (!dryRun && connection) {
-      if (db.prepare('SELECT 1 FROM restore_sync WHERE user_id=? AND result IS NULL').get(userId))
-        throw new ServiceError(409, '上一次备份仍在同步，请稍后再试。');
-      db.prepare('DELETE FROM restore_sync WHERE user_id=?').run(userId);
-      const save = db.prepare(
-        'INSERT INTO restore_sync(user_id,subject_id,batch,target,payload) VALUES(?,?,?,?,?)',
-      );
-      for (const [sid, task] of jobs)
-        save.run(userId, sid, batch, connection.bangumiId, JSON.stringify(task));
-    }
-    const sync = [
-      connection?.syncCollection && '收藏',
-      connection?.syncRating && '评分',
-      connection?.syncWatched && '已看进度',
-    ].filter(Boolean);
     return dryRun
-      ? { token: digest, conflicts, sync, message: '预检完成' }
+      ? { token: digest, conflicts, sync: [], syncCount: 0, localOnly: true, message: '预检完成' }
       : {
-          pending: jobs.size,
+          ...(bindV3 ? { replaced, kept: conflicts.length - replaced } : {}),
+          pending: 0,
+          localOnly: true,
           message:
             '恢复完成，覆盖 ' +
             replaced +
             ' 项，保留 ' +
             (conflicts.length - replaced) +
-            ' 项。' +
-            (jobs.size
-              ? '正在核对 Bangumi。'
-              : sync.length
-                ? '没有需要同步的记录。'
-                : '未开启 Bangumi 自动同步。'),
+            ' 项。仅写入团子手记，未向 Bangumi 同步。',
         };
   }
-  return restorePersonal(db, backup, { userId, dryRun, plan: { hosted, handle, finish, kept } });
-}
-export function restoreQueue(db, bgm) {
-  let busy = false,
-    timer,
-    closed = false;
-  function start() {
-    if (busy || closed) return;
-    busy = true;
-    const step = async () => {
-      if (closed) return;
-      try {
-        const row = db
-          .prepare('SELECT * FROM restore_sync WHERE result IS NULL ORDER BY rowid LIMIT 1')
-          .get();
-        if (!row) {
-          busy = false;
-          return;
-        }
-        let result = 'ok',
-          delay = 650;
-        try {
-          await bgm.syncRestored(row.user_id, row.subject_id, row.target, JSON.parse(row.payload));
-        } catch (error) {
-          result =
-            {
-              401: '请重新授权',
-              403: '无权限',
-              404: '未找到收藏',
-              409: '数据或绑定已变化',
-              429: '请求过于频繁',
-            }[error.status] ?? '读回未确认';
-          if (error.status === 429 || error.retryAt)
-            delay = Math.max(60000, (error.retryAt || 0) - Date.now());
-        }
-        if (closed) return;
-        db.prepare(
-          'UPDATE restore_sync SET result=? WHERE user_id=? AND subject_id=? AND batch=?',
-        ).run(result, row.user_id, row.subject_id, row.batch);
-        timer = setTimeout(step, delay);
-        timer.unref();
-      } catch {
-        busy = false;
-        console.warn('备份同步任务中断');
-      }
-    };
-    timer = setTimeout(step, 0);
-    timer.unref();
-  }
-  function status(userId) {
-    const summary = db
-      .prepare(
-        "SELECT count(*) total,count(*) FILTER(WHERE result IS NULL) pending,count(*) FILTER(WHERE result='ok') confirmed FROM restore_sync WHERE user_id=?",
-      )
-      .get(userId);
-    const errors = db
-      .prepare(
-        "SELECT coalesce(nullif(s.name_cn,''),s.name) name,r.result FROM restore_sync r JOIN subjects s ON s.id=r.subject_id WHERE r.user_id=? AND r.result<>'ok' LIMIT 20",
-      )
-      .all(userId);
-    const batch = db
-      .prepare('SELECT batch FROM restore_sync WHERE user_id=? LIMIT 1')
-      .get(userId)?.batch;
-    return { ...summary, errors, batch };
-  }
-  return {
-    start,
-    status,
-    retry(userId, batch) {
-      if (
-        typeof batch !== 'string' ||
-        !db
-          .prepare(
-            "UPDATE restore_sync SET result=NULL WHERE user_id=? AND batch=? AND result<>'ok'",
-          )
-          .run(userId, batch).changes
-      )
-        invalid();
-      start();
-    },
-    close() {
-      closed = true;
-      clearTimeout(timer);
-    },
-  };
+  return restorePersonal(db, backup, {
+    userId,
+    dryRun,
+    plan: { outer: !!bindV3, hosted, begin, handle, finish, kept },
+  });
 }

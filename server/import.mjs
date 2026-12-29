@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2),
-  db = openDatabase();
+  db = openDatabase(undefined, { allowWatchlists: true });
 try {
   if (args[0] === 'subject') {
     if (args.length < 2) throw new Error('Provide Bangumi subject IDs');

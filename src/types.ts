@@ -98,6 +98,7 @@ export interface Page<T> {
   limit: number;
 }
 export interface Progress {
+  pausedExtras?: boolean;
   subjectId: string;
   collection: { status: string; updated_at: string } | null;
   episodes: { episode_id: string; watched: boolean; updated_at: string }[];

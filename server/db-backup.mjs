@@ -25,7 +25,7 @@ export const EXIT_CODES = Object.freeze({
   TARGET: 9,
 });
 
-export const SUPPORTED_SCHEMA_VERSION = 36;
+export const SUPPORTED_SCHEMA_VERSION = 37;
 
 export const REQUIRED_TABLES = Object.freeze([
   'schema_migrations',
@@ -244,6 +244,9 @@ function inspectAppDatabase(db, { exitCode, label }) {
     throw fail(exitCode, `无法读取${label}的表结构`, { cause: error });
   }
   const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
+  if (version >= 37)
+    for (const table of ['watchlists', 'watchlist_items', 'watchlist_requests'])
+      if (!tables.has(table)) missing.push(table);
   if (version >= 36 && !tables.has('feedback_reports')) missing.push('feedback_reports');
   if (version >= 33 && !tables.has('handbook_versions')) missing.push('handbook_versions');
   if (version >= 34 && !tables.has('desktop_grants')) missing.push('desktop_grants');
@@ -310,6 +313,19 @@ function inspectAppDatabase(db, { exitCode, label }) {
     throw fail(exitCode, `${label}缺少 Bangumi 收藏同步字段`);
   if (missing.length)
     throw fail(exitCode, `${label}缺少必要的表：${missing.slice(0, 5).join('、')}`);
+  if (version === 37) {
+    const uniqueName = db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='index' AND name='wl_name' AND tbl_name='watchlists'",
+      )
+      .get()?.sql;
+    if (
+      !/^CREATE UNIQUE INDEX wl_name ON watchlists\(user_id,name_key\) WHERE deleted_at IS NULL$/i.test(
+        uniqueName ?? '',
+      )
+    )
+      throw fail(exitCode, `${label}缺少片单名称唯一约束`);
+  }
   return version;
 }
 
@@ -412,7 +428,11 @@ async function publishWithoutOverwrite(temporary, target, conflictCode = EXIT_CO
  * Creates a consistent whole-database snapshot with SQLite's online backup API.
  * Source defaults to DATABASE_PATH (or data/anime-note.sqlite).
  */
-export async function backupDatabase({ source = defaultDatabasePath(), output } = {}) {
+export async function backupDatabase({
+  source = defaultDatabasePath(),
+  output,
+  offline = false,
+} = {}) {
   if (!output) throw fail(EXIT_CODES.USAGE, '必须用 --out 指定输出文件');
   const requestedSource = resolve(source);
   const outputPath = resolve(output);
@@ -435,7 +455,14 @@ export async function backupDatabase({ source = defaultDatabasePath(), output } 
   let db;
   try {
     try {
-      db = openInspection(sourcePath);
+      if (offline) {
+        // In WAL mode an ordinary write lock would still admit old readers.
+        // Acquire the exclusive lock before the first read, and hold it through backup.
+        db = new DatabaseSync(sourcePath);
+        db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;');
+      } else {
+        db = openInspection(sourcePath);
+      }
     } catch (error) {
       if (isPermissionError(error))
         throw fail(EXIT_CODES.PERMISSION, '无法打开源数据库：权限不足', { cause: error });

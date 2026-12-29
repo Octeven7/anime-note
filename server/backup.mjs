@@ -1,3 +1,4 @@
+import { backupSubject } from './backup-titles.mjs';
 import { upsertSubject, InputError } from './catalog.mjs';
 import { LOCAL_USER_ID, object, string, validateContent, ServiceError } from './personal.mjs';
 import {
@@ -20,7 +21,8 @@ const names = [
   'ratings',
 ];
 export function exportPersonal(db, userId) {
-  db.exec('BEGIN');
+  const nested = db.isTransaction;
+  if (!nested) db.exec('BEGIN');
   try {
     const notes = db.prepare('SELECT * FROM notes WHERE user_id=? ORDER BY id').all(userId);
     const companionBatches = db
@@ -64,11 +66,10 @@ export function exportPersonal(db, userId) {
     const episodeIds = new Set(
       [...notes, ...progress, ...watches].map((r) => r.episode_id).filter(Boolean),
     );
-    const subjects = [...subjectIds].map((id) =>
-      db
-        .prepare('SELECT id,bangumi_id,name,name_cn,air_date,nsfw FROM subjects WHERE id=?')
-        .get(id),
+    const subject = db.prepare(
+      'SELECT id,bangumi_id,name,name_cn,air_date,nsfw FROM subjects WHERE id=?',
     );
+    const subjects = [...subjectIds].map((id) => backupSubject(subject.get(id)));
     const episodes = [...episodeIds].map((id) =>
       db
         .prepare(
@@ -96,10 +97,10 @@ export function exportPersonal(db, userId) {
         ...(privateSubjects.length ? { bangumiPrivateSubjects: privateSubjects } : {}),
       },
     };
-    db.exec('COMMIT');
+    if (!nested) db.exec('COMMIT');
     return result;
   } catch (e) {
-    db.exec('ROLLBACK');
+    if (!nested && db.isTransaction) db.exec('ROLLBACK');
     throw e;
   }
 }
@@ -127,6 +128,33 @@ function fields(row, list) {
 }
 function sameRow(a, b) {
   return Object.keys(b).every((k) => a[k] === b[k]);
+}
+
+export function dailyPending() {
+  return new ServiceError(
+    409,
+    '日常同步任务尚未完成，本次未写入。请重新预检并保留待同步的记录，或处理同步任务后再试。',
+    'WL_DAILY_PENDING',
+  );
+}
+
+// Any of these tasks can create a missing remote collection from the local shelf.
+// Include delayed and paused retries, which may resume after the restore.
+function pendingShelves(db, userId) {
+  return new Map(
+    db
+      .prepare(
+        `
+    SELECT subject_id, max(paused) AS paused FROM (
+    SELECT subject_id, 0 AS paused FROM bangumi_collection_jobs WHERE user_id=?
+    UNION ALL SELECT subject_id, 0 FROM bangumi_writes WHERE user_id=?
+    UNION ALL SELECT subject_id, 0 FROM bangumi_rating_retries WHERE user_id=?
+    UNION ALL SELECT e.subject_id, w.retry_at IS NULL FROM bangumi_watched_retries w JOIN episodes e ON e.id=w.episode_id
+      WHERE w.user_id=?) GROUP BY subject_id`,
+      )
+      .all(userId, userId, userId, userId)
+      .map((r) => [r.subject_id, !!r.paused]),
+  );
 }
 
 export function restorePersonal(
@@ -186,8 +214,13 @@ export function restorePersonal(
     ).run(...columns.map((k) => row[k]));
     counts[table] = (counts[table] || 0) + 1;
   }
-  db.exec('BEGIN IMMEDIATE');
+  // v3 owns the outer transaction, including its watchlists and receipt.
+  const outer = plan?.outer === true;
+  if (outer && !db.isTransaction) throw new Error('Missing restore transaction');
+  if (!outer) db.exec('BEGIN IMMEDIATE');
   try {
+    const pending = pendingShelves(db, userId);
+    plan?.begin?.(pending);
     for (const s of data.subjects) {
       fields(s, ['id', 'bangumi_id', 'name', 'name_cn', 'air_date', 'nsfw']);
       id(s.id);
@@ -503,10 +536,18 @@ export function restorePersonal(
         '收藏状态或用户',
       );
       date(c.updated_at);
-      merge('collections', { ...c, user_id: userId, subject_id: mappedSubject(c.subject_id) }, [
-        'user_id',
-        'subject_id',
-      ]);
+      const sid = mappedSubject(c.subject_id);
+      // Non-interactive restore has no keep/replace prompt. Never insert a
+      // previously absent shelf that an outstanding write could pick up.
+      if (
+        !plan &&
+        pending.has(sid) &&
+        db
+          .prepare('SELECT status FROM collections WHERE user_id=? AND subject_id=?')
+          .get(userId, sid)?.status !== c.status
+      )
+        throw dailyPending();
+      merge('collections', { ...c, user_id: userId, subject_id: sid }, ['user_id', 'subject_id']);
     }
     for (const p of data.progress) {
       fields(p, ['user_id', 'subject_id', 'episode_id', 'watched', 'updated_at']);
@@ -585,7 +626,7 @@ export function restorePersonal(
       ]);
     }
     const report = plan?.finish();
-    db.exec(dryRun ? 'ROLLBACK' : 'COMMIT');
+    if (!outer) db.exec(dryRun ? 'ROLLBACK' : 'COMMIT');
     return {
       ...report,
       dryRun,
@@ -597,7 +638,7 @@ export function restorePersonal(
         (dryRun ? '校验通过，未写入数据' : '恢复完成，笔记均保持私密；已有不同内容不会被覆盖'),
     };
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (!outer && db.isTransaction) db.exec('ROLLBACK');
     if (error instanceof InputError || error instanceof ServiceError) throw error;
     throw new InputError('备份关联或数据约束校验失败，已回滚');
   }

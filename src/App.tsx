@@ -49,6 +49,9 @@ import { startDialogMotion } from './motion/dialogs';
 import { startSliders } from './motion/slider';
 import { switchTheme } from './motion/extras';
 import { logoMood } from './motion/moods';
+import WatchlistsPage from './watchlists/WatchlistsPage';
+import { WatchlistDialogs } from './watchlists/dialogs';
+import { Notices } from './watchlists/parts';
 import type { Subject, Episode, Feeling, Note, Progress, Page } from './types';
 
 const NAV = [
@@ -498,6 +501,19 @@ export default function App() {
           />
         ) : path === '/catalog' ? (
           <Catalog key={query} query={query} navigate={navigate} />
+        ) : path === '/library/watchlists' || path.startsWith('/library/watchlists/') ? (
+          <WatchlistsPage
+            key={path}
+            id={path.slice('/library/watchlists/'.length)}
+            fallback={
+              <NotesPage
+                mode="library"
+                revision={revision}
+                onChanged={reload}
+                onEdit={(n) => void editNote(n)}
+              />
+            }
+          />
         ) : path === '/library' || path.startsWith('/library/') || path === '/notes' ? (
           <NotesPage
             key={path}
@@ -572,7 +588,8 @@ export default function App() {
             <button type="button" className="link-button" onClick={() => setWelcome(true)}>
               使用引导
             </button>
-            {' · '}<a href="#/privacy">隐私说明</a>
+            {' · '}
+            <a href="#/privacy">隐私说明</a>
             {account.canPersonal && (
               <>
                 {' '}
@@ -637,6 +654,8 @@ export default function App() {
         />
       )}
       {feedback && <FeedbackDialog onClose={() => setFeedback(false)} />}
+      <WatchlistDialogs />
+      <Notices />
       {editor && (
         <EditorSurface
           key={editor.key}

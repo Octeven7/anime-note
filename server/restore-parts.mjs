@@ -1,3 +1,4 @@
+import { fail } from './watchlist-common.mjs';
 import { randomUUID } from 'node:crypto';
 import { InputError } from './catalog.mjs';
 import { companionBatchBytes, companionQuota } from './companion.mjs';
@@ -6,7 +7,8 @@ import { object, ServiceError } from './personal.mjs';
 // These buffers are deliberately outside SQLite. A restart discards an unfinished
 // upload. Only restoreUpload may write the assembled file, in one transaction.
 const lifetime = 15 * 60_000;
-const unavailable = () => {
+const unavailable = (scope) => {
+  if (scope) fail(409, 'WL_UPLOAD_EXPIRED', '截图上传已过期或不完整，请重新预检。');
   throw new ServiceError(409, '截图上传已过期或不完整，请重新预检。');
 };
 export function restoreParts() {
@@ -19,12 +21,13 @@ export function restoreParts() {
     reserved -= item.size;
     active.delete(id);
   }
-  function find(me, id) {
+  function find(me, id, scope) {
     const item = active.get(id);
-    if (!item || item.user !== me.userId || item.session !== me.sessionId) unavailable();
+    if (!item || item.user !== me.userId || item.session !== me.sessionId) unavailable(scope);
+    if (item.scope !== scope) fail(409, 'WL_UPLOAD_EXPIRED', '恢复范围已改变，请重新上传。');
     if (item.expires <= Date.now()) {
       drop(id);
-      unavailable();
+      unavailable(scope);
     }
     return item;
   }
@@ -35,17 +38,27 @@ export function restoreParts() {
     item.timer.unref();
   }
   function receive(me, body) {
-    object(body, ['upload', 'cancel', 'start', 'batches']);
+    object(body, ['upload', 'cancel', 'start', 'batches', 'scope']);
+    if (body.scope !== undefined && !['personal', 'all'].includes(body.scope))
+      fail(400, 'WL_SCOPE_REQUIRED', '请选择恢复范围。');
     const { upload, start, batches } = body;
     if (body.cancel === true) {
-      find(me, upload);
+      find(me, upload, body.scope);
       drop(upload);
       return { cancelled: true };
     }
     const item =
       upload === undefined
-        ? { user: me.userId, session: me.sessionId, parts: [], ids: new Set(), size: 0, bytes: 0 }
-        : find(me, upload);
+        ? {
+            scope: body.scope,
+            user: me.userId,
+            session: me.sessionId,
+            parts: [],
+            ids: new Set(),
+            size: 0,
+            bytes: 0,
+          }
+        : find(me, upload, body.scope);
     if (item.previewed || start !== item.parts.length) unavailable();
     if (
       !Array.isArray(batches) ||
@@ -92,7 +105,7 @@ export function restoreParts() {
 
   function restore(me, payload, run) {
     if (payload.upload === undefined) return run(payload);
-    const item = find(me, payload.upload);
+    const item = find(me, payload.upload, payload.scope);
     const data = payload.backup?.data;
     const rows = data?.companionBatches;
     if (
@@ -100,16 +113,19 @@ export function restoreParts() {
       rows.length !== item.parts.length ||
       (!payload.dryRun && !item.previewed)
     )
-      unavailable();
+      unavailable(payload.scope);
     for (const [i, row] of rows.entries()) {
       object(row, ['note_id']);
-      if (row.note_id !== item.parts[i].note_id) unavailable();
+      if (row.note_id !== item.parts[i].note_id) unavailable(payload.scope);
     }
-    data.companionBatches = item.parts.map(({ note_id, images }) => ({
+    const companionBatches = item.parts.map(({ note_id, images }) => ({
       note_id,
       images: images.toString(),
     }));
-    const result = run(payload);
+    const result = run({
+      ...payload,
+      backup: { ...payload.backup, data: { ...data, companionBatches } },
+    });
     if (payload.dryRun) {
       item.previewed = true;
       touch(payload.upload, item);

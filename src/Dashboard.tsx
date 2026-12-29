@@ -1,19 +1,26 @@
 import { useEffect, useState, useRef } from 'react';
 import { useAccount } from './components/Account';
 import { api } from './lib/api';
+import { adminHealth, healthSummary, isStuck, shortTime } from './lib/adminHealth';
+import type { CatalogError, Counts } from './lib/adminHealth';
+import {
+  accountLabel,
+  failureGroups,
+  failureWindow,
+  isExplained,
+  knownRoute,
+  levelNames,
+} from './lib/adminFailures';
+import type { Failure, FailureGroup, FailureSource, Level } from './lib/adminFailures';
 import { Button } from './components/ui/button';
 import { BangumiAuthOverview } from './components/BangumiAuthOverview';
-import {
-  bangumiAuthDetail,
-  bangumiErrorLabels,
-  type BangumiAuthStats,
-} from './lib/bangumiAuthStats';
+import { bangumiAuthDetail, type BangumiAuthStats } from './lib/bangumiAuthStats';
 import './dashboard.css';
 
 type Entry = {
   id: number;
-  name: string;
-  actor: string;
+  actor: string | null;
+  role?: string | null;
   action: string;
   status: number;
   at: number;
@@ -26,8 +33,7 @@ type Entry = {
   items: number | null;
 };
 type Post = { id: string; actor: string; kind: string; title: string; body: string };
-type Counts = { ok: number; total: number; lastFailure?: { status: number; at: number } };
-type Snapshot = {
+export type Snapshot = {
   rates?: {
     since: number;
     read: Counts;
@@ -43,9 +49,10 @@ type Snapshot = {
   openFeedback: number;
   brokenTerms?: number;
   companion: { today: number; month: number; records: number; users: number };
-  companionSources?:Record<'web'|'desktop',{batches:number;records:number}>;
+  companionSources?: Record<'web' | 'desktop', { batches: number; records: number }>;
   bangumiOAuth?: BangumiAuthStats;
-  catalogErrors: { subject: number; attempts: number; retry: number; reason: string }[];
+  catalogErrors: CatalogError[];
+  catalogParked?: number;
   stalledAttempts: number | null;
   now: number;
   users: number;
@@ -61,7 +68,8 @@ type Snapshot = {
   failed: number;
   watched: number;
   logs: Entry[];
-  errors: Entry[];
+  errors: Failure[];
+  failures?: FailureSource['failures'];
   list: Post[];
 };
 const path = '/api/me/admin/dashboard';
@@ -94,35 +102,11 @@ function ReviewImage({ src }: { src: string }) {
     </>
   );
 }
-const reasons: Record<string, string> = {
-  AUTH_REQUIRED: '未登录或会话已失效',
-  SESSION_INVALID: '会话无效或已过期',
-  SESSION_MISSING: '请求未携带登录会话',
-  ROUTE_NOT_FOUND: '接口地址或请求方法不匹配',
-  INVALID_CREDENTIALS: '登录凭据不匹配',
-  EXPECTED_USER_REQUIRED: '缺少账号标识',
-  ACCOUNT_CHANGED: '账号已切换',
-  VALIDATION_ERROR: '提交数据未通过校验',
-  FORBIDDEN: '权限不足',
-  ORIGIN_FORBIDDEN: '请求来源不允许',
-  RATE_LIMITED: '请求过于频繁',
-  BGM_USER_MISSING: '公开用户未找到',
-  BGM_PAGE_MISSING: '上游收藏分页缺失',
-  BGM_LINK_MISSING: '绑定账号收藏不可用',
-  BGM_THROTTLED: 'Bangumi 限流',
-  IMPORT_BUSY: '同账号另有导入',
-  IMPORT_CAPACITY: '站内导入队列已满',
-  NOT_FOUND: '请求的资源或接口不存在',
-  FEATURE_DISABLED: '功能未开启',
-};
 function events(rows: Entry[]) {
   return rows.length ? (
     rows.slice(0, 20).map((row) => (
       <div key={row.id} className="ops-row">
-        <span>
-          {row.name || '未识别账号'}
-          <small>{row.actor?.slice(-8)}</small>
-        </span>
+        <span>{accountLabel(row.actor, row.role)}</span>
         <span>
           {row.action}
           {row.times > 1 && <b className="ops-count"> ×{row.times}</b>}
@@ -131,56 +115,130 @@ function events(rows: Entry[]) {
             <small>{bangumiAuthDetail(row.action, row.code)}</small>
           )}
         </span>
-        <b>
-          {row.status}{' '}
-          <small>
-            {
-              (
-                {
-                  303: '已跳转',
-                  400: '请求有误',
-                  401: '未通过身份验证',
-                  403: '权限不足',
-                  404: '未找到',
-                  409: '版本冲突',
-                  413: '数据过大',
-                  422: '输入无法匹配',
-                  429: '请求过快',
-                  500: '服务异常',
-                  502: '上游异常',
-                  503: '暂不可用',
-                } as Record<number, string>
-              )[row.status]
-            }
-          </small>
-        </b>
         <time>{date(row.at)}</time>
-        {row.status >= 400 && (
-          <small className="ops-diagnostic">
-            {row.method ? (
-              <>
-                <code>
-                  {row.method} {row.route}
-                </code>{' '}
-                · {row.elapsed} ms{' '}
-                {row.code && (
-                  <>
-                    {' '}
-                    · {reasons[row.code] ?? bangumiErrorLabels.get(row.code) ?? '错误码'}（
-                    {row.code}）
-                  </>
-                )}
-                {row.upstream && <> · 上游 HTTP {row.upstream}</>}
-              </>
-            ) : (
-              '历史记录未采集接口及错误详情'
-            )}
-          </small>
-        )}
       </div>
     ))
   ) : (
     <p>暂无记录</p>
+  );
+}
+function FailureList({ groups }: { groups: FailureGroup[] }) {
+  return (
+    <ul className="ops-failures">
+      {groups.map(({ row, times, operation, reason, level, who }) => (
+        <li key={row.id}>
+          <b>
+            {operation}
+            {times > 1 && <span className="ops-count"> ×{times}</span>}
+          </b>
+          <span className={'ops-state is-' + level}>{levelNames[level]}</span>
+          <p>{reason}</p>
+          <small>
+            {who} · {times > 1 && '最近一次 '}
+            {date(row.at)}
+          </small>
+          <small>
+            HTTP {row.status}
+            {row.method && ` · ${row.method} ${knownRoute(row.route)} · ${row.elapsed ?? '—'} 毫秒`}
+            {row.code && isExplained(row.code) && ` · ${row.code}`}
+          </small>
+        </li>
+      ))}
+    </ul>
+  );
+}
+function Failures({ data }: { data: Snapshot }) {
+  const { rows, total, hidden, period } = failureWindow(data);
+  if (!total) return null;
+  const groups = failureGroups(rows);
+  const count = (level: Level) =>
+    groups.reduce((sum, x) => sum + (x.level === level ? x.times : 0), 0);
+  const notable = groups.filter((x) => x.level !== 'ok');
+  const routine = groups.filter((x) => x.level === 'ok');
+  return (
+    <details>
+      <summary>
+        {period}没成功的请求 {total} 次：
+        {[
+          ...(['bad', 'wait', 'ok'] as const)
+            .filter(count)
+            .map((level) => `${levelNames[level]} ${count(level)} 次`),
+          ...(hidden ? [`未列出 ${hidden} 次`] : []),
+        ].join('，')}
+      </summary>
+      {notable.length > 0 && <FailureList groups={notable} />}
+      {routine.length > 0 && (
+        <details>
+          <summary>一般不用管的 {count('ok')} 次</summary>
+          <FailureList groups={routine} />
+        </details>
+      )}
+    </details>
+  );
+}
+export function Health({ data }: { data: Snapshot }) {
+  const rows = adminHealth(data);
+  const since = data.rates?.since;
+  // Counters restart with the service, so say so when they do not cover the whole day.
+  const restarted = since != null && shortTime(since, data.now) !== '00:00';
+  return (
+    <article className="card ops-health">
+      <header>
+        <h2>运行状况</h2>
+        <p className={rows.some((row) => row.level === 'bad') ? 'is-bad' : ''}>
+          {healthSummary(rows)}
+        </p>
+      </header>
+      {rows.map((row) => (
+        <section key={row.key}>
+          <h3>
+            {row.name}
+            <span className={'ops-state is-' + row.level}>{row.label}</span>
+          </h3>
+          <div>
+            <p>{row.text}</p>
+            {row.notes.map((note) => (
+              <small key={note}>{note}</small>
+            ))}
+            {row.key === 'site' && <Failures data={data} />}
+            {row.key === 'catalog' && data.catalogErrors.length > 0 && (
+              <details>
+                <summary>
+                  没更新成功的番剧
+                  {data.failed > data.catalogErrors.length
+                    ? `（${data.failed} 部中的 ${data.catalogErrors.length} 部）`
+                    : ''}
+                </summary>
+                <ul>
+                  {data.catalogErrors.map((x) => (
+                    <li key={x.subject}>
+                      <a
+                        href={'https://bgm.tv/subject/' + x.subject}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Bangumi #{x.subject} ↗
+                      </a>
+                      <span>{x.reason}</span>
+                      <span className={isStuck(x) ? 'is-bad' : ''}>
+                        {x.attempts > 1 ? `连续失败 ${x.attempts} 次` : '失败 1 次'}
+                      </span>
+                      <span>
+                        {shortTime(Math.max(x.retry, data.cooldown ?? 0), data.now)} 后重试
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        </section>
+      ))}
+      <small>
+        {restarted ? `次数从 ${shortTime(since, data.now)} 服务重启后算起` : '次数从今天 0 点算起'}
+        ，每次重试单独计数。时间均为北京时间。
+      </small>
+    </article>
   );
 }
 function pages(page: number, set: (n: number) => void, next: boolean) {
@@ -277,6 +335,7 @@ export function Dashboard() {
           </a>
         ))}
       </nav>
+      <Health data={data} />
       <div className="ops-grid">
         {[
           ['普通账号', data.users],
@@ -322,72 +381,19 @@ export function Dashboard() {
           ))}
         </div>
         <p className="side-sub">
-          {data.companionSources&&<>今日网页接收 {data.companionSources.web.batches} 批、{data.companionSources.web.records} 条，桌面直传 {data.companionSources.desktop.batches} 批、{data.companionSources.desktop.records} 条。</>}
+          {data.companionSources && (
+            <>
+              今日网页接收 {data.companionSources.web.batches} 批、
+              {data.companionSources.web.records} 条，桌面直传{' '}
+              {data.companionSources.desktop.batches} 批、{data.companionSources.desktop.records}{' '}
+              条。
+            </>
+          )}
           按北京时间统计。首次成功接收计一次，重试、备份恢复和仅打开插件不计入。旧版本漏记的批次未补算。
         </p>
       </article>
       <article className="card">
-        <h2>异常与同步</h2>
-        {data.rates && (
-          <div>
-            <small>自 {date(data.rates.since)} 起 · 北京时间每日或服务重启后重计</small>
-            {(
-              [
-                ['接口读取', data.rates.read],
-                ['接口写入', data.rates.write],
-                ['Bangumi 进度回读', data.rates.watched],
-                ['收藏回写', data.rates.collection ?? { ok: 0, total: 0 }],
-                ['评分回写', data.rates.rating ?? { ok: 0, total: 0 }],
-                ['总评回写', data.rates.review ?? { ok: 0, total: 0 }],
-              ] as const
-            ).map(([name, { ok, total, lastFailure }]) => (
-              <div key={name}>
-                {name}　
-                {total ? (
-                  <>
-                    {ok}/{total} · {((ok / total) * 100).toFixed(2)}%{' '}
-                    {ok * 100 < 95 * total && <strong>低于 95%</strong>}
-                    {lastFailure && (
-                      <small>
-                        {' '}
-                        · 最近失败 {date(lastFailure.at)} · {lastFailure.status || '连接异常'}
-                      </small>
-                    )}
-                  </>
-                ) : (
-                  '暂无样本'
-                )}
-              </div>
-            ))}
-            <small>
-              接口按已完成响应统计，含
-              4xx，不含健康检查和后台轮询。回写按任务尝试统计，重试另计。收藏导入和目录刷新不计入回写。
-            </small>
-          </div>
-        )}
-        <p>
-          Bangumi {data.cooldown ? '退避至 ' + date(data.cooldown) : '当前未退避'} · 目录失败{' '}
-          {data.failed} 部 · 进度未排期 {data.watched} 条
-        </p>
-        {data.syncQueues && (
-          <small>
-            待回写 · 收藏 {data.syncQueues.collections} · 评分及总评 {data.syncQueues.writes} ·
-            已排期进度 {data.syncQueues.progress}
-          </small>
-        )}
-        {data.catalogErrors.map((x) => (
-          <small key={x.subject}>
-            Bangumi #{x.subject} · {x.reason} · 已尝试 {x.attempts} 次 · 计划重试 {date(x.retry)}
-          </small>
-        ))}
-        {data.watched > 0 && (
-          <small>已看进度最多尝试 {data.stalledAttempts} 次，尚未安排重试。</small>
-        )}
         <BangumiAuthOverview stats={data.bangumiOAuth} />
-        <details>
-          <summary>今日接口失败 {data.failuresToday} 次 · 查看最近 20 条</summary>
-          {events(data.errors)}
-        </details>
       </article>
       <article className="card">
         <h2>操作记录</h2>

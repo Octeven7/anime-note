@@ -3,8 +3,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statfsSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { transaction } from './database.mjs';
+import { watchlistRoute } from './watchlists.mjs';
 import { brokenTerms } from './search-terms.mjs';
 import { bangumiCallbackPath } from './bangumi-connection.mjs';
+import { fixedCode, OTHER_CODE } from './operation-codes.mjs';
 
 // Only accept fixed-size RGB pixels. No user-controlled file headers or metadata.
 export function avatarPng(rgb) {
@@ -67,7 +69,56 @@ function sample() {
 }
 
 // Only return known route templates. Never store query strings, raw IDs or user text.
-const routes = [
+export const routeTemplates = [
+  ...['start', 'state', 'upload', 'status', 'disconnect'].map((k) => '/api/desktop/' + k),
+  '/api/me/desktop/approve',
+  '/api/integrations/bangumi/oauth/callback',
+  ...['register', 'password-reset'].flatMap((k) => [
+    `/api/auth/${k}/request`,
+    `/api/auth/${k}/confirm`,
+  ]),
+  '/api/calendar/refresh',
+  '/api/posters/prefetch',
+  '/api/posters/diagnostics',
+  '/api/avatars/:user',
+  '/api/integrations/bangumi/subjects/:subject',
+  '/api/integrations/bangumi/subjects/:subject/refresh',
+  ...[
+    'announcements',
+    'feedback',
+    'series-feedback',
+    'share-card',
+    'collections',
+    'stats',
+    'trash',
+    'following',
+    'following/:user',
+    'notifications/:id',
+    'impressions/:note/replies/:reply',
+    'backup/status',
+    'bangumi/connection',
+    'bangumi/connect',
+    'bangumi/writes/:id',
+    'bangumi/reviews/:id',
+    'bangumi/ratings/:id',
+    'bangumi/episodes/:id',
+    'account/password',
+    'account/delete',
+    'account/email',
+    'account/email/request',
+    'account/email/confirm',
+    'admin/announcements',
+    'admin/announcements/:id',
+    'admin/feedback',
+    'admin/feedback/:id',
+    'admin/handbooks',
+    'admin/handbooks/:id',
+    'admin/invites/:invite',
+    'admin/search-terms/preview',
+    'admin/series/search',
+    'admin/series/guides',
+    'admin/series/feedback',
+  ].map((k) => '/api/me/' + k),
   '/api/auth/session',
   '/api/auth/login',
   '/api/auth/logout',
@@ -91,6 +142,15 @@ const routes = [
   '/api/me/backup/parts',
   '/api/me/backup/restore',
   '/api/me/backup/sync',
+  '/api/me/backup/watchlists',
+  '/api/me/backup/watchlists/preview',
+  '/api/me/backup/watchlists/confirm',
+  '/api/me/watchlists',
+  ...['query', 'memberships', 'changes', 'undo', 'receipts', 'capabilities'].map(
+    (k) => '/api/me/watchlists/' + k,
+  ),
+  '/api/me/watchlists/:list',
+  ...['items', 'pick', 'candidates'].map((k) => '/api/me/watchlists/:list/' + k),
   '/api/me/companion',
   '/api/me/companion/:note/images',
   '/api/me/avatar',
@@ -123,7 +183,12 @@ const routes = [
   '/api/me/admin/series/:subject/:target',
   '/api/catalog/:subject/series',
   '/api/me/import/bangumi/:action',
-].map((template) => [new RegExp('^' + template.replace(/:\w+/g, '[^/]+') + '$'), template]);
+];
+const otherRoute = '其他接口';
+const routes = routeTemplates.map((template) => [
+  new RegExp('^' + template.replace(/:\w+/g, '[^/]+') + '$'),
+  template,
+]);
 const actions = [
   [/\/me\/companion$/, '陪看回传'],
   [/\/posters\//, '获取海报'],
@@ -154,6 +219,30 @@ const actions = [
   [/\/like/, '点赞'],
   [/\/auth\//, '账号验证'],
 ];
+const actionNames = new Set([
+  ...actions.map(([, name]) => name),
+  '查看管理后台',
+  '管理后台请求',
+  '备份同步核对',
+  '删除笔记',
+  'Bangumi 授权回调',
+  '接口请求',
+]);
+const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const knownRoutes = new Set([...routeTemplates, otherRoute]);
+const httpStatus = (value) =>
+  Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
+// Rows can outlive the version that wrote them, so check every text column again on the way out.
+const safeRow = (row) => ({
+  ...row,
+  action: actionNames.has(row.action) ? row.action : '其他操作',
+  method: row.method === null || methods.has(row.method) ? row.method : 'OTHER',
+  route: row.route === null || knownRoutes.has(row.route) ? row.route : otherRoute,
+  code: fixedCode(row.code),
+  upstream: httpStatus(row.upstream),
+});
+const outOfScope = `reason IN ('只支持动画条目','当前版本不导入 R18 详情')`;
+const parked = `(reason='Bangumi 条目已重定向' OR reason LIKE 'Bangumi 请求失败（404）%' OR ${outOfScope})`;
 export function monitor(db) {
   let last = sample(),
     metrics = {},
@@ -198,7 +287,10 @@ export function monitor(db) {
       try {
         const now = Date.now(),
           status = res.statusCode;
-        const read = req.method === 'GET' || req.method === 'HEAD';
+        const read =
+          req.method === 'GET' ||
+          req.method === 'HEAD' ||
+          watchlistRoute(req.method, path)?.write === false;
         const callback = path === bangumiCallbackPath && req.method === 'GET' && status === 303;
         if (
           path.startsWith('/api/') &&
@@ -230,7 +322,7 @@ export function monitor(db) {
               : null;
           const route = callback
             ? bangumiCallbackPath
-            : (routes.find(([re]) => re.test(path))?.[1] ?? '其他接口');
+            : (routes.find(([re]) => re.test(path))?.[1] ?? otherRoute);
           db.prepare(
             `INSERT INTO operations(actor,action,status,at,method,route,code,upstream,elapsed,edit_key) VALUES(?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(actor,edit_key) DO UPDATE SET times=operations.times+1,at=excluded.at,elapsed=excluded.elapsed`,
@@ -239,10 +331,10 @@ export function monitor(db) {
             callback ? 'Bangumi 授权回调' : (action ?? '接口请求'),
             status,
             now,
-            req.method,
+            methods.has(req.method) ? req.method : 'OTHER',
             route,
-            res.operationCode ?? null,
-            res.operationUpstream ?? null,
+            fixedCode(res.operationCode),
+            httpStatus(res.operationUpstream),
             Math.round(performance.now() - started),
             key,
           );
@@ -332,18 +424,46 @@ export function monitor(db) {
       if (code === 'BGM_AUTH_STARTED') bangumiOAuth.starts = n;
       else if (code === 'BGM_AUTH_REUSED') bangumiOAuth.reused = n;
       else {
-        bangumiOAuth.byCode[code] = n;
+        const key = code === null ? OTHER_CODE : fixedCode(code);
+        bangumiOAuth.byCode[key] = (bangumiOAuth.byCode[key] ?? 0) + n;
         bangumiOAuth.callbacks += n;
-        if (code === 'BGM_AUTH_CONNECTED') bangumiOAuth.connected = n;
+        if (key === 'BGM_AUTH_CONNECTED') bangumiOAuth.connected = n;
         else bangumiOAuth.failed += n;
       }
     }
+    const action = `CASE WHEN o.method IS NULL AND o.status>=400 AND o.action='转为私密' THEN '管理后台请求' ELSE o.action END`;
+    // Accounts appear by ID only. Display names are free text.
     const logs = (failed) =>
       db
         .prepare(
-          `SELECT o.id,CASE WHEN o.method IS NULL AND o.status>=400 AND o.action='转为私密' THEN '管理后台请求' ELSE o.action END action,o.at,o.status,u.display_name name,o.actor,o.method,o.route,o.code,o.upstream,o.elapsed,o.times,o.items FROM operations o LEFT JOIN users u ON u.id=o.actor WHERE ${failed ? 'status>=400 AND o.at>=?' : 'status<400'} ORDER BY o.at DESC,o.id DESC LIMIT 21 OFFSET ?`,
+          `SELECT o.id,${action} action,o.at,o.status,u.role,o.actor,o.method,o.route,o.code,o.upstream,o.elapsed,o.times,o.items FROM operations o LEFT JOIN users u ON u.id=o.actor WHERE ${failed ? 'status>=400 AND o.at>=?' : 'status<400'} ORDER BY o.at DESC,o.id DESC LIMIT 21 OFFSET ?`,
         )
-        .all(...(failed ? [start, 0] : [logPage * 20]));
+        .all(...(failed ? [start, 0] : [logPage * 20]))
+        .map(safeRow);
+    // A rolling day, so problems from late evening are still there after midnight. Repeats are
+    // merged before the limit and crashes come first, so scanners cannot push them out.
+    // With a single max(), SQLite takes id and elapsed from the latest row of each group.
+    const since = now - 86400000;
+    const failures = {
+      since,
+      ...db
+        .prepare(
+          `SELECT count(*) total,count(*) FILTER(WHERE status=500) crashed,
+        max(at) FILTER(WHERE status=500) crashedAt FROM operations WHERE at>=? AND status>=400`,
+        )
+        .get(since),
+      groups: db
+        .prepare(
+          `SELECT o.id,${action} action,max(o.at) at,o.status,u.role,o.actor,o.method,o.route,o.code,o.upstream,o.elapsed,sum(o.times) times
+      FROM operations o LEFT JOIN users u ON u.id=o.actor WHERE o.at>=? AND o.status>=400
+      GROUP BY o.actor,o.action,o.method,o.route,o.status,o.code,o.upstream
+      ORDER BY CASE WHEN o.status=500 THEN 0 WHEN o.status>500 OR o.status IN (408,413) THEN 1
+        WHEN o.actor IS NOT NULL THEN 2 WHEN o.status IN (401,404,429) THEN 4 ELSE 3 END,
+        max(o.at) DESC,o.id DESC LIMIT 100`,
+        )
+        .all(since)
+        .map(safeRow),
+    };
     return {
       ...metrics,
       rates: structuredClone(counters(now)),
@@ -354,11 +474,14 @@ export function monitor(db) {
       brokenTerms: brokenTerms(db),
       catalogErrors: db
         .prepare(
+          // Redirected and removed entries are retried weekly forever. Listed last, they
+          // cannot hide a failure that may need attention.
           `SELECT bangumi_id subject,attempts,retry_at retry,CASE
              WHEN reason='Bangumi 条目已重定向' THEN '上游条目已重定向，保留原资料'
              WHEN reason LIKE 'Bangumi 请求失败（404）%' THEN '上游条目不可用（404）'
+             WHEN ${outOfScope} THEN '条目不在收录范围，保留原资料'
              WHEN reason LIKE '无法连接%' THEN '连接失败' ELSE '目录更新失败'
-           END reason FROM detail_failures ORDER BY attempts DESC,retry_at,bangumi_id LIMIT 5`,
+           END reason,${parked} parked FROM detail_failures ORDER BY ${parked},attempts DESC,retry_at,bangumi_id LIMIT 5`,
         )
         .all(),
       syncQueues: db
@@ -387,6 +510,7 @@ export function monitor(db) {
       cooldown: db.prepare('SELECT until_at FROM detail_cooldown WHERE until_at>?').get(now)
         ?.until_at,
       failed: db.prepare('SELECT count(*) n FROM detail_failures').get().n,
+      catalogParked: db.prepare(`SELECT count(*) n FROM detail_failures WHERE ${parked}`).get().n,
       watched: db
         .prepare('SELECT count(*) n FROM bangumi_watched_retries WHERE retry_at IS NULL')
         .get().n,
@@ -397,6 +521,7 @@ export function monitor(db) {
         .get(start).n,
       logs: logs(false),
       errors: logs(true),
+      failures,
     };
   }
   return {

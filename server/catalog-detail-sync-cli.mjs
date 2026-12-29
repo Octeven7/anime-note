@@ -33,7 +33,9 @@ try {
     throw new Error('刷新周期须为 1 分钟至 24 小时');
   const filename = resolve(process.env.DATABASE_PATH || 'data/anime-note.sqlite');
   if (!existsSync(filename)) throw new Error('找不到现有资料库，请先导入番剧归档');
-  db = values.status ? new DatabaseSync(filename, { readOnly: true }) : openDatabase(filename);
+  db = values.status
+    ? new DatabaseSync(filename, { readOnly: true })
+    : openDatabase(filename, { allowWatchlists: true });
   if (refreshMs === null) {
     state = new DatabaseSync(join(dirname(filename), 'catalog-detail-sync.sqlite'));
     state.exec('PRAGMA busy_timeout=5000');

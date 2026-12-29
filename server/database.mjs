@@ -11,6 +11,7 @@ import {
 
 export function openDatabase(
   filename = process.env.DATABASE_PATH || resolve('data/anime-note.sqlite'),
+  { allowWatchlists = false } = {},
 ) {
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true });
   const db = new DatabaseSync(filename);
@@ -208,9 +209,15 @@ export function openDatabase(
       throw error;
     }
   }
-  if (version !== 36) {
+  // Opening a v36 file must never trigger the watchlist migration. Legacy
+  // programs cannot safely run their personal export jobs against a v37 file.
+  if (version !== 36 && !(version === 37 && allowWatchlists)) {
     db.close();
     throw new Error(`Unsupported database version: ${version}`);
+  }
+  if (version === 37 && !watchlistSchemaReady(db)) {
+    db.close();
+    throw new Error('Incomplete watchlist schema');
   }
   if (customTitleKeys(db)) {
     try {
@@ -226,6 +233,48 @@ export function openDatabase(
   return db;
 }
 
+export function watchlistSchemaReady(db) {
+  const history = db
+    .prepare('SELECT count(*) n,min(version) first,max(version) last FROM schema_migrations')
+    .get();
+  if (history.last !== 37 || history.first !== 1 || history.n !== 37) return false;
+  // Check the released definitions, including the partial unique index.
+  // A version number and three STRICT tables alone do not establish compatibility.
+  const sql = readFileSync(new URL('./migrations/037_watchlists.sql', import.meta.url), 'utf8');
+  const definitions = [...sql.matchAll(/^CREATE (?:UNIQUE )?(?:TABLE|INDEX) (\w+)\b[^;]*;/gm)];
+  const lookup = db.prepare(
+    "SELECT sql FROM main.sqlite_schema WHERE name=? AND type IN ('table','index')",
+  );
+  const normalize = (s) => s?.replace(/\r\n/g, '\n').trim();
+  return (
+    definitions.length === 13 &&
+    definitions.every(
+      ([statement, name]) => normalize(lookup.get(name)?.sql) === normalize(statement.slice(0, -1)),
+    )
+  );
+}
+
+// No application, CLI or background task calls this function on startup.
+export function migrateWatchlists(db) {
+  if (db.isTransaction || !db.prepare('PRAGMA foreign_keys').get().foreign_keys)
+    throw new Error('Watchlist migration requires a dedicated connection with foreign keys');
+  const sql = readFileSync(new URL('./migrations/037_watchlists.sql', import.meta.url), 'utf8');
+  return transaction(db, () => {
+    const { n, first, last } = db
+      .prepare('SELECT count(*) n,min(version) first,max(version) last FROM schema_migrations')
+      .get();
+    if (n !== 36 || first !== 1 || last !== 36) throw new Error('Expected complete schema v36');
+    db.exec(sql);
+    if (
+      !watchlistSchemaReady(db) ||
+      db.prepare('PRAGMA foreign_key_check').get() ||
+      db.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok'
+    )
+      throw new Error('Watchlist migration verification failed');
+    return 37;
+  });
+}
+
 export function transaction(db, fn) {
   const nested = db.isTransaction;
   db.exec(nested ? 'SAVEPOINT nested_transaction' : 'BEGIN IMMEDIATE');
@@ -234,7 +283,9 @@ export function transaction(db, fn) {
     db.exec(nested ? 'RELEASE nested_transaction' : 'COMMIT');
     return result;
   } catch (error) {
-    db.exec(nested ? 'ROLLBACK TO nested_transaction; RELEASE nested_transaction' : 'ROLLBACK');
+    // SQLITE_FULL can already have rolled back the entire transaction.
+    if (db.isTransaction)
+      db.exec(nested ? 'ROLLBACK TO nested_transaction; RELEASE nested_transaction' : 'ROLLBACK');
     throw error;
   }
 }

@@ -4,6 +4,7 @@ import App, { ErrorBoundary } from './App';
 import { silenceNativeTips } from './lib/nativeTips';
 import { AccountProvider, useAccount } from './components/Account';
 import { BangumiOperations } from './components/BangumiConnection';
+import { WatchlistsProvider } from './watchlists/context';
 import '@fontsource/zcool-kuaile/400.css';
 import './styles.css';
 import './theme.css';
@@ -13,13 +14,17 @@ import './recorder.css';
 import './library.css';
 import './schedule-data.css';
 import './settings.css';
+import './watchlists/watchlists.css';
+import './backup/backup.css';
 import './motion/motion.css';
 
 function AccountApp() {
   const { generation } = useAccount();
   return (
     <BangumiOperations key={generation}>
-      <App />
+      <WatchlistsProvider>
+        <App />
+      </WatchlistsProvider>
     </BangumiOperations>
   );
 }

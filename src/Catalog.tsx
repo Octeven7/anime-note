@@ -8,6 +8,9 @@ import { stepYear, scoreRangeError } from './lib/catalogFilters';
 import { isNoiseTag } from './components/tags';
 import { slideFrom, still } from './motion/core';
 import { readCatalogPreview, saveCatalogPreview } from './lib/catalogPreview';
+import { useWatchlists } from './watchlists/context';
+import { BulkBar, BulkToggle, PickCell } from './watchlists/parts';
+import { samePlace, titleOf } from './watchlists/model';
 
 const STATUS_LABEL: Record<string, string> = {
   wish: '想看',
@@ -53,47 +56,51 @@ export function SubjectGrid({ items }: { items: GridSubject[] }) {
   return (
     <div className="catalog-grid">
       {items.map((s, index) => (
-        <a className="catalog-card" href={`#/subject/${s.id}`} key={s.id}>
-          <div className="catalog-poster">
-            <Poster
-              url={s.image_url}
-              bangumiId={s.bangumi_id}
-              subjectId={s.id}
-              title={s.name_cn || s.name}
-              priority={index < 5}
-            />
-            {s.status && (
-              <span className={`status-sticker status-${s.status}`}>{STATUS_LABEL[s.status]}</span>
-            )}
-          </div>
-          <div className="catalog-card-body">
-            <h2 className="line-clamp-2">{s.name_cn || s.name}</h2>
-            <p className="catalog-card-meta">
-              <span>{s.air_date?.slice(0, 4) || '年份待定'}</span>
-              <span>
-                {s.score === null || s.score === 0 ? (
-                  '暂无评分'
-                ) : (
-                  <>
-                    <strong>{s.score.toFixed(1)}</strong>
-                    {s.rating_count !== null && (
-                      <span className="catalog-card-votes">
-                        {` · ${s.rating_count.toLocaleString()} 人`}
-                      </span>
-                    )}
-                  </>
-                )}
-              </span>
-            </p>
-            {s.status && (
-              <p className="catalog-card-mine">
-                {STATUS_LABEL[s.status]}
-                {(s.status === 'doing' || s.status === 'hold') && ` · 已看 ${s.watched || 0} 集`}
-                {s.myScore !== null && s.myScore !== undefined ? ` · 我的评分 ${s.myScore}` : ''}
+        <PickCell key={s.id} scope="catalog" item={{ id: s.id, title: titleOf(s) }} quick>
+          <a className="catalog-card" href={`#/subject/${s.id}`}>
+            <div className="catalog-poster">
+              <Poster
+                url={s.image_url}
+                bangumiId={s.bangumi_id}
+                subjectId={s.id}
+                title={s.name_cn || s.name}
+                priority={index < 5}
+              />
+              {s.status && (
+                <span className={`status-sticker status-${s.status}`}>
+                  {STATUS_LABEL[s.status]}
+                </span>
+              )}
+            </div>
+            <div className="catalog-card-body">
+              <h2 className="line-clamp-2">{s.name_cn || s.name}</h2>
+              <p className="catalog-card-meta">
+                <span>{s.air_date?.slice(0, 4) || '年份待定'}</span>
+                <span>
+                  {s.score === null || s.score === 0 ? (
+                    '暂无评分'
+                  ) : (
+                    <>
+                      <strong>{s.score.toFixed(1)}</strong>
+                      {s.rating_count !== null && (
+                        <span className="catalog-card-votes">
+                          {` · ${s.rating_count.toLocaleString()} 人`}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </span>
               </p>
-            )}
-          </div>
-        </a>
+              {s.status && (
+                <p className="catalog-card-mine">
+                  {STATUS_LABEL[s.status]}
+                  {(s.status === 'doing' || s.status === 'hold') && ` · 已看 ${s.watched || 0} 集`}
+                  {s.myScore !== null && s.myScore !== undefined ? ` · 我的评分 ${s.myScore}` : ''}
+                </p>
+              )}
+            </div>
+          </a>
+        </PickCell>
       ))}
     </div>
   );
@@ -116,6 +123,7 @@ function rememberSearch(text: string) {
 
 type Panel = 'year' | 'quarter' | 'category' | 'score' | 'votes' | 'sort' | null;
 const DEFAULT_MIN_VOTES = 100;
+const PAGE = 25;
 
 export default function Catalog({
   query,
@@ -158,7 +166,12 @@ export default function Catalog({
   }, [suggestOpen]);
 
   const effective = new URLSearchParams(query);
-  effective.set('limit', '25');
+  // 批量整理时每页 100 部。地址里的页码仍按每页 25 部，退出后回到同一位置。
+  const { bulk, client } = useWatchlists();
+  const size = bulk?.scope === 'catalog' ? (client?.capabilities.maxSubjects ?? 100) : PAGE;
+  effective.set('limit', String(size));
+  if (size !== PAGE)
+    effective.set('page', String(samePlace(Number(p.get('page')) || 1, PAGE, size)));
   const isHome = effective.toString() === 'limit=25';
   const [preview] = useState(() => (isHome ? readCatalogPreview() : null));
   const result = useRemote<Page<Subject>>(effective.toString(), async (signal) => {
@@ -712,6 +725,7 @@ export default function Catalog({
         <h2 className="font-display">
           {visiblePage ? `找到 ${visiblePage.total.toLocaleString()} 部动画` : '正在检索资料库……'}
         </h2>
+        <BulkToggle scope="catalog" disabled={!result.data?.items.length} />
         {effectiveVotes > 0 && (
           <span>
             {appliedVotes === null
@@ -733,21 +747,21 @@ export default function Catalog({
               disabled={page <= 1}
               onClick={() => {
                 const next = new URLSearchParams(query);
-                next.set('page', String(page - 1));
+                next.set('page', String(samePlace(page - 1, size, PAGE)));
                 navigate(`/catalog?${next}`);
               }}
             >
               上一页
             </Button>
             <span>
-              第 {page} / {Math.max(1, Math.ceil(visiblePage.total / 25))} 页
+              第 {page} / {Math.max(1, Math.ceil(visiblePage.total / size))} 页
             </span>
             <Button
               variant="outline"
-              disabled={page * 25 >= visiblePage.total}
+              disabled={page * size >= visiblePage.total}
               onClick={() => {
                 const next = new URLSearchParams(query);
-                next.set('page', String(page + 1));
+                next.set('page', String(samePlace(page + 1, size, PAGE)));
                 navigate(`/catalog?${next}`);
               }}
             >
@@ -761,6 +775,10 @@ export default function Catalog({
           description="试试其他名称，或放宽年份、标签和评分限制。"
         />
       )}
+      <BulkBar
+        scope="catalog"
+        items={(result.data?.items ?? []).map((s) => ({ id: s.id, title: titleOf(s) }))}
+      />
     </section>
   );
 }

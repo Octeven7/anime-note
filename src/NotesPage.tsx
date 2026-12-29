@@ -17,6 +17,9 @@ import { useAccount, usePersonalScope } from './components/Account';
 import { QuickRecordDialog } from './components/QuickRecord';
 import { Onboarding } from './components/Onboarding';
 import { usePlaceholder, useReflow } from './motion/hooks';
+import { useWatchlists } from './watchlists/context';
+import { BulkBar, BulkToggle, LibraryTabs, PickCell } from './watchlists/parts';
+import { samePlace, titleOf } from './watchlists/model';
 
 function NoteSearch({
   value,
@@ -508,53 +511,57 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
         // 进度只用进度条表示，评分和「下一话」并在最后一行，在看与看完的卡片高度基本一致。
         // 整张卡片由标题链接撑满可点击区域；「下一话」是卡片里唯一的独立按钮，用来快速记这一话。
         return (
-          <div className="catalog-card shelf-card" key={s.id}>
-            <div className="catalog-poster">
-              <Poster
-                url={s.image_url}
-                bangumiId={s.bangumi_id}
-                subjectId={s.id}
-                title={title}
-                priority={index < 5}
-              />
-              {s.status && (
-                <span className={`status-sticker status-${s.status}`}>
-                  {STATUS_LABEL[s.status]}
-                </span>
-              )}
+          <PickCell key={s.id} scope="library" item={{ id: s.id, title }}>
+            <div className="catalog-card shelf-card">
+              <div className="catalog-poster">
+                <Poster
+                  url={s.image_url}
+                  bangumiId={s.bangumi_id}
+                  subjectId={s.id}
+                  title={title}
+                  priority={index < 5}
+                />
+                {s.status && (
+                  <span className={`status-sticker status-${s.status}`}>
+                    {STATUS_LABEL[s.status]}
+                  </span>
+                )}
+              </div>
+              <div className="catalog-card-body">
+                <h2 className="line-clamp-2">
+                  <a className="shelf-card-link" href={`#/subject/${s.id}`}>
+                    {title}
+                  </a>
+                </h2>
+                {(s.status === 'doing' || s.status === 'hold') && (
+                  <span
+                    className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
+                    role="img"
+                    aria-label={progress.label}
+                  >
+                    {progress.percent !== null && (
+                      <span style={{ width: `${progress.percent}%` }} />
+                    )}
+                  </span>
+                )}
+                {(hasScore || showNext) && (
+                  <div className="shelf-foot">
+                    {hasScore && <span className="catalog-card-mine">我的评分 {s.myScore}</span>}
+                    {showNext && (
+                      <button
+                        type="button"
+                        className="shelf-next"
+                        onClick={() => onQuick(s)}
+                        aria-label={`快速记下一话：${title} 第 ${s.nextEpisode!.sort} 话`}
+                      >
+                        下一话
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="catalog-card-body">
-              <h2 className="line-clamp-2">
-                <a className="shelf-card-link" href={`#/subject/${s.id}`}>
-                  {title}
-                </a>
-              </h2>
-              {(s.status === 'doing' || s.status === 'hold') && (
-                <span
-                  className={`shelf-progress${progress.percent === null ? ' is-unknown' : ''}`}
-                  role="img"
-                  aria-label={progress.label}
-                >
-                  {progress.percent !== null && <span style={{ width: `${progress.percent}%` }} />}
-                </span>
-              )}
-              {(hasScore || showNext) && (
-                <div className="shelf-foot">
-                  {hasScore && <span className="catalog-card-mine">我的评分 {s.myScore}</span>}
-                  {showNext && (
-                    <button
-                      type="button"
-                      className="shelf-next"
-                      onClick={() => onQuick(s)}
-                      aria-label={`快速记下一话：${title} 第 ${s.nextEpisode!.sort} 话`}
-                    >
-                      下一话
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+          </PickCell>
         );
       })}
     </div>
@@ -579,8 +586,16 @@ export default function NotesPage({
     [doingEmpty, setDoingEmpty] = useState(false),
     // 对话框放在书架列表外面：保存后书架重新加载，对话框不随列表卸载，用户能看到结果。
     [quick, setQuick] = useState<ShelfItem | null>(null);
-  const status = filter.status ?? (doingEmpty ? '' : 'doing'),
-    page = filter.page;
+  const status = filter.status ?? (doingEmpty ? '' : 'doing');
+  // 批量整理时每页多放一些，并从原来看到的位置接着翻。退出后回到地址里的页码。
+  const { bulk, client } = useWatchlists();
+  const picking = mode === 'library' && bulk?.scope === 'library',
+    size = picking ? (client?.capabilities.maxSubjects ?? 100) : 24;
+  const [bulkPage, setBulkPage] = useState<number | null>(null);
+  useEffect(() => {
+    if (!picking) setBulkPage(null);
+  }, [picking]);
+  const page = picking ? (bulkPage ?? samePlace(filter.page, 24, size)) : filter.page;
   // 点顶部导航「追番」等地址变化时重新读取筛选；标签切换用 replaceState，不触发这里。
   useEffect(() => {
     if (mode !== 'library') return;
@@ -592,21 +607,25 @@ export default function NotesPage({
     return () => window.removeEventListener('hashchange', changed);
   }, [mode]);
   function choose(nextStatus: string, nextPage: number) {
+    if (picking) {
+      setBulkPage(nextPage);
+      nextPage = samePlace(nextPage, size, 24);
+    }
     setFilter({ status: nextStatus, page: nextPage });
     history.replaceState(history.state, '', shelfUrl(nextStatus, nextPage));
   }
   const result = useRemote<Shelf>(
-    `${mode}:${status}:${page}:${revision}`,
+    `${mode}:${status}:${page}:${size}:${revision}`,
     (signal, ctx) =>
       mode === 'library'
-        ? api(`/api/me/collections?status=${status}&page=${page}&limit=24`, {
+        ? api(`/api/me/collections?status=${status}&page=${page}&limit=${size}`, {
             signal,
             accountId: ctx.accountId,
           })
         : Promise.resolve({ items: [], total: 0, page: 1, limit: 24 }),
     usePersonalScope(),
   );
-  const waiting = usePlaceholder(`${mode}:${status}:${page}`, result);
+  const waiting = usePlaceholder(`${mode}:${status}:${page}:${size}`, result);
   const counts = result.data?.counts;
   useEffect(() => {
     if (filter.status === null && !doingEmpty && counts && counts.doing === 0) setDoingEmpty(true);
@@ -618,21 +637,7 @@ export default function NotesPage({
         <div>
           <h1 className="page-title">我的追番</h1>
         </div>
-        <nav className="segmented" aria-label="我的追番内容">
-          {[
-            ['library', '番剧'],
-            ['notes', '笔记'],
-            ['reviews', '总评'],
-          ].map(([value, label]) => (
-            <a
-              key={value}
-              href={value === 'library' ? '#/library' : `#/library/${value}`}
-              aria-current={mode === value ? 'page' : undefined}
-            >
-              {label}
-            </a>
-          ))}
-        </nav>
+        <LibraryTabs mode={mode} />
       </div>
       {!account.canPersonal ? (
         <Empty title="登录后查看自己的追番" />
@@ -647,20 +652,23 @@ export default function NotesPage({
         </div>
       ) : (
         <div className="enter library-body" key="library">
-          <div className="choice-row status-row" role="group" aria-label="按状态筛选">
-            {STATUSES.map(([value, label]) => (
-              <button
-                type="button"
-                aria-pressed={status === value}
-                key={value}
-                onClick={() => choose(value, 1)}
-              >
-                {label}
-                {(value ? counts?.[value] : all) != null && (
-                  <span className="count-badge">{value ? counts?.[value] : all}</span>
-                )}
-              </button>
-            ))}
+          <div className="shelf-tools">
+            <div className="choice-row status-row" role="group" aria-label="按状态筛选">
+              {STATUSES.map(([value, label]) => (
+                <button
+                  type="button"
+                  aria-pressed={status === value}
+                  key={value}
+                  onClick={() => choose(value, 1)}
+                >
+                  {label}
+                  {(value ? counts?.[value] : all) != null && (
+                    <span className="count-badge">{value ? counts?.[value] : all}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <BulkToggle scope="library" disabled={!result.data?.items.length} />
           </div>
           {result.error ? (
             <ErrorNotice message={result.error} retry={result.reload} />
@@ -680,7 +688,7 @@ export default function NotesPage({
               </a>
             </Empty>
           )}
-          {(result.data?.total || 0) > 24 && (
+          {(result.data?.total || 0) > size && (
             <div className="pagination">
               <Button
                 variant="outline"
@@ -692,7 +700,7 @@ export default function NotesPage({
               <span>共 {result.data?.total || 0} 部</span>
               <Button
                 variant="outline"
-                disabled={page * 24 >= (result.data?.total || 0)}
+                disabled={page * size >= (result.data?.total || 0)}
                 onClick={() => choose(status, page + 1)}
               >
                 下一页
@@ -701,6 +709,10 @@ export default function NotesPage({
           )}
         </div>
       )}
+      <BulkBar
+        scope="library"
+        items={(result.data?.items ?? []).map((s) => ({ id: s.id, title: titleOf(s) }))}
+      />
       {quick?.nextEpisode && (
         <QuickRecordDialog
           subjectId={quick.id}

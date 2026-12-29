@@ -274,7 +274,7 @@ async function main() {
     if (!entry) throw new Error('Missing archive entry: ' + name);
     entries.set(dataset, entry);
   }
-  const db = openDatabase();
+  const db = openDatabase(undefined, { allowWatchlists: true });
   const run = randomUUID();
   try {
     db.prepare(

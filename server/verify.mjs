@@ -1,6 +1,6 @@
 import { openDatabase } from './database.mjs';
 import { searchCatalog } from './catalog.mjs';
-const db = openDatabase();
+const db = openDatabase(undefined, { allowWatchlists: true });
 try {
   const integrity = db.prepare('PRAGMA integrity_check').all();
   db.exec(

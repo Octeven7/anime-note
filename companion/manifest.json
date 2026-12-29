@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "团子陪看",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "host_permissions": [
     "https://dangonote.com/*",
     "https://www.bilibili.com/*"
@@ -24,7 +24,7 @@
     }
   },
   "background": {
-    "service_worker": "worker-0.3.10.js"
+    "service_worker": "worker-0.3.11.js"
   },
   "commands": {
     "mark": {

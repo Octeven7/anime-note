@@ -9,7 +9,7 @@ import { createApp } from '../server/app.mjs';
 import { issueInvite } from '../server/auth.mjs';
 
 const read = (path) => readFileSync(path, 'utf8');
-export async function launch() {
+export async function launch({ scrollbars = false } = {}) {
   const executablePath = [
     process.env.CHROME_PATH,
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -20,7 +20,11 @@ export async function launch() {
     chromium.executablePath(),
   ].find((path) => path && existsSync(path));
   if (!executablePath) throw Error('需要 Chrome 或 Chromium，请设置 CHROME_PATH');
-  return chromium.launch({ executablePath, headless: true });
+  return chromium.launch({
+    executablePath,
+    headless: true,
+    ignoreDefaultArgs: scrollbars ? ['--hide-scrollbars'] : [],
+  });
 }
 
 // No dev server, env files, previous dist or external assets. Serve only Rollup output.

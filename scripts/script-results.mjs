@@ -17,6 +17,15 @@ export const scripts = {
   'tests/installed-companion.mjs': ['chrome', 'msedge'].flatMap((name) =>
     ['legacy-capture', 'upgrade-repair', 'restart-capture'].map((step) => name + ' ' + step),
   ),
+  'tests/installed-rollback.mjs': ['chrome', 'msedge'].flatMap((name) =>
+    ['capture', 'upgrade', 'restart', 'rollback', 'again'].map((step) => name + ' release-' + step),
+  ),
+  'tests/installed-panel.mjs': ['chrome', 'msedge'].flatMap((name) =>
+    ['fullscreen', 'cancel-close', 'sealed-deleted', 'replaced'].map((step) => name + ' ' + step),
+  ),
+  'tests/installed-resize.mjs': ['chrome', 'msedge'].flatMap((name) =>
+    ['zoom-positions', 'capture-edit-save'].map((step) => name + ' ' + step),
+  ),
   'tests/installed-dual.mjs': [
     'chrome-limit',
     'msedge-limit',

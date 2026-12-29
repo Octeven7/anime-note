@@ -5,6 +5,8 @@
  *   不会冒泡或被捕获到播放页，播放器快捷键不会误触。
  * - 默认停靠在播放器右侧（B 站即右侧推荐栏上方）。放不下时回退到视口右下角的悬浮卡片。
  *   全屏容器内贴在右上角；原生 <video> 全屏无法叠加元素，暂时隐藏，退出后恢复。
+ * - 网页拆掉全屏元素里的内容时浮窗会一起销毁。浮窗地址带一个本页随机的实例标识，重建后
+ *   popup.js 凭它取回没保存的字。标识只在这个内容脚本里生成，换页即换。
  * - 顶栏可拖动，拖过之后记住位置（本页 localStorage），点「停靠」回到默认位置。
  * - 与 panel.html 的通信：宿主 → 浮窗用 iframe 的 hash（#record=<batch>:<row>）；
  *   浮窗 → 宿主用 postMessage（channel: 'dango-panel'），只接受来自这个 iframe 的消息。
@@ -14,6 +16,13 @@
   const base = globalThis.chrome?.runtime?.getURL
     ? chrome.runtime.getURL('panel.html')
     : globalThis.DANGO_PANEL_URL || 'panel.html';
+  // http 页面没有 randomUUID，这里只能用 getRandomValues。
+  const page =
+    base +
+    '?i=' +
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+      n.toString(16).padStart(2, '0'),
+    ).join('');
   const WIDTH = 360,
     GAP = 12,
     EDGE = 12,
@@ -26,7 +35,16 @@
     pos = readPos(),
     recordFor = null,
     frameTick = 0,
+    resting = '',
+    remounts = 0,
     onRecordClose = null;
+  // 网页清空全屏元素而不退出全屏时没有任何事件，只能看它的直接子节点。
+  const watcher = new MutationObserver(() => {
+    // 网页若反复移除外来节点，放弃追着挂回去，下次截图或进出全屏再来。
+    if (host.isConnected || ++remounts > 3) return;
+    mount();
+    schedule();
+  });
 
   function readPos() {
     try {
@@ -94,7 +112,7 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     head = root.querySelector('.head');
     frame = root.querySelector('iframe');
     dockBtn = root.querySelector('[data-act=dock]');
-    frame.src = base + initialHash;
+    frame.src = page + initialHash;
     root.addEventListener('click', (e) => {
       const act = e.target.closest?.('button')?.dataset.act;
       if (act === 'close') api.close();
@@ -120,6 +138,7 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     window.addEventListener('resize', schedule, { passive: true });
     window.addEventListener('scroll', schedule, { passive: true, capture: true });
     document.addEventListener('fullscreenchange', () => {
+      remounts = 0;
       mount();
       schedule();
     });
@@ -127,12 +146,20 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
   }
 
   // 全屏时挂进全屏元素，否则挂在 <html> 下，避免被页面 body 的样式影响。
+  // iframe 用 append 搬动会重新加载，没保存的字就没了，只能用 moveBefore。旧浏览器没有它时
+  // 不搬，和原生 <video> 全屏一样先隐藏，退出后原样恢复。
   function mount() {
     const fs = document.fullscreenElement;
     const nativeVideo = fs instanceof HTMLVideoElement;
     const parent = fs && !nativeVideo ? fs : document.documentElement;
-    if (host.parentNode !== parent) parent.append(host);
-    host.hidden = !open || nativeVideo;
+    if (!host.isConnected) parent.append(host);
+    else if (host.parentNode !== parent && parent.moveBefore) parent.moveBefore(host, null);
+    host.hidden = !open;
+    watcher.disconnect();
+    if (host.parentNode !== document.documentElement)
+      watcher.observe(host.parentNode, { childList: true });
+    // 全屏盖住浮窗时只藏起来，不用 display: none，否则焦点和光标会丢。
+    host.style.visibility = fs && !fs.contains(host) ? 'hidden' : '';
   }
 
   function playerRect() {
@@ -191,9 +218,10 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     // 回退悬浮时少占画面：最多半屏高，内容在浮窗里滚动。
     // Keep the floating editor anchored while the preview and text load.
     // Resizing from the bottom moves the timestamp out from under the pointer.
-    const shown = mode === 'float' && !fs
-      ? Math.min(recordFor ? Math.min(460,maxBody) : body, Math.max(220, vh * 0.55))
-      : body;
+    const shown =
+      mode === 'float' && !fs
+        ? Math.min(recordFor ? Math.min(460, maxBody) : body, Math.max(220, vh * 0.55))
+        : body;
     frame.style.height = shown + 'px';
     if (mode === 'float' && !fs && !pos) y = Math.max(EDGE, vh - (HEAD + shown + 5) - EDGE - 4);
     host.style.transform = `translate(${x}px, ${y}px)`;
@@ -257,15 +285,24 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
     // A new capture may have opened while an older frame's reply was in transit.
     if (m.tick !== frameTick) return;
     if (m.type === 'close') api.close();
+    if (m.type === 'stay') navigate(resting);
     if (m.type === 'record-done') {
       if (m.close) hide();
       finishRecord();
     }
   }
 
+  /** 关闭和设置会换掉浮窗地址。用户取消时要回到之前的地址，等着写的新截图记在里面。 */
+  function remember(hash) {
+    if (hash.startsWith('view=')) return;
+    const params = new URLSearchParams(hash);
+    params.delete('limit');
+    resting = params.toString();
+  }
   function navigate(hash) {
+    remember(hash);
     // 只改 hash，不会重新加载浮窗；加计数让同一条记录也能再次触发。
-    frame.src = base + (hash ? '#' + hash + '&t=' + ++frameTick : '#t=' + ++frameTick);
+    frame.src = page + (hash ? '#' + hash + '&t=' + ++frameTick : '#t=' + ++frameTick);
   }
   function finishRecord() {
     const id = recordFor;
@@ -303,8 +340,10 @@ iframe{display:block;width:100%;border:0;background:var(--canvas);color-scheme:n
         encodeURIComponent(rowId) +
         (limit ? '&limit=' + limit : '');
       recordFor = batchId;
-      if (!host) build('#' + hash);
-      else navigate(hash);
+      if (!host) {
+        remember(hash);
+        build('#' + hash);
+      } else navigate(hash);
       api.open();
     },
     limit(mode) {

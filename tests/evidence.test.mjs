@@ -54,7 +54,7 @@ test('恢复负对照 · 图片集合和文字相同，截帧互换、时间错�
   }
 });
 test('脚本报告负对照 · 脚本成功退出但漏端、重复、错名或子检查失败均被拒绝', () => {
-  assert.equal(Object.keys(scripts).length, 4);
+  assert.equal(Object.keys(scripts).length, 7);
   for (const [file, names] of Object.entries(scripts)) {
     const checks = names.map((name) => ({ file, name, status: 'pass' }));
     assert.ok(checks.length >= 2);

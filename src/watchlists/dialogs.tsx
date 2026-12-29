@@ -437,7 +437,7 @@ export function AssignDialog({ subjects: given }: { subjects: Subject[] }) {
   const { data, error, loading, reload } = useList<Memberships>(
     'assign:' + given.map((s) => s.id).join(),
     ids.join(),
-    (c) => c.memberships({ subjectIds: ids, limit: 100 }),
+    (c, signal) => c.memberships({ subjectIds: ids, limit: 100 }, signal),
   );
   const max = client?.capabilities.maxLists ?? 20;
   const rows = (data?.items ?? []).map(({ list, included }) => {
@@ -596,13 +596,17 @@ function AddDialog({ list }: { list: Extract<Panel, { kind: 'add' }>['list'] }) 
   const { data, error, loading, reload } = useList(
     'add:' + list.id,
     JSON.stringify([q, status, page]),
-    (c) =>
-      c.candidates(list.id, {
-        ...(q.trim() ? { q: q.trim() } : {}),
-        ...(status ? { status } : {}),
-        page,
-        limit: ROWS,
-      }),
+    (c, signal) =>
+      c.candidates(
+        list.id,
+        {
+          ...(q.trim() ? { q: q.trim() } : {}),
+          ...(status ? { status } : {}),
+          page,
+          limit: ROWS,
+        },
+        signal,
+      ),
   );
   const max = client?.capabilities.maxSubjects ?? 100;
   const free = (data?.items ?? []).filter((r) => !r.inList);

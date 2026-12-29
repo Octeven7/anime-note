@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUIDv7 as randomUUID } from 'node:crypto';
@@ -250,6 +254,86 @@ test('同版本第二次写失败，重复成员不改版本，按账号限流�
   );
   assert.throws(() => full('POST', root, newList('a')), { code: 'WL_STORAGE_UNAVAILABLE' });
 });
+test('候选同词只查一次标题，重复翻页不重排，权限、账号、版本与书架变化仍实时生效', (t) => {
+  const { a, b, c, db, service, as, call, add } = fixture(t);
+  const id = add('候选', [b]);
+  const other = add('另一张', [a, c]);
+  const path = (list) => root + '/' + list + '/candidates';
+  const search = (params = {}, list = id) => call('POST', path(list), { q: '动画', ...params });
+  const prepare = db.prepare.bind(db);
+  let ranks = 0;
+  t.mock.method(db, 'prepare', (sql) => {
+    if (sql.includes('catalog_title_score(')) ranks++;
+    return prepare(sql);
+  });
+  const page = search({ limit: 2 });
+  assert.equal(page.total, 3);
+  assert.ok(page.items.every((r) => !r.inList));
+  assert.equal(ranks, 1);
+  const second = search({ limit: 2, page: 2 });
+  assert.deepEqual(second.items.map((r) => [r.item.id, r.inList]), [[b, true]]);
+  assert.equal(ranks, 2);
+  page.items.length = 0;
+  assert.equal(search({ limit: 2 }).items.length, 2);
+  assert.equal(ranks, 2);
+  assert.throws(() => as('other')('POST', path(id), { q: '动画', limit: 2 }), { code: 'NOT_FOUND' });
+  let checked = false;
+  assert.throws(() =>
+    service.handle(
+      { userId: owner },
+      watchlistRoute('POST', path(id)),
+      { q: '动画', limit: 2 },
+      () => {
+        checked = true;
+        throw new Error('session expired');
+      },
+    ),
+  );
+  assert.equal(checked, true);
+  assert.equal(search({}, other).items[0].item.id, b);
+  assert.equal(search({ q: '动画303' }).items[0].item.id, a);
+  assert.equal(search({ page: 10 }).total, 3);
+  assert.equal(search({ status: 'wish' }).total, 0);
+  db.prepare("INSERT INTO collections VALUES(?,?,'wish','2026-01-01')").run(owner, a);
+  assert.equal(search({ status: 'wish' }).items[0].item.id, a);
+  assert.equal(search({ status: 'unmarked' }).total, 2);
+  assert.equal(search({ q: '', status: 'wish' }).items[0].item.id, a);
+  assert.equal(search({ q: '' }).total, 0);
+  call('POST', root + '/changes', {
+    requestId: randomUUID(),
+    changes: [{ listId: id, expectedVersion: 1, add: [a] }],
+  });
+  const updated = search({ limit: 2 });
+  assert.equal(updated.version, 2);
+  assert.equal(updated.items[0].item.id, c);
+  assert.ok(updated.items[1].inList);
+  db.prepare('UPDATE subjects SET nsfw=1 WHERE id=?').run(c);
+  assert.equal(search({ limit: 2 }).total, 2);
+});
+
+test('候选翻页缓存在其他连接提交后失效', (t) => {
+  const { a, b, db, add } = fixture(t);
+  const id = add('跨连接', [a]);
+  const dir = mkdtempSync(join(tmpdir(), 'wl-page-'));
+  const file = join(dir, 'test.sqlite');
+  db.prepare('VACUUM INTO ?').run(file);
+  const reader = openDatabase(file, { allowWatchlists: true });
+  t.after(() => reader.close());
+  const writer = new DatabaseSync(file);
+  t.after(() => writer.close());
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = watchlistService(reader, { mode: 'readOnly' });
+  const route = watchlistRoute('POST', root + '/' + id + '/candidates');
+  const read = () => service.handle({ userId: owner }, route, { q: '动画' });
+  assert.equal(read().total, 3);
+  writer.exec('BEGIN');
+  writer.prepare('UPDATE subjects SET nsfw=1 WHERE id=?').run(b);
+  assert.equal(read().total, 3);
+  writer.exec('COMMIT');
+  assert.equal(read().total, 2);
+  assert.ok(read().items.every((r) => r.item.id !== b));
+});
+
 test('过滤、随机、分页、候选优先未收录，受限作品不出现在封面与条件中', (t) => {
   const { a, b, c, db, call, add } = fixture(t);
   const x = add('筛选', [a, b]);

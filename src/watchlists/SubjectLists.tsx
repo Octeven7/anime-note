@@ -11,8 +11,8 @@ export function SubjectLists({ id, title }: { id: string; title: string }) {
 }
 function Card({ id, title }: { id: string; title: string }) {
   const { phase, open, locked } = useWatchlists();
-  const { data, error, reload } = useList('subject:' + id, '', (c) =>
-    c.memberships({ subjectIds: [id], limit: 100 }),
+  const { data, error, reload } = useList('subject:' + id, '', (c, signal) =>
+    c.memberships({ subjectIds: [id], limit: 100 }, signal),
   );
   const lists = data?.items.filter((m) => m.included.includes(id)) ?? [];
   return (

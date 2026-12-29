@@ -237,6 +237,41 @@ it('截止后只允许查询，换号中止后丢弃迟到的响应', async () =
   expect(() => pending.check()).toThrow();
 });
 
+it('过期的读取可单独中止，不影响其他读取和写入，换号仍中止全部', async () => {
+  const account = controller();
+  const signals: AbortSignal[] = [];
+  // 模拟中止后响应仍然晚到，结果同样不能交给页面。
+  const waiting: ((r: Response) => void)[] = [];
+  mock((_, __, options) => {
+    signals.push(options.signal!);
+    return new Promise<Response>((resolve) => waiting.push(resolve));
+  });
+  const w = await watchlistsApi(user, account.signal);
+  const old = controller(),
+    other = controller();
+  const reads = [
+    w.query({}, old.signal),
+    w.items('a', {}, old.signal),
+    w.candidates('a', {}, old.signal),
+    w.memberships({ subjectIds: ['x'] }, old.signal),
+  ];
+  const kept = w.query({}, other.signal);
+  const writing = w.create(create);
+  old.abort();
+  expect(signals.map((s) => s.aborted)).toEqual([true, true, true, true, false, false]);
+  waiting.forEach((done) => done(json(overview)));
+  for (const read of reads) await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+  expect(await kept).toEqual(overview);
+  const sent = signals.length;
+  await expect(w.query({}, old.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  const last = w.query({}, controller().signal);
+  account.abort();
+  expect(signals.slice(sent).every((s) => s.aborted)).toBe(true);
+  waiting.forEach((done) => done(json(overview)));
+  for (const result of await Promise.allSettled([writing, last]))
+    expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+});
+
 it('片单专属导出、预检、确认绑定同一文件，确认后不能再次发送', async () => {
   const send = mock((url, b) => {
     if (url.endsWith('/watchlists')) return json(archive);

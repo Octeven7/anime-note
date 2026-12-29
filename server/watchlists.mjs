@@ -14,7 +14,7 @@ import {
   uuid,
   WatchlistError,
 } from './watchlist-common.mjs';
-import { queryWatchlists } from './watchlist-queries.mjs';
+import { candidateCache, queryWatchlists } from './watchlist-queries.mjs';
 import { mutate } from './watchlist-writes.mjs';
 import { exportLists, restoreLists } from './watchlist-archive.mjs';
 
@@ -211,6 +211,7 @@ export function watchlistService(
   { mode = 'off', policy, file, now = Date.now, sealed = false, exportOnly = false } = {},
 ) {
   const ready = watchlistSchemaReady(db);
+  const cachedCandidates = candidateCache(db);
   const isolated = ready && typeof db.location === 'function' && db.location() === null;
   const configured =
     policy &&
@@ -290,7 +291,7 @@ export function watchlistService(
         if (!enabled) fail(409, 'WL_READ_ONLY', '片单暂时不可恢复。');
         return restoreLists(db, user, session, body, stamp, false);
       }
-      return queryWatchlists(db, user, op, listId, body);
+      return queryWatchlists(db, user, op, listId, body, cachedCandidates);
     };
     try {
       if (route.write) return transaction(db, action);

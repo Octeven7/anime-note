@@ -867,6 +867,151 @@ test('WL-20 随机结果迟到时，离页、换条件或开始别的操作后�
   assert.ok(wl.list('甲').items.includes(at().split('/').at(-1)));
 });
 
+/** 两处片单搜索，各自从同一张 20 部的片单进入，时钟停住由测试推进。 */
+const SEARCHES = [
+  ['片单内筛选', '/wl_1/items'],
+  ['添加番剧', '/wl_1/candidates'],
+];
+async function searching(t, adding) {
+  const lab = await open(t, { lists: [{ name: '甲', items: ids(0, 20) }] });
+  const { page, button, dialog } = lab;
+  await page.getByRole('link', { name: /甲/ }).click();
+  await page.getByText('显示 20 / 20 部').waitFor();
+  if (adding) {
+    await button('添加番剧').click();
+    await dialog.getByRole('button', { name: '全部番剧' }).click();
+    await dialog.getByRole('checkbox', { name: /样片021/ }).waitFor();
+  }
+  const box = (adding ? dialog : page).getByRole('searchbox', { name: '搜索番名、别名或标签' });
+  await box.focus();
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  return { ...lab, box };
+}
+for (const [i, [place, path]] of SEARCHES.entries()) {
+  test(`WL-21 ${place}停顿 150 毫秒查一次，回车和清除立即查，拼音上屏后才查`, async (t) => {
+    const { page, wl, box, errors } = await searching(t, i === 1);
+    const asked = () =>
+      wl
+        .sent(path)
+        .map((c) => c.body.q)
+        .filter(Boolean);
+    const total = wl.sent(path).length;
+    const now = (list, text) =>
+      eventually(async () => JSON.stringify(asked()) === JSON.stringify(list), text);
+    // 每次按键都重新计时，连输只查最后的完整内容。
+    for (const key of '样片0') {
+      await page.keyboard.insertText(key);
+      await page.clock.runFor(149);
+    }
+    assert.deepEqual(asked(), []);
+    await page.clock.runFor(1);
+    await now(['样片0'], '停顿 150 毫秒后没有查询');
+    // 时钟不动，回车也要立即查，之后不再补发一次。
+    await page.keyboard.insertText('0');
+    await page.keyboard.press('Enter');
+    await now(['样片0', '样片00'], '回车没有立即查询');
+    await page.clock.runFor(1000);
+    // 组字期间不查，中途的回车只用来选字。
+    const cdp = await page.context().newCDPSession(page);
+    const compose = (text) =>
+      cdp.send('Input.imeSetComposition', {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    await page.keyboard.insertText('x');
+    await compose('ri');
+    await page.clock.runFor(1000);
+    await compose("ri'chang");
+    await box.evaluate((el) =>
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }),
+      ),
+    );
+    await page.clock.runFor(1000);
+    assert.equal(await box.inputValue(), "样片00xri'chang");
+    assert.deepEqual(asked(), ['样片0', '样片00'], '拼音没有上屏就查了');
+    await cdp.send('Input.insertText', { text: '日常' });
+    assert.equal(await box.inputValue(), '样片00x日常');
+    await page.clock.runFor(149);
+    assert.deepEqual(asked(), ['样片0', '样片00']);
+    await page.clock.runFor(1);
+    await now(['样片0', '样片00', '样片00x日常'], '上屏后没有查询');
+    const before = wl.sent(path).length;
+    await page.getByRole('button', { name: '清除搜索' }).click();
+    await eventually(() => wl.sent(path).length === before + 1, '清除后没有立即查询');
+    await page.clock.runFor(1000);
+    assert.equal(await box.inputValue(), '');
+    assert.equal(wl.sent(path).length, total + 4, '有多余的查询');
+    assert.deepEqual(errors, []);
+  });
+
+  test(`WL-22 ${place}换词后中止旧查询，迟到的结果不出现，勾选还在`, async (t) => {
+    const adding = i === 1;
+    const { page, wl, box, button, dialog } = await searching(t, adding);
+    if (adding) await dialog.getByRole('checkbox', { name: /样片021/ }).check();
+    const cancelled = [];
+    page.on('requestfailed', (r) => {
+      if (r.url().endsWith(path)) cancelled.push(r.postDataJSON().q);
+    });
+    const late = await hold(page, path);
+    await page.keyboard.insertText('样片00');
+    await page.keyboard.press('Enter');
+    await late.arrived;
+    await box.fill('样片012');
+    await page.keyboard.press('Enter');
+    const shown = async () =>
+      adding
+        ? (await dialog.locator('.wl-dialog-body').getByRole('checkbox').count()) === 1
+        : (await page.getByText('显示 1 / 20 部').count()) === 1;
+    await eventually(shown, '新查询没有结果');
+    await eventually(() => cancelled.length === 1, '旧查询没有中止');
+    await late.go();
+    assert.deepEqual(cancelled, ['样片00']);
+    assert.ok(await shown(), '迟到的结果盖掉了新的');
+    assert.equal(await box.inputValue(), '样片012');
+    assert.equal(await page.getByRole('alert').count(), 0, '主动中止不是错误');
+    if (adding) await button('加入 1 部').waitFor();
+    assert.equal(writes(wl).length, 0);
+  });
+}
+
+test('WL-23 查询刚生效时接着打的字不被盖掉，清空筛选仍会清空输入框', async (t) => {
+  const { page, wl, box } = await searching(t, false);
+  // 条件生效、页面刚更新的那一刻再打一个字，这是旧值最容易写回输入框的时机。
+  await box.evaluate((el) => {
+    const seen = new MutationObserver(() => {
+      if (!document.querySelector('.wl-summary')) return;
+      seen.disconnect();
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(el, '样片01');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      window.typed = true;
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+  });
+  await page.keyboard.insertText('样片0');
+  await page.clock.runFor(150);
+  await page.waitForFunction(() => window.typed);
+  await eventually(() => wl.sent('/wl_1/items').at(-1).body.q === '样片0', '没有查询');
+  assert.equal(await box.inputValue(), '样片01');
+  await page.clock.runFor(150);
+  await eventually(() => wl.sent('/wl_1/items').at(-1).body.q === '样片01', '没有查新词');
+  await page.locator('.wl-filter').getByRole('button', { name: '清空筛选' }).click();
+  await page.getByText('显示 20 / 20 部').waitFor();
+  assert.equal(await box.inputValue(), '');
+  await page.clock.runFor(1000);
+  assert.equal(wl.sent('/wl_1/items').at(-1).body.q, undefined);
+  // 即使还没发出第一笔查询，清空也要取消正在等待的输入。
+  await box.fill('待清空');
+  await page.clock.runFor(100);
+  await page.locator('.wl-filter').getByRole('button', { name: '清空筛选' }).click();
+  assert.equal(await box.inputValue(), '');
+  await page.clock.runFor(1000);
+  assert.ok(!wl.sent('/wl_1/items').some((r) => r.body.q === '待清空'));
+});
+
 for (const [width, dark] of [
   [360, true],
   [390, false],

@@ -223,74 +223,99 @@ function items(db, user, listId, body, pick) {
   };
 }
 
-function candidates(db, user, listId, body) {
+// Order by membership before slicing so a page can straddle both groups without
+// running the title index twice. The remaining keys are the existing group order.
+const membership = `EXISTS(SELECT 1 FROM watchlist_items i
+ WHERE i.user_id=? AND i.list_id=? AND i.subject_id=s.id AND i.removed_at IS NULL)`;
+
+function candidatePage(db, user, listId, q, status, limit, offset) {
+  const args = [];
+  let where = 's.nsfw=0';
+  const personal = status && status !== 'unmarked';
+  if (personal) {
+    where += ' AND s.id IN (SELECT subject_id FROM collections WHERE user_id=? AND status=?)';
+    args.push(user, status);
+  } else if (status === 'unmarked') {
+    where += ' AND NOT EXISTS(SELECT 1 FROM collections WHERE user_id=? AND subject_id=s.id)';
+    args.push(user);
+  } else if (!q) where += ' AND s.rating_count>=100';
+
+  const orderArgs = [user, listId];
+  let order = membership + ',';
+  if (personal) {
+    order += '(SELECT updated_at FROM collections WHERE user_id=? AND subject_id=s.id) DESC,s.id';
+    orderArgs.push(user);
+  } else {
+    order += (q ? 'm.match_rank,' : '') + 's.rating_count DESC,s.id';
+  }
+  if (q) {
+    return rankedRows(db, {
+      q,
+      linked: curatedWorks(db, q),
+      where,
+      args,
+      placed: false,
+      limit,
+      offset,
+      order,
+      orderArgs,
+    });
+  }
+  const from = 'FROM subjects s WHERE ' + where;
+  return {
+    total: db.prepare('SELECT count(*) total ' + from).get(...args).total,
+    rows: db
+      .prepare(`SELECT s.rowid subject_rowid ${from} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .all(...args, ...orderArgs, limit, offset),
+  };
+}
+
+// One bounded cache per service, used only inside its validated read transaction.
+// Cache row numbers and counts, never hydrated tiles or the caller's response.
+export function candidateCache(db) {
+  const pages = new Map();
+  const stamp = db.prepare(
+    'SELECT total_changes() local, data_version external FROM pragma_data_version',
+  );
+  let previous;
+  return (key, load) => {
+    const current = stamp.get();
+    if (current.local !== previous?.local || current.external !== previous?.external) {
+      pages.clear();
+      previous = current;
+    }
+    if (pages.has(key)) return pages.get(key);
+    const page = load();
+    if (pages.size >= 32) pages.delete(pages.keys().next().value);
+    pages.set(key, page);
+    return page;
+  };
+}
+
+function candidates(db, user, listId, body, cached) {
   object(body, ['page', 'limit', 'q', 'status']);
   const { page: index, limit, offset } = page(body);
   const q = search(body),
     status = body.status;
   check(status === undefined || statuses.includes(status));
   const list = active(db, user, listId);
-  const linked = q ? curatedWorks(db, q) : [];
+  const load = () => candidatePage(db, user, listId, q, status, limit, offset);
+  const { rows, total } = cached
+    ? cached(JSON.stringify([user, listId, list.version, q, status, index, limit]), load)
+    : load();
   const tile = hydrate(db);
   const get = db.prepare(
-    `SELECT ${columns} FROM subjects s LEFT JOIN collections c ON c.subject_id=s.id AND c.user_id=? WHERE s.rowid=?`,
+    `SELECT ${columns},${membership} AS included FROM subjects s
+      LEFT JOIN collections c ON c.subject_id=s.id AND c.user_id=? WHERE s.rowid=?`,
   );
-  const items = [];
-  let total = 0;
-  // Paginate the two disjoint groups as a single result, keeping catalog relevance within each.
-  for (const inList of [false, true]) {
-    const args = [user, listId];
-    let where = `s.nsfw=0 AND ${inList ? '' : 'NOT'} EXISTS(SELECT 1 FROM watchlist_items i WHERE i.user_id=? AND i.list_id=? AND i.subject_id=s.id AND i.removed_at IS NULL)`;
-    if (status) {
-      where +=
-        " AND coalesce((SELECT status FROM collections c WHERE c.user_id=? AND c.subject_id=s.id),'unmarked')=?";
-      args.push(user, status);
-    } else if (!q) where += ' AND s.rating_count>=100';
-    const start = Math.max(0, offset - total),
-      count = limit - items.length;
-    let result;
-    if (q) {
-      result = rankedRows(db, {
-        q,
-        linked,
-        where,
-        args,
-        placed: false,
-        limit: count,
-        offset: start,
-        order:
-          status && status !== 'unmarked'
-            ? '(SELECT updated_at FROM collections c WHERE c.user_id=? AND c.subject_id=s.id) DESC,s.id'
-            : 'm.match_rank,s.rating_count DESC,s.id',
-        orderArgs: status && status !== 'unmarked' ? [user] : [],
-      });
-    } else {
-      const order =
-        status && status !== 'unmarked'
-          ? '(SELECT updated_at FROM collections c WHERE c.user_id=? AND c.subject_id=s.id) DESC,s.id'
-          : 's.rating_count DESC,s.id';
-      const extra = status && status !== 'unmarked' ? [user] : [];
-      result = {
-        total: db.prepare('SELECT count(*) total FROM subjects s WHERE ' + where).get(...args)
-          .total,
-        rows: db
-          .prepare(
-            'SELECT s.rowid subject_rowid FROM subjects s WHERE ' +
-              where +
-              ' ORDER BY ' +
-              order +
-              ' LIMIT ? OFFSET ?',
-          )
-          .all(...args, ...extra, count, start),
-      };
-    }
-    total += result.total;
-    for (const r of result.rows) items.push({ item: tile(get.get(user, r.subject_rowid)), inList });
-  }
+  const items = rows.map(({ subject_rowid }) => {
+    const row = get.get(user, listId, user, subject_rowid);
+    return { item: tile(row), inList: !!row.included };
+  });
   return { page: index, limit, items, total, version: list.version };
 }
 
-export function queryWatchlists(db, user, op, listId, body) {
+export function queryWatchlists(db, user, op, listId, body, cachedCandidates) {
   switch (op) {
     case 'query':
       return overview(db, user, body, false);
@@ -303,7 +328,7 @@ export function queryWatchlists(db, user, op, listId, body) {
     case 'pick':
       return items(db, user, listId, body, true);
     case 'candidates':
-      return candidates(db, user, listId, body);
+      return candidates(db, user, listId, body, cachedCandidates);
     default:
       fail(404, 'NOT_FOUND', '片单不可用。');
   }

@@ -179,13 +179,19 @@ function DeckSkeleton() {
 function Home() {
   const { phase, open } = useWatchlists();
   const [view, setView] = useView('home', { q: '', sort: 'updated' as Sort, page: 1 });
-  const { data, error, loading, reload } = useList<Lists>('home', JSON.stringify(view), (c) =>
-    c.query({
-      ...(view.q.trim() ? { q: view.q.trim() } : {}),
-      sort: view.sort,
-      page: view.page,
-      limit: PAGE,
-    }),
+  const { data, error, loading, reload } = useList<Lists>(
+    'home',
+    JSON.stringify(view),
+    (c, signal) =>
+      c.query(
+        {
+          ...(view.q.trim() ? { q: view.q.trim() } : {}),
+          sort: view.sort,
+          page: view.page,
+          limit: PAGE,
+        },
+        signal,
+      ),
   );
   // 搜索时顶部仍显示全部张数，和「没有匹配」区分开。
   const [count, setCount] = useView('home-count', { total: -1 });
@@ -287,7 +293,11 @@ function FilterPanel({
   filters,
   facets,
   change,
+  reset,
+  clear,
 }: {
+  reset: number;
+  clear: () => void;
   filters: Filters;
   facets: Results['facets'];
   change: (patch: Partial<Filters>) => void;
@@ -305,7 +315,12 @@ function FilterPanel({
   return (
     <div className="wl-filter card">
       <div className="wl-filter-row">
-        <SearchBox label="搜索番名、别名或标签" value={filters.q} onSearch={(q) => change({ q })} />
+        <SearchBox
+          key={reset}
+          label="搜索番名、别名或标签"
+          value={filters.q}
+          onSearch={(q) => change({ q })}
+        />
         <Dropdown
           label="类型"
           value={filters.category}
@@ -340,7 +355,7 @@ function FilterPanel({
         <button
           type="button"
           className="link-button"
-          onClick={() => change({ ...noFilters, status: filters.status })}
+          onClick={clear}
         >
           <RotateCcw size={14} aria-hidden="true" /> 清空筛选
         </button>
@@ -446,11 +461,18 @@ function Single({ id }: { id: string }) {
   const { data, error, loading, reload } = useList<Results>(
     scope,
     JSON.stringify([filters, at, size]),
-    (c) => c.items(id, { ...pickQuery(filters), sort: filters.sort, page: at, limit: size }),
+    (c, signal) =>
+      c.items(id, { ...pickQuery(filters), sort: filters.sort, page: at, limit: size }, signal),
   );
   useClamp(data, loading, at, size, turn);
   const change = (patch: Partial<Filters>) =>
     setView({ filters: { ...filters, ...patch }, page: 1, size });
+  // 首次输入还在等待查询时，filters.q 仍为空。显式重置搜索框，同时取消计时。
+  const [reset, setReset] = useState(0);
+  const clear = (keepStatus = true) => {
+    setReset((n) => n + 1);
+    change(keepStatus ? { ...noFilters, status: filters.status } : noFilters);
+  };
   const [drawing, setDrawing] = useState(false);
   const list = data?.list;
   // 随机结果只在发起时的页面和条件下有效。离开、换条件、开弹窗或开始选番后，
@@ -598,14 +620,20 @@ function Single({ id }: { id: string }) {
                 <button
                   type="button"
                   className="link-button"
-                  onClick={() => change({ ...noFilters, status: filters.status })}
+                  onClick={() => clear()}
                 >
                   清除条件
                 </button>
               </p>
             )}
             <div className={`wl-filter-slot${view.open ? ' is-open' : ''}`}>
-              <FilterPanel filters={filters} facets={data.facets} change={change} />
+              <FilterPanel
+                filters={filters}
+                facets={data.facets}
+                change={change}
+                reset={reset}
+                clear={() => clear()}
+              />
             </div>
             <div className="wl-bar">
               <strong aria-live="polite">
@@ -635,7 +663,7 @@ function Single({ id }: { id: string }) {
             ) : (
               <Empty title="没有符合条件的番剧">
                 {isFiltered(filters) && (
-                  <Button variant="outline" onClick={() => change(noFilters)}>
+                  <Button variant="outline" onClick={() => clear(false)}>
                     清空筛选
                   </Button>
                 )}

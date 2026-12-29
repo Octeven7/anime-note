@@ -436,12 +436,12 @@ export const undoOf = (r: WriteResult): Toast['undo'] =>
 
 /**
  * 读取片单数据。同一组内换条件时先保留上一份结果，返回页面时先用缓存，再读最新。
- * 晚到的旧响应按序号丢弃。
+ * 换条件或离开时中止旧的读取，仍然晚到的响应也不采用。
  */
 export function useList<T>(
   group: string,
   key: string,
-  load: (client: WatchlistsClient) => Promise<T>,
+  load: (client: WatchlistsClient, signal: AbortSignal) => Promise<T>,
 ) {
   const { client, revision, cache, refresh } = useWatchlists();
   const id = group + '|' + key;
@@ -457,13 +457,14 @@ export function useList<T>(
   useEffect(() => {
     if (!client) return;
     let current = true;
+    const reading = new AbortController();
     setState((s) => ({
       group,
       data: (cache.get(id) as T | undefined) ?? (s.group === group ? s.data : undefined),
       loading: true,
     }));
     Promise.resolve()
-      .then(() => latest.current(client))
+      .then(() => latest.current(client, reading.signal))
       .then(
         (data) => {
           if (!current) return;
@@ -484,6 +485,7 @@ export function useList<T>(
       );
     return () => {
       current = false;
+      reading.abort();
     };
   }, [client, id, revision, nonce, group, cache, refresh]);
   const seen = state.group === group ? state : { group, loading: true, data: undefined };

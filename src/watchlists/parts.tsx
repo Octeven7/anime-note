@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { BookmarkPlus, Check, ListChecks, Search, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { useWatchlists, type Picked, type Toast } from './context';
@@ -33,7 +33,8 @@ export function LibraryTabs({ mode }: { mode: 'library' | 'notes' | 'reviews' | 
   );
 }
 
-/** 停顿 0.3 秒后再查；拼音还没上屏时不查。 */
+const SEARCH_PAUSE = 150;
+/** 停顿 0.15 秒后再查，按回车立即查；拼音还没上屏时不查。 */
 export function SearchBox({
   label,
   value,
@@ -46,13 +47,25 @@ export function SearchBox({
   const [text, setText] = useState(value);
   const composing = useRef(false),
     timer = useRef(0),
-    search = useRef(onSearch);
+    search = useRef(onSearch),
+    known = useRef(value);
   search.current = onSearch;
-  useEffect(() => setText(value), [value]);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  const later = (next: string, wait = 300) => {
+  // 自己发出的条件传回来时不动输入框，否则会盖掉这期间新打的字。只有清空筛选等外部改动才同步。
+  useLayoutEffect(() => {
+    if (value === known.current) return;
+    known.current = value;
     window.clearTimeout(timer.current);
-    if (!composing.current) timer.current = window.setTimeout(() => search.current(next), wait);
+    setText(value);
+  }, [value]);
+  useLayoutEffect(() => () => window.clearTimeout(timer.current), []);
+  const now = (next: string) => {
+    window.clearTimeout(timer.current);
+    known.current = next;
+    search.current(next);
+  };
+  const later = (next: string) => {
+    window.clearTimeout(timer.current);
+    if (!composing.current) timer.current = window.setTimeout(() => now(next), SEARCH_PAUSE);
   };
   return (
     <span className="wl-find">
@@ -79,7 +92,7 @@ export function SearchBox({
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            later(text, 0);
+            now(e.currentTarget.value);
           }
         }}
       />
@@ -89,7 +102,7 @@ export function SearchBox({
           aria-label="清除搜索"
           onClick={() => {
             setText('');
-            later('', 0);
+            now('');
           }}
         >
           <X size={16} aria-hidden="true" />

@@ -48,7 +48,7 @@
   "server/watchlist-deploy.test.mjs": 3,
   "server/watchlist-emergency.test.mjs": 3,
   "server/watchlist-schema.test.mjs": 8,
-  "server/watchlists.test.mjs": 13,
+  "server/watchlists.test.mjs": 15,
   "src/Catalog.test.tsx": 1,
   "src/Companion.test.ts": 2,
   "src/Dashboard.test.tsx": 2,
@@ -81,7 +81,7 @@
   "src/lib/useDraft.test.ts": 6,
   "src/lib/validation.test.ts": 8,
   "src/lib/version.test.ts": 2,
-  "src/lib/watchlistsApi.test.ts": 19,
+  "src/lib/watchlistsApi.test.ts": 20,
   "src/motion/motion.test.ts": 14,
   "src/watchlists/model.test.ts": 6,
   "tests/backup.test.mjs": 18,
@@ -94,5 +94,5 @@
   "tests/motion-page.test.mjs": 7,
   "tests/reporter.test.mjs": 1,
   "tests/typography.test.mjs": 44,
-  "tests/watchlists.test.mjs": 22
+  "tests/watchlists.test.mjs": 27
 }

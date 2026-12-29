@@ -495,6 +495,20 @@ function submit<T extends ReceiptResult>(
   return execute(true);
 }
 
+/** Follow the account's signal plus one read's own signal. */
+function follow(signals: AbortSignal[]) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  for (const s of signals) {
+    if (s.aborted) stop();
+    else s.addEventListener('abort', stop, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    release: () => signals.forEach((s) => s.removeEventListener('abort', stop)),
+  };
+}
+
 /** Bind one client to one account generation. Abort its signal on logout or a scope change. */
 export async function watchlistsApi(scope: AccountScope, signal: AbortSignal) {
   const { accountId } = scope;
@@ -516,9 +530,21 @@ export async function watchlistsApi(scope: AccountScope, signal: AbortSignal) {
   const caps = await request<Capabilities>(root + '/capabilities');
   checkCapabilities(caps);
   Object.freeze(caps);
-  const read = <T>(path: string, body?: object) => {
+  // Only reads take a caller's signal. Cancelling a write would leave its outcome unknown.
+  const read = async <T>(path: string, body?: object, stale?: AbortSignal) => {
     if (caps.mode === 'off') throw new ApiError(403, '片单暂时不可用。', 'FEATURE_DISABLED');
-    return request<T>(path, body ? 'POST' : 'GET', body);
+    const method = body ? 'POST' : 'GET';
+    if (!stale) return request<T>(path, method, body);
+    signal.throwIfAborted();
+    stale.throwIfAborted();
+    const both = follow([signal, stale]);
+    try {
+      return await api<T>(path, { accountId, signal: both.signal, method, body });
+    } finally {
+      both.release();
+      signal.throwIfAborted();
+      stale.throwIfAborted();
+    }
   };
   const write = (path: string, method: string, body: object) => {
     if (caps.mode !== 'enabled') throw new ApiError(409, '片单暂时不可修改。', 'WL_READ_ONLY');
@@ -526,9 +552,10 @@ export async function watchlistsApi(scope: AccountScope, signal: AbortSignal) {
   };
   return {
     capabilities: caps,
-    query: (params: Query = {}) => read<Lists>(root + '/query', params),
+    query: (params: Query = {}, stale?: AbortSignal) => read<Lists>(root + '/query', params, stale),
     detail: (id: string) => read<Watchlist>(listPath(id)),
-    items: (id: string, params: ItemsQuery = {}) => read<Results>(listPath(id) + '/items', params),
+    items: (id: string, params: ItemsQuery = {}, stale?: AbortSignal) =>
+      read<Results>(listPath(id) + '/items', params, stale),
     pick: (id: string, params: PickQuery = {}) => {
       const { q, status, category, year, episodes, tags } = params;
       return read<PickResult>(listPath(id) + '/pick', {
@@ -540,11 +567,11 @@ export async function watchlistsApi(scope: AccountScope, signal: AbortSignal) {
         tags,
       });
     },
-    candidates: (id: string, params: CandidatesQuery = {}) =>
-      read<Candidates>(listPath(id) + '/candidates', params),
-    memberships: (params: MembershipQuery) => {
+    candidates: (id: string, params: CandidatesQuery = {}, stale?: AbortSignal) =>
+      read<Candidates>(listPath(id) + '/candidates', params, stale),
+    memberships: (params: MembershipQuery, stale?: AbortSignal) => {
       checkIds(params.subjectIds, caps.maxSubjects);
-      return read<Memberships>(root + '/memberships', params);
+      return read<Memberships>(root + '/memberships', params, stale);
     },
     create: (input: Create) => {
       checkText(input);

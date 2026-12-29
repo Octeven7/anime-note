@@ -59,6 +59,7 @@ import { accountEmailService } from './auth-email.mjs';
 import * as community from './community.mjs';
 
 import { monitor, avatarPng, restrict } from './operations.mjs';
+import { crashReport, failureCode } from './operation-codes.mjs';
 import { series, overrideSeries } from './series.mjs';
 import * as seriesAdmin from './series-admin.mjs';
 import * as handbooks from './handbooks.mjs';
@@ -205,7 +206,7 @@ export function createApp({
   try {
     messages.syncReleaseNotes(db, releaseNotes ?? messages.loadReleaseNotes());
   } catch (error) {
-    console.error(`Release notes skipped: ${error.message}`);
+    console.error('Release notes skipped', crashReport(error));
   }
   let cleanupTimer, watchlistTimer;
   const send = (res, status, data, headers = {}) => {
@@ -214,14 +215,7 @@ export function createApp({
         res.operationCode = requestSessionToken(res.req, runtime)
           ? 'SESSION_INVALID'
           : 'SESSION_MISSING';
-      res.operationCode ??= AUTH_ERROR_CODES.has(data?.code)
-        ? data.code
-        : {
-            413: 'PAYLOAD_TOO_LARGE',
-            405: 'METHOD_NOT_ALLOWED',
-            500: 'INTERNAL_ERROR',
-            502: 'UPSTREAM_ERROR',
-          }[status];
+      res.operationCode ??= failureCode(status, data?.code);
       if (Number.isInteger(data?.upstreamStatus)) res.operationUpstream = data.upstreamStatus;
     }
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
@@ -1548,7 +1542,11 @@ export function createApp({
                 ? 502
                 : 500;
         const code = errorCode(error);
-        if (status === 500) console.error('API error:', error.message);
+        if (status === 500) {
+          const report = crashReport(error);
+          res.operationCode = report.code;
+          console.error('API error', report);
+        }
         if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
         // Don't keep draining an upload that has already timed out.
         if (status === 408) res.setHeader('Connection', 'close');
@@ -1595,7 +1593,7 @@ export function createApp({
       auth.cleanup();
       accountEmail.cleanup();
     } catch (error) {
-      console.error('Auth cleanup failed:', error.message);
+      console.error('Auth cleanup failed', crashReport(error));
     }
     cleanupTimer = setInterval(
       () => {
@@ -1603,7 +1601,7 @@ export function createApp({
           auth.cleanup();
           accountEmail.cleanup();
         } catch (error) {
-          console.error('Auth cleanup failed:', error.message);
+          console.error('Auth cleanup failed', crashReport(error));
         }
       },
       60 * 60 * 1000,

@@ -11,5 +11,11 @@ export function watchlistOptions(db, env) {
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(maxBytes)) {
     throw Error('Set WATCHLIST_DB_MAX_MIB to the whole database limit in MiB');
   }
+  const used = db
+    .prepare(
+      'SELECT (page_count-freelist_count)*page_size n FROM pragma_page_count,pragma_freelist_count,pragma_page_size',
+    )
+    .get().n;
+  if (used >= maxBytes) throw Error('Insufficient WATCHLIST_DB_MAX_MIB capacity');
   return { mode, file: db.location(), policy: { perMinute: 30, globalPerMinute: 120, maxBytes } };
 }

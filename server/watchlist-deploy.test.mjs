@@ -73,6 +73,11 @@ test('正式开关要求完整结构及预算，停写可读，重开后只执�
       { ...options, WATCHLIST_DB_MAX_MIB: '0' },
     ])
       assert.throws(() => watchlistOptions(db, bad));
+    db.exec('CREATE TABLE large_fixture AS SELECT zeroblob(1048576) AS content');
+    assert.throws(
+      () => watchlistOptions(db, { ...options, WATCHLIST_DB_MAX_MIB: '1' }),
+      /capacity/,
+    );
     const service = (env) => watchlistService(db, watchlistOptions(db, env));
     const id = randomUUIDv7();
     const saved = create(service(options), id);

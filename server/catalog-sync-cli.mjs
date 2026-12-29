@@ -2,7 +2,7 @@ import { openDatabase } from './database.mjs';
 import { BangumiClient } from './bangumi.mjs';
 import { repairCatalog, syncMetadata, syncTag } from './catalog-sync.mjs';
 const [mode, ...args] = process.argv.slice(2);
-const db = openDatabase(),
+const db = openDatabase(undefined, { allowWatchlists: true }),
   client = new BangumiClient();
 try {
   if (mode === 'repair') console.log(JSON.stringify(repairCatalog(db)));

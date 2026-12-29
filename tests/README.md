@@ -28,6 +28,10 @@ Bangumi 绑定与导入的网页测试在 bangumi-page.test.mjs，使用 bangumi
 
 Node 用例失败时在报告中保留错误码、测试起始行和最多四个调用位置，不复制断言值、截图或浏览器日志。完整流程失败会额外写入 artifacts/regression/failed-*.json，CI 同时归档。排查仍需保留本地完整终端输出，分享前检查敏感内容。
 
+片单测试 `tests/watchlists.test.mjs` 使用真实网页、账号和目录，片单服务由 `tests/watchlists-lab.mjs` 按契约模拟，可以指定断线、丢响应、版本冲突和换号。它证明页面行为，不证明服务端正确。接入真实服务后需另跑联调。海报请求在测试中统一拦截，不访问站外。
+
+备份与恢复测试 `tests/backup.test.mjs` 使用真实网页、真实服务和 `tests/watchlists-v3-fixture.mjs` 的合成内存库，覆盖三种恢复范围、分两份下载、片单冲突、缺失作品、过期、丢响应和只用键盘操作。分包样本刚好卡在 16 MiB 上限，运行约 15 秒。
+
 ## 陪看实装与长时回归
 
 日常跨端回归额外经网页导出并恢复 120 张合成截图，覆盖第二批中断、取消、冲突保留与重放。Windows 双浏览器环境还会运行 `node tests/installed-dual.mjs`，用两个临时配置加载当前 ZIP，通过回环服务验证同账号并发、丢响应重试、过期及换号、限额提示和清理后再截图。播放页用合成画面，五批队列和选集信息由测试预置，脚本打开网页导入入口。未覆盖工具栏打开新标签、真实外站与系统输入法。
@@ -47,7 +51,7 @@ Windows 同时安装默认路径 Chrome、Edge 时，日常验证额外执行 `n
 
 ## 扩展测试
 
-网页测试放 src，Node 测试放 server、desktop 或 tests。脚本从 Git 跟踪和未忽略文件发现 *.test.*、*.spec.*，比对实际执行结果和 inventory.json 中的逐文件最低项数。漏文件、零项、跳过、待办、用例数减少或某组进程失败都会阻断。新增目录要同步注册运行器。新增用例后执行 `node scripts/regression.mjs --record-inventory` 并复核基线差异，只有全部通过才写入。替换用例或减少数量须说明哪条新断言继承原行为，不能靠重录消除失败。
+网页测试放 src，Node 测试放 server、desktop 或 tests。脚本从 Git 跟踪和未忽略文件发现 _.test._、_.spec._，比对实际执行结果和 inventory.json 中的逐文件最低项数。漏文件、零项、跳过、待办、用例数减少或某组进程失败都会阻断。新增目录要同步注册运行器。新增用例后执行 `node scripts/regression.mjs --record-inventory` 并复核基线差异，只有全部通过才写入。替换用例或减少数量须说明哪条新断言继承原行为，不能靠重录消除失败。
 
 ### 结构化脚本与场景验证
 

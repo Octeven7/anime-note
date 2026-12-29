@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statfsSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { transaction } from './database.mjs';
+import { watchlistRoute } from './watchlists.mjs';
 import { brokenTerms } from './search-terms.mjs';
 import { bangumiCallbackPath } from './bangumi-connection.mjs';
 
@@ -91,6 +92,15 @@ const routes = [
   '/api/me/backup/parts',
   '/api/me/backup/restore',
   '/api/me/backup/sync',
+  '/api/me/backup/watchlists',
+  '/api/me/backup/watchlists/preview',
+  '/api/me/backup/watchlists/confirm',
+  '/api/me/watchlists',
+  ...['query', 'memberships', 'changes', 'undo', 'receipts', 'capabilities'].map(
+    (k) => '/api/me/watchlists/' + k,
+  ),
+  '/api/me/watchlists/:list',
+  ...['items', 'pick', 'candidates'].map((k) => '/api/me/watchlists/:list/' + k),
   '/api/me/companion',
   '/api/me/companion/:note/images',
   '/api/me/avatar',
@@ -198,7 +208,10 @@ export function monitor(db) {
       try {
         const now = Date.now(),
           status = res.statusCode;
-        const read = req.method === 'GET' || req.method === 'HEAD';
+        const read =
+          req.method === 'GET' ||
+          req.method === 'HEAD' ||
+          watchlistRoute(req.method, path)?.write === false;
         const callback = path === bangumiCallbackPath && req.method === 'GET' && status === 303;
         if (
           path.startsWith('/api/') &&

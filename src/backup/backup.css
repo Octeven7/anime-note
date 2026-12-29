@@ -1,0 +1,247 @@
+/* 备份与恢复。沿用设置页的虚线步骤框，框内用分隔线，不再套框。 */
+.rs-review {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+.rs-review > .button {
+  justify-self: start;
+}
+.restore-plan {
+  scroll-margin-top: 90px;
+}
+/* 只是接住焦点，不是可操作的控件 */
+.restore-plan:focus {
+  outline: none;
+}
+.rs-source {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.rs-source span,
+.rs-hint {
+  font-size: 14px;
+  color: rgb(var(--muted));
+}
+
+/* 恢复范围：整行可点，选中为黄色 */
+.rs-ranges {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.rs-ranges legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-weight: 700;
+}
+.rs-ranges label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: rgb(var(--surface-2));
+  cursor: pointer;
+}
+.rs-ranges label:has(input:disabled) {
+  cursor: default;
+}
+.rs-ranges label:has(input:disabled) > span {
+  opacity: 0.7;
+}
+.rs-ranges label.is-picked {
+  background: var(--yellow-soft);
+  color: var(--on-sticker);
+}
+.rs-ranges label:has(input:focus-visible) {
+  outline: 3px solid rgb(var(--brand));
+  outline-offset: 2px;
+}
+.rs-ranges label > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 14px;
+}
+.rs-ranges strong {
+  font-size: 15px;
+}
+.rs-ranges small {
+  font-size: 14px;
+  color: rgb(var(--muted));
+}
+.rs-ranges label.is-picked small {
+  color: #4a5078;
+}
+.rs-ranges input,
+.rs-choice input,
+.rs-agree input {
+  flex: none;
+  margin-top: 6px;
+}
+.rs-agree {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+.rs-part {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding-top: 16px;
+  border-top: 2px dashed rgb(var(--line));
+}
+.rs-part h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.rs-conflict {
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 1px solid rgb(var(--line));
+  overflow-wrap: anywhere;
+}
+.rs-part > .rs-conflict:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.rs-conflict legend {
+  padding: 0;
+  font-weight: 700;
+}
+.rs-conflict > p {
+  margin: 4px 0;
+  font-size: 14px;
+  color: rgb(var(--muted));
+}
+.rs-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 0;
+  cursor: pointer;
+}
+.rs-choice:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+.rs-name {
+  display: grid;
+  gap: 6px;
+  max-width: 380px;
+  padding: 0 0 8px 28px;
+  font-size: 14px;
+}
+.rs-name small {
+  font-size: 14px;
+  color: var(--danger);
+}
+.rs-pages {
+  align-items: center;
+}
+.rs-missing {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.rs-missing ul,
+.rs-files {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rs-missing li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 16px;
+  padding: 8px 0;
+  border-top: 1px solid rgb(var(--line));
+  overflow-wrap: anywhere;
+}
+.rs-missing small {
+  font-size: 14px;
+  color: rgb(var(--muted));
+}
+.rs-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid rgb(var(--line));
+}
+.rs-files li > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.rs-files .button {
+  flex: none;
+}
+
+.rs-done,
+.rs-unknown {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--green-soft);
+  color: var(--on-sticker);
+}
+.rs-unknown {
+  background: var(--yellow-soft);
+}
+.rs-done-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rs-unknown .button-ghost {
+  color: var(--on-sticker);
+}
+.rs-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin: -4px -8px 0 auto;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.backup-status:has(.rs-close) > span:nth-of-type(2) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 14px;
+}
+
+@media (max-width: 760px) {
+  .restore-plan {
+    padding: 16px 14px;
+  }
+  .restore-plan .data-actions .button {
+    flex: 1 1 auto;
+  }
+}

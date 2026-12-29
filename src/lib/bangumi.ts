@@ -190,7 +190,9 @@ export function applyFailure(error: unknown, authorized: boolean): Failure {
     return { keep: true, message: '另一项导入还没结束，这次没有开始。等它完成后再确认。' };
   if (status === 429)
     return { keep: true, wait, message: '现在导入的人比较多，这次没有开始。请等一会儿再确认。' };
-  if (revoked(error))
+  if (!authorized && status === 403)
+    return { message: '当前站点拒绝了公开收藏导入请求。请检查站点是否允许导入，再重新预览。' };
+  if (authorized && revoked(error))
     return { rebind: true, message: 'Bangumi 授权已失效，这次没有导入。请重新授权后再预览。' };
   if (status === 409 && !codeOf(error))
     return { recheck: true, message: '绑定或收藏有变化，这次没有导入。请重新预览。' };

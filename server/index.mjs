@@ -1,3 +1,4 @@
+import { watchlistOptions } from './watchlist-config.mjs';
 import { openDatabase } from './database.mjs';
 import { BangumiClient } from './bangumi.mjs';
 import { createApp } from './app.mjs';
@@ -7,10 +8,12 @@ const config = loadRuntimeConfig(process.env);
 const port = Number(process.env.API_PORT || 3001);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid API_PORT');
 configureNetworkProxy();
-const db = openDatabase();
+// Schema upgrades are offline only. A normal restart never migrates to v37.
+const db = openDatabase(undefined, { allowWatchlists: true });
 const server = createApp({
   db,
   client: new BangumiClient(),
+  watchlistOptions: watchlistOptions(db, process.env),
   port,
   backupDirectory: process.env.PERSONAL_BACKUP_DIR,
   config,

@@ -37,7 +37,8 @@ import { Roll } from './motion/hooks';
 import { logoMood, shake, stampOn } from './motion/moods';
 import { ImpressionReplies } from './components/ImpressionReplies';
 import { FeedbackDialog } from './components/Inbox';
-import type {ReportTarget} from './lib/messages';
+import { SubjectLists } from './watchlists/SubjectLists';
+import type { ReportTarget } from './lib/messages';
 import { useAccount, usePersonalScope } from './components/Account';
 import { useBangumiConnection } from './components/BangumiConnection';
 import { StatusMenu } from './components/Dropdown';
@@ -115,6 +116,7 @@ export default function Detail({
     [selectedId, setSelectedId] = useState<string | undefined>(),
     [watchBusy, setWatchBusy] = useState<string | null>(null),
     [sharing, setSharing] = useState(false);
+  const extrasBox = useRef<HTMLInputElement>(null);
   const detail = useSubject(id);
   const bangumi = useBangumiConnection();
   const personal = useRemote<{ progress: Progress; summary: { episodes: EpisodeSummary[] } }>(
@@ -253,6 +255,7 @@ export default function Detail({
         { method: 'POST', body: {}, ...personalWrite },
       );
       setMessage(result.message);
+      if (progress?.pausedExtras) personal.reload();
     } catch (error) {
       setMessage((error as Error).message);
     } finally {
@@ -463,6 +466,7 @@ export default function Detail({
               <SubjectRating subjectId={id} revision={revision} onChanged={onChanged} />
             </div>
           )}
+          <SubjectLists id={id} title={s.name_cn || s.name} />
         </aside>
       </section>
 
@@ -615,13 +619,15 @@ export default function Detail({
         <section className="card detail-section enter" key="episodes">
           <div className="section-top">
             <h2 className="section-heading">章节</h2>
-            {!!watchedCount && bangumi.data?.connection?.syncWatched && (
-              <Button variant="outline" disabled={!!watchBusy} onClick={() => void syncWatched()}>
-                {watchBusy === 'bangumi-sync' ? '同步中…' : '同步已看进度到 Bangumi'}
-              </Button>
-            )}
+            {(!!watchedCount || progress?.pausedExtras) &&
+              bangumi.data?.connection?.syncWatched && (
+                <Button variant="outline" disabled={!!watchBusy} onClick={() => void syncWatched()}>
+                  {watchBusy === 'bangumi-sync' ? '同步中…' : '同步已看进度到 Bangumi'}
+                </Button>
+              )}
             <label className="check-label">
               <input
+                ref={extrasBox}
                 type="checkbox"
                 checked={extras}
                 onChange={(e) => {
@@ -680,13 +686,28 @@ export default function Detail({
               );
             })}
           </div>
-          {!episodes.length && (
-            <Empty title="还没有章节资料">
-              <Button variant="ghost" disabled={busy} onClick={() => void refresh()}>
-                重试获取章节
-              </Button>
-            </Empty>
-          )}
+          {!episodes.length &&
+            (s.episodes?.length ? (
+              <Empty title={`没有正篇，有 ${s.episodes.length} 个特别篇 / OP / ED`}>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setExtras(true);
+                    setVisible(50);
+                    // 这个按钮马上会消失，焦点交给刚被勾上的选项。
+                    extrasBox.current?.focus();
+                  }}
+                >
+                  显示特别篇
+                </Button>
+              </Empty>
+            ) : (
+              <Empty title="还没有章节资料">
+                <Button variant="ghost" disabled={busy} onClick={() => void refresh()}>
+                  重试获取章节
+                </Button>
+              </Empty>
+            ))}
           {episodes.length > visible && (
             <Button variant="outline" onClick={() => setVisible((n) => n + 50)}>
               显示更多章节
@@ -810,7 +831,7 @@ function Discussion({
   revision: number;
 }) {
   const account = useAccount();
-  const [report,setReport]=useState<ReportTarget>();
+  const [report, setReport] = useState<ReportTarget>();
   const [page, setPage] = useState(1),
     [filter, setFilter] = useState<'all' | 'overall' | 'episode' | 'following'>('all'),
     [revealed, setRevealed] = useState<Record<string, Impression>>({}),
@@ -883,7 +904,7 @@ function Discussion({
   if ((remote.data as { disabled?: boolean } | null)?.disabled) return null;
   return (
     <section className="discussion">
-      {report&&<FeedbackDialog target={report} onClose={()=>setReport(undefined)}/>}
+      {report && <FeedbackDialog target={report} onClose={() => setReport(undefined)} />}
       <div className="section-top">
         <h2 className="section-heading">作品感想区</h2>
         <span className="choice-row compact">
@@ -1002,8 +1023,17 @@ function Discussion({
                       <MessageCircle size={16} aria-hidden="true" />
                       {row.replyCount || 0}
                     </button>
-                    {account.user&&row.visibility==='public'&&row.authorId!==account.user.id&&
-                      <button type="button" aria-label="举报感想" onClick={()=>setReport({noteId:row.noteId,version:row.version})}>举报</button>}
+                    {account.user &&
+                      row.visibility === 'public' &&
+                      row.authorId !== account.user.id && (
+                        <button
+                          type="button"
+                          aria-label="举报感想"
+                          onClick={() => setReport({ noteId: row.noteId, version: row.version })}
+                        >
+                          举报
+                        </button>
+                      )}
                   </footer>
                 )}
                 {community && openReplies[row.noteId] && (
@@ -1011,7 +1041,12 @@ function Discussion({
                     key={`${row.noteId}:${row.version}:${row.hidden ? 'covered' : 'open'}`}
                     noteId={row.noteId}
                     noteAuthorId={row.authorId}
-                    onReport={row.visibility==='public'?(replyId)=>setReport({noteId:row.noteId,version:row.version,replyId}):undefined}
+                    onReport={
+                      row.visibility === 'public'
+                        ? (replyId) =>
+                            setReport({ noteId: row.noteId, version: row.version, replyId })
+                        : undefined
+                    }
                     includeSpoilers={!!row.spoiler && !row.hidden}
                     onChanged={remote.reload}
                     onUnavailable={(message) => closeReplies(row.noteId, message)}

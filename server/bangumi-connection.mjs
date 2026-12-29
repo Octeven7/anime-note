@@ -282,7 +282,7 @@ export function bangumiConnectionService(
     userId,
     id,
     target,
-    { jobId, rating, restoreType, beforeCreate } = {},
+    { jobId, rating, beforeCreate, expectedType } = {},
   ) {
     const key = JSON.stringify([userId, account.userId, id]);
     const previous = pendingCollections.get(key) ?? Promise.resolve();
@@ -309,6 +309,7 @@ export function bangumiConnectionService(
             .get(userId, id, jobId)
         )
           return;
+        rating?.check();
         if (
           rating &&
           ((!account.current().sync_rating && !rating.manual) ||
@@ -320,16 +321,19 @@ export function bangumiConnectionService(
         )
           throw new ServiceError(409, '评分或同步设置已变化');
         const type = collectionType(userId, id);
-        if (restoreType && restoreType !== type) throw new ServiceError(409, '收藏已变化');
         if (remote) {
           if (rating) {
             if (remote.rate === rating.score) return remote;
             await patchCollection(account, target, { rate: rating.score });
             return readCollection(account, target);
           }
-          if ((!jobId && !restoreType) || remote.type === type) return remote;
+          if (!jobId || remote.type === type) return remote;
           await patchCollection(account, target, { type });
         } else {
+          // A pending request may outlive its queue row or a local restore.
+          // Never borrow a later shelf value to create a remote collection.
+          if (expectedType !== undefined && type !== expectedType)
+            throw new ServiceError(409, '收藏已变化，请重新确认');
           beforeCreate?.();
           await account.request(`/v0/users/-/collections/${target}`, {
             method: 'POST',
@@ -362,6 +366,7 @@ export function bangumiConnectionService(
       .prepare('SELECT bangumi_id,nsfw FROM subjects WHERE id=?')
       .get(note.subjectId);
     if (!subject?.bangumi_id || subject.nsfw) throw new InputError('该作品无法同步到 Bangumi');
+    const expectedType = collectionType(userId, note.subjectId);
     const account = await linkedAccount(userId);
     let remote;
     try {
@@ -396,6 +401,7 @@ export function bangumiConnectionService(
     return {
       account,
       subjectId: subject.bangumi_id,
+      expectedType,
       local,
       version: note.version,
       preview: {
@@ -474,7 +480,7 @@ export function bangumiConnectionService(
     throw new ServiceError(502, '章节读回尚未确认');
   }
 
-  async function deliverWatched(userId, subjectId, requestId) {
+  async function deliverWatched(userId, subjectId, requestId, label = '') {
     const started = Date.now();
     try {
       const account = await linkedAccount(userId);
@@ -496,7 +502,12 @@ export function bangumiConnectionService(
         userId,
         requestId,
       );
-      return { ok: true, message: `已向 Bangumi 同步 ${ids.length} 集。` };
+      return {
+        ok: true,
+        message: label
+          ? `${label}已同步 ${ids.length} 集。`
+          : `已向 Bangumi 同步 ${ids.length} 集。`,
+      };
     } catch (error) {
       console.warn('Bangumi watched sync incomplete', {
         requestId,
@@ -519,11 +530,17 @@ export function bangumiConnectionService(
         ? '系统将稍后重试。'
         : [401, 403].includes(error.status)
           ? '请到数据页重新授权。'
-          : '请确认这部番已加入 Bangumi 收藏，再从章节页补同步。';
+          : error.status === 409
+            ? '进度或授权已变化，请刷新后核对。'
+            : error.status === 400
+              ? '请先确认这部番已加入 Bangumi 收藏。如果已经收藏，请核对章节信息。'
+              : '请确认这部番已加入 Bangumi 收藏，再从章节页补同步。';
       return {
         ok: false,
         reference: requestId,
-        message: '已在团子手记保存观看进度，Bangumi 同步未完成。' + reason,
+        message:
+          (label ? label + '未完成同步。' : '已在团子手记保存观看进度，Bangumi 同步未完成。') +
+          reason,
       };
     }
   }
@@ -598,7 +615,27 @@ export function bangumiConnectionService(
 
   const ratingsPending = new Map();
   const writeResults = new Map();
-  const currentWrite = db.prepare('SELECT 1 FROM bangumi_writes WHERE request_id=?');
+  // Only deliverWrites can supply this marker and its matching revalidation callback.
+  const queuedReview = Symbol('queued review');
+  const currentWrite = db.prepare(
+    'SELECT 1 FROM bangumi_writes WHERE request_id=? AND user_id=? AND subject_id=? AND kind=? AND source_id=? AND revision_id IS ? AND manual=?',
+  );
+  const retryClaim = db.prepare(
+    'SELECT retry_at FROM bangumi_rating_retries WHERE user_id=? AND subject_id=? AND rating_id=?',
+  );
+  let lastClaim = 0;
+  function nextRatingLease() {
+    lastClaim = Math.max(Date.now() + 120000, lastClaim + 1);
+    return lastClaim;
+  }
+  // Never broaden the ordinary episode write. Only the explicit catch-up
+  // action may include already-paused extras with a matching local event.
+  const pausedExtras = db.prepare(`SELECT e.id FROM bangumi_watched_retries q
+    JOIN episodes e ON e.id=q.episode_id
+    JOIN episode_progress p ON p.user_id=q.user_id AND p.episode_id=e.id AND p.subject_id=e.subject_id
+    WHERE q.user_id=? AND e.subject_id=? AND e.type<>0 AND q.retry_at IS NULL AND p.watched=1
+      AND EXISTS (SELECT 1 FROM watch_events w WHERE w.user_id=p.user_id AND w.subject_id=p.subject_id
+        AND w.episode_id=e.id AND w.watched_at=p.updated_at)`);
   function enqueue(userId, subjectId, kind, source, revision, token, manual) {
     const requestId = randomUUID();
     db.prepare(
@@ -613,7 +650,7 @@ export function bangumiConnectionService(
   }
   let writing = false;
   const forgetRating = db.prepare(
-    'DELETE FROM bangumi_rating_retries WHERE user_id=? AND subject_id=? AND rating_id=?',
+    'DELETE FROM bangumi_rating_retries WHERE user_id=? AND subject_id=? AND rating_id=? AND retry_at=?',
   );
 
   return {
@@ -674,13 +711,21 @@ export function bangumiConnectionService(
             if (job.kind === 'rating') {
               const result = await this.syncRating(job.user_id, job.subject_id, job.source_id, {
                 manual: !!job.manual,
-                queued: true,
+                requestId: job.request_id,
               });
               if (result?.ok) state = 'success';
             } else {
               const check = () => {
                 if (
-                  !currentWrite.get(job.request_id) ||
+                  !currentWrite.get(
+                    job.request_id,
+                    job.user_id,
+                    job.subject_id,
+                    'review',
+                    job.source_id,
+                    job.revision_id,
+                    job.manual,
+                  ) ||
                   getNote(db, job.user_id, job.source_id).published?.id !== job.revision_id
                 )
                   throw new ServiceError(409, '总评已变化');
@@ -689,7 +734,7 @@ export function bangumiConnectionService(
               const input = job.preview_token
                 ? { token: job.preview_token }
                 : { publishedRevisionId: job.revision_id };
-              await this.syncReview(job.user_id, job.source_id, input, check);
+              await this.syncReview(job.user_id, job.source_id, input, check, queuedReview);
               state = 'success';
             }
           } catch (error) {
@@ -750,13 +795,17 @@ export function bangumiConnectionService(
         .prepare('SELECT * FROM bangumi_rating_retries WHERE retry_at<=? ORDER BY retry_at LIMIT 1')
         .get(Date.now());
       if (!job) return;
+      const lease = nextRatingLease();
       const claimed = db
         .prepare(
           'UPDATE bangumi_rating_retries SET retry_at=? WHERE user_id=? AND subject_id=? AND rating_id=? AND retry_at<=?',
         )
-        .run(Date.now() + 120000, job.user_id, job.subject_id, job.rating_id, Date.now());
+        .run(lease, job.user_id, job.subject_id, job.rating_id, Date.now());
       if (!claimed.changes) return;
-      await this.syncRating(job.user_id, job.subject_id, job.rating_id);
+      await this.syncRating(job.user_id, job.subject_id, job.rating_id, { retryLease: lease });
+    },
+    hasPausedExtras(userId, subjectId) {
+      return !!pausedExtras.get(userId, subjectId);
     },
     pendingWatched(userId, episodeId) {
       return !!db
@@ -764,34 +813,6 @@ export function bangumiConnectionService(
         .get(userId, episodeId);
     },
     deliverCollections,
-    async syncRestored(userId, id, target, task) {
-      const account = await linkedAccount(userId);
-      const subject = db.prepare('SELECT bangumi_id,nsfw FROM subjects WHERE id=?').get(id);
-      if (!subject || subject.nsfw || account.userId !== target)
-        throw new ServiceError(409, '账号或作品已变化');
-      const bgm = subject.bangumi_id;
-      if (task.collection) {
-        const restoreType = { wish: 1, done: 2, doing: 3, hold: 4, dropped: 5 }[task.collection];
-        const remote = await ensureCollection(account, userId, id, bgm, { restoreType });
-        if (remote?.type !== restoreType) throw new ServiceError(502, '收藏未确认');
-      }
-      if (task.rating) {
-        account.current();
-        const saved = await this.syncRating(userId, id, task.rating, { queued: true });
-        if (!saved?.ok) throw new ServiceError(409, '评分未确认');
-      }
-      if (task.episodes) {
-        const lookup = db.prepare(
-          'SELECT e.bangumi_id FROM episodes e JOIN episode_progress p ON p.episode_id=e.id WHERE e.id=? AND e.subject_id=? AND p.user_id=? AND p.watched=1',
-        );
-        const ids = task.episodes.map((ep) => lookup.get(ep, id, userId)?.bangumi_id);
-        if (ids.some((x) => !x)) throw new ServiceError(409, '进度已变化');
-        await writeWatched(account, userId, id, bgm, ids, () =>
-          task.episodes.every((ep, i) => lookup.get(ep, id, userId)?.bangumi_id === ids[i]),
-        );
-      }
-      account.current();
-    },
     collectionResult(userId, id, requestId) {
       const state = collectionResults.get(JSON.stringify([userId, id, requestId]));
       if (state) return { state };
@@ -820,9 +841,12 @@ export function bangumiConnectionService(
     async previewReview(userId, noteId) {
       return (await reviewPreview(userId, noteId)).preview;
     },
-    async syncReview(userId, noteId, input, revalidate) {
+    async syncReview(userId, noteId, input, revalidate, source) {
       object(input, ['token', 'publishedRevisionId']);
-      const { account, subjectId, local, version, preview } = await reviewPreview(userId, noteId);
+      const { account, subjectId, expectedType, local, version, preview } = await reviewPreview(
+        userId,
+        noteId,
+      );
       revalidate();
       const latest = getNote(db, userId, noteId);
       if (
@@ -837,7 +861,11 @@ export function bangumiConnectionService(
         const started = Date.now();
         try {
           if (preview.missing) {
-            const remote = await ensureCollection(account, userId, latest.subjectId, subjectId);
+            const remote = await ensureCollection(account, userId, latest.subjectId, subjectId, {
+              // A live queue row blocks shelf restores. A direct call has no such protection.
+              expectedType: source === queuedReview ? undefined : expectedType,
+              beforeCreate: revalidate,
+            });
             revalidate();
             if (
               remote.private !== true ||
@@ -896,22 +924,53 @@ export function bangumiConnectionService(
       }
       return { ok: true, message: '已同步为 Bangumi 收藏短评。' };
     },
-    async syncRating(userId, subjectId, ratingId, { manual = false, queued = false } = {}) {
+    async syncRating(userId, subjectId, ratingId, { manual = false, requestId, retryLease } = {}) {
+      const queued = !!requestId;
       const link = configured ? select.get(userId) : null;
       if (!link || (!manual && !link.sync_rating)) return null;
       const subject = db.prepare('SELECT bangumi_id,nsfw FROM subjects WHERE id=?').get(subjectId);
+      const key = [userId, subjectId, ratingId];
+      const claim = () => retryClaim.get(...key)?.retry_at;
+      // Keep the exact lease even when a newer rating prevents the legacy upsert.
+      let lease = retryLease ?? claim() ?? null;
+      if (retryLease !== undefined && claim() !== retryLease) return null;
       if (!subject?.bangumi_id || subject.nsfw) {
-        forgetRating.run(userId, subjectId, ratingId);
+        forgetRating.run(...key, lease);
         return { ok: false, message: '该作品无法同步到 Bangumi。' };
       }
-      if (!manual && !queued)
-        db.prepare(
-          `INSERT INTO bangumi_rating_retries(user_id,subject_id,rating_id,retry_at)
+      // The legacy retry table has no request ID. Use its lease as an attempt
+      // identifier, including when the same rating is resubmitted in one tick.
+      const automatic = !manual && !queued;
+      if (automatic && retryLease === undefined) {
+        const fresh = nextRatingLease();
+        const saved = db
+          .prepare(
+            `INSERT INTO bangumi_rating_retries(user_id,subject_id,rating_id,retry_at)
         SELECT user_id,subject_id,id,? FROM overall_ratings WHERE id=? AND id=(
           SELECT id FROM overall_ratings WHERE user_id=? AND subject_id=? ORDER BY rated_at DESC,rowid DESC LIMIT 1
         ) ON CONFLICT(user_id,subject_id) DO UPDATE SET rating_id=excluded.rating_id,
         retry_at=excluded.retry_at,attempts=CASE WHEN rating_id=excluded.rating_id THEN attempts ELSE 0 END`,
-        ).run(Date.now() + 120000, ratingId, userId, subjectId);
+          )
+          .run(fresh, ratingId, userId, subjectId);
+        if (saved.changes) lease = fresh;
+      }
+      const check = () => {
+        if (
+          (queued &&
+            !currentWrite.get(
+              requestId,
+              userId,
+              subjectId,
+              'rating',
+              ratingId,
+              null,
+              Number(manual),
+            )) ||
+          (automatic && claim() !== lease)
+        )
+          throw new ServiceError(409, '评分同步任务已取消或被替换');
+      };
+      const expectedType = collectionType(userId, subjectId);
       const lockKey = JSON.stringify([userId, subjectId]);
       const work = (ratingsPending.get(lockKey) || Promise.resolve()).then(async () => {
         try {
@@ -924,15 +983,17 @@ export function bangumiConnectionService(
             )
             .get(userId, subjectId);
           if (rating?.id !== ratingId) {
-            forgetRating.run(userId, subjectId, ratingId);
+            forgetRating.run(...key, lease);
             return null;
           }
           let confirmed;
           if (account.current().sync_collection) {
             confirmed = await ensureCollection(account, userId, subjectId, subject.bangumi_id, {
-              rating: { ...rating, manual },
+              expectedType: queued || automatic ? undefined : expectedType,
+              rating: { ...rating, manual, check },
             });
           } else {
+            check();
             await patchCollection(account, subject.bangumi_id, { rate: rating.score });
             confirmed = await readCollection(account, subject.bangumi_id);
           }
@@ -942,7 +1003,7 @@ export function bangumiConnectionService(
           }
           if (confirmed?.rate !== rating.score)
             throw new ServiceError(502, 'Bangumi 评分读回尚未确认');
-          forgetRating.run(userId, subjectId, ratingId);
+          forgetRating.run(...key, lease);
           return { ok: true, message: '评分已同步到 Bangumi。' };
         } catch (error) {
           console.warn('Bangumi rating sync incomplete', { status: error.status, manual });
@@ -956,15 +1017,16 @@ export function bangumiConnectionService(
           if (retry)
             db.prepare(
               `UPDATE bangumi_rating_retries SET attempts=attempts+1,
-              retry_at=max(?, ? + 60000 * (1 << min(attempts,6))) WHERE user_id=? AND subject_id=? AND rating_id=?`,
+              retry_at=max(?, ? + 60000 * (1 << min(attempts,6))) WHERE user_id=? AND subject_id=? AND rating_id=? AND retry_at=?`,
             ).run(
               Number.isFinite(error.retryAt) ? error.retryAt : 0,
               Date.now(),
               userId,
               subjectId,
               ratingId,
+              lease,
             );
-          else if (!manual) forgetRating.run(userId, subjectId, ratingId);
+          else if (!manual) forgetRating.run(...key, lease);
           const reason = retry
             ? '系统将稍后重试。'
             : error.status === 404
@@ -1156,16 +1218,38 @@ export function bangumiConnectionService(
           episodeId,
           Number(includeEarlier || !episodeId),
         );
-      if (!episodes.length) return null;
-      const requestId = randomUUID();
-      transaction(db, () => {
+      // Claim both groups before any network wait. Otherwise a later restore
+      // or rebind could supply episodes to the second half of this action.
+      const batches = transaction(db, () => {
+        const groups = [{ label: '正篇', rows: episodes }];
+        if (!episodeId)
+          groups.push({ label: '特别篇等章节', rows: pausedExtras.all(userId, subjectId) });
         const enqueue =
           db.prepare(`INSERT INTO bangumi_watched_retries(user_id,episode_id,request_id,retry_at)
             VALUES(?,?,?,?) ON CONFLICT(user_id,episode_id) DO UPDATE SET
             request_id=excluded.request_id,retry_at=excluded.retry_at`);
-        for (const ep of episodes) enqueue.run(userId, ep.id, requestId, Date.now() + 120000);
+        const due = Date.now() + 120000;
+        return groups
+          .filter((group) => group.rows.length)
+          .map(({ rows, label }) => {
+            const requestId = randomUUID();
+            for (const ep of rows) enqueue.run(userId, ep.id, requestId, due);
+            return { requestId, label };
+          });
       });
-      return deliverWatched(userId, subject.bangumi_id, requestId);
+      if (!batches.length) return null;
+      if (batches.length === 1)
+        return deliverWatched(userId, subject.bangumi_id, batches[0].requestId);
+      const results = [];
+      for (const { requestId, label } of batches) {
+        const result = await deliverWatched(userId, subject.bangumi_id, requestId, label);
+        results.push(result ?? { ok: false, message: label + '任务已取消或被新操作替代。' });
+      }
+      return {
+        ok: results.every((r) => r.ok),
+        message: results.map((r) => r.message).join(''),
+        reference: results.find((r) => r.reference)?.reference,
+      };
     },
   };
 }

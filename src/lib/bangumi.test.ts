@@ -174,6 +174,15 @@ describe('失败提示', () => {
     expect(connectProblem(changed)).toBe(bindingChanged);
     expect(connectProblem(error(409, 'BGM_LINK_REQUIRED'))).toContain('已经解除');
   });
+  it('公开收藏导入被代理拒绝时不提示重新授权，私密导入保留旧版兼容', () => {
+    for (const status of [400, 401, 403]) {
+      const result = applyFailure(error(status), false);
+      expect(result.rebind).toBeUndefined();
+      expect(result.message).not.toContain('授权');
+      expect(result.message).not.toContain('private-detail');
+      expect(applyFailure(error(status), true).rebind).toBe(true);
+    }
+  });
   it('授权失效只引导重新授权，不当成站内登录失效', () => {
     const expired = error(401, 'BGM_REAUTH_REQUIRED');
     for (const result of [previewFailure(expired, true), applyFailure(expired, true)]) {

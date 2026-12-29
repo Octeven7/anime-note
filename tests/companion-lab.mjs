@@ -47,9 +47,17 @@ export async function laboratory(
   t,
   browser,
   bundle,
-  { invite = false, communityEnabled = false, secondEpisode = false, app = {} } = {},
+  {
+    invite = false,
+    communityEnabled = false,
+    secondEpisode = false,
+    app = {},
+    bangumiOptions,
+    // A prepared in-memory database, for example with synthetic watchlists.
+    db = openDatabase(':memory:'),
+    watchlistOptions,
+  } = {},
 ) {
-  const db = openDatabase(':memory:');
   const subjectId = storeBundle(db, {
     subject: { id: 101, type: 2, name: '测试动画', eps: secondEpisode ? 2 : 1 },
     episodes: [
@@ -69,7 +77,15 @@ export async function laboratory(
           communityEnabled,
         }
       : undefined;
-    return createApp({ db, client: {}, releaseNotes: [], config, ...app });
+    return createApp({
+      db,
+      client: {},
+      releaseNotes: [],
+      config,
+      watchlistOptions,
+      bangumiOptions,
+      ...app,
+    });
   };
   const api = await listenLoopback(serve);
   /** 同一个库换一份全新的服务，等于进程重启。只在内存里的状态都会丢。 */

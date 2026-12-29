@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from './database.mjs';
 import { exportPersonal } from './backup.mjs';
-import { restoreUpload, restoreQueue } from './restore.mjs';
+import { restoreUpload } from './restore.mjs';
 import { storeBundle } from './catalog.mjs';
 import {
   LOCAL_USER_ID as user,
@@ -34,8 +34,7 @@ function fixture(t) {
   setCollection(db, user, sid, { status: 'done' });
   setEpisode(db, user, sid, ep, { watched: false });
   addRating(db, user, sid, { score: 9 });
-  const upload = (args = {}, link = null) =>
-    restoreUpload(db, user, true, { backup, dryRun: true, ...args }, link);
+  const upload = (args = {}) => restoreUpload(db, user, true, { backup, dryRun: true, ...args });
   return { db, n, sid, ep, backup, upload };
 }
 test('批量覆盖与保留、混合选择、过期预检、未确认回滚', (t) => {
@@ -62,40 +61,90 @@ test('批量覆盖与保留、混合选择、过期预检、未确认回滚', (t
   assert.equal(ratingHistory(db, user, sid).current.score, 7);
   assert.deepEqual(upload().conflicts, []);
 });
-test('按账号开关创建可恢复任务，只有读回通过才计成功', async (t) => {
-  const { db, sid, ep, upload } = fixture(t);
-  db.prepare(
-    "INSERT INTO bangumi_connections(user_id,bangumi_id,username,credentials,expires_at,sync_watched,sync_rating,sync_collection) VALUES(?,42,'test','opaque',0,1,1,1)",
-  ).run(user);
-  const link = { bangumiId: 42, syncWatched: true, syncRating: true, syncCollection: true };
-  const { token } = upload({}, link);
-  const options = { dryRun: false, token, choices: '1111' };
-  assert.throws(() => upload(options, null), { status: 409 });
-  assert.equal(upload(options, link).pending, 1);
-  const jobs = [];
-  const queue = restoreQueue(db, {
-    async syncRestored(...args) {
-      jobs.push(args);
-      if (jobs.length === 1) throw new Error('bad readback');
-    },
-  });
-  t.after(() => queue.close());
-  queue.start();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.deepEqual(jobs, [
-    [
+function bound(t) {
+  const f = fixture(t);
+  f.db
+    .prepare(
+      "INSERT INTO bangumi_connections(user_id,bangumi_id,username,credentials,expires_at,sync_watched,sync_rating,sync_collection) VALUES(?,42,'test','opaque',0,1,1,1)",
+    )
+    .run(user);
+  const history = () => f.db.prepare('SELECT * FROM restore_sync').all();
+  return { ...f, history };
+}
+
+test('恢复收藏、进度、评分和笔记只写站内，开启三项同步也不产生任务', (t) => {
+  const { db, upload, history, sid, n } = bound(t);
+  const settings = () => db.prepare('SELECT * FROM bangumi_connections').all();
+  const before = settings();
+  const plan = upload({});
+  const result = upload({ dryRun: false, token: plan.token, choices: '1111' });
+  assert.equal(result.pending, 0);
+  assert.equal(plan.localOnly, true);
+  assert.equal(result.localOnly, true);
+  assert.deepEqual(plan.sync, []);
+  assert.equal(plan.syncCount, 0);
+  assert.deepEqual(history(), []);
+  assert.deepEqual(settings(), before);
+  assert.equal(getNote(db, user, n.id).draft.body, '旧版');
+  const data = exportPersonal(db, user).data;
+  assert.equal(data.collections[0].status, 'wish');
+  assert.equal(data.progress[0].watched, 1);
+  assert.equal(ratingHistory(db, user, sid).current.score, 7);
+  const duplicate = upload({});
+  assert.deepEqual(duplicate.conflicts, []);
+  assert.equal(upload({ dryRun: false, token: duplicate.token, choices: '' }).pending, 0);
+  assert.deepEqual(history(), []);
+  for (const table of [
+    'bangumi_collection_jobs',
+    'bangumi_watched_retries',
+    'bangumi_rating_retries',
+  ])
+    assert.equal(db.prepare('SELECT count(*) n FROM ' + table).get().n, 0);
+});
+
+for (const previous of [null, '读回未确认', 'ok']) {
+  test('旧恢复批次原样保留且不阻止恢复，状态 ' + (previous ?? '待处理'), (t) => {
+    const { db, upload, sid, history } = bound(t);
+    db.prepare("INSERT INTO restore_sync VALUES(?,?,'previous',42,'{}',?)").run(
       user,
       sid,
-      42,
-      { collection: 'wish', episodes: [ep], rating: ratingHistory(db, user, sid).current.id },
-    ],
-  ]);
-  assert.equal(queue.status(user).confirmed, 0);
-  assert.equal(queue.status(user).errors.length, 1);
-  assert.equal(queue.status('other').total, 0);
-  assert.throws(() => queue.retry('other', queue.status(user).batch), { status: 409 });
-  queue.retry(user, queue.status(user).batch);
-  assert.equal(queue.status(user).pending, 1);
-  await new Promise((r) => setTimeout(r, 800));
-  assert.equal(queue.status(user).confirmed, 1);
+      previous,
+    );
+    const before = history();
+    const { token } = upload({});
+    assert.deepEqual(history(), before);
+    const result = upload({ dryRun: false, token, choices: '1111' });
+    assert.equal(result.pending, 0);
+    assert.deepEqual(history(), before);
+  });
+}
+
+test('不能借排队中的日常收藏任务发送恢复值，冲突回滚后可保留现有收藏', (t) => {
+  const { db, upload, sid } = bound(t);
+  const before = exportPersonal(db, user).data;
+  const { token } = upload({});
+  db.prepare(
+    "INSERT INTO bangumi_collection_jobs(user_id,subject_id,request_id,retry_at) VALUES(?,?,'daily',1)",
+  ).run(user, sid);
+  assert.throws(() => upload({ dryRun: false, token, choices: '1111' }), { status: 409 });
+  assert.deepEqual(exportPersonal(db, user).data, before);
+  const next = upload({});
+  assert.equal(upload({ dryRun: false, token: next.token, choices: '1011' }).pending, 0);
+  assert.equal(exportPersonal(db, user).data.collections[0].status, 'done');
+  assert.equal(
+    db.prepare('SELECT request_id FROM bangumi_collection_jobs').get().request_id,
+    'daily',
+  );
+});
+
+test('旧调用者携带连接信息仍执行独立预检和确认，不复用 v3 事务或外发', (t) => {
+  const { db, backup } = fixture(t);
+  const run = (body) => restoreUpload(db, user, true, { backup, ...body }, { bangumiId: 42 });
+  const plan = run({ dryRun: true });
+  assert.equal(plan.localOnly, true);
+  assert.equal(plan.conflicts.length, 4);
+  assert.deepEqual(plan.sync, []);
+  const result = run({ dryRun: false, choices: '0000', token: plan.token });
+  assert.equal(result.pending, 0);
+  assert.equal(db.isTransaction, false);
 });

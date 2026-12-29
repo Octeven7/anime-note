@@ -83,6 +83,8 @@ JSON备份格式现为版本2，保存标题及评分快照；版本1旧备份�
 
 ## Bangumi 收藏同步
 
+`GET /api/me/subjects/:id/progress` 可返回 `pausedExtras: true`，表示这部作品有暂停的非正篇已看任务，可在章节页主动补同步。旧端可忽略。手动 `POST /api/me/bangumi/episodes/:id` 在原正篇范围外，只带上当前账号、同作品、仍已看、有对应观看事件且重试已暂停的非正篇。正篇和这些非正篇分开领取和发送，正篇优先。任一批失败时 ok 为 false，message 分别说明结果，已确认成功的一批独立完成。恢复本身不外发。已开启已看同步时，恢复后的日常章节勾选仍按原规则提交本集和前面符合条件的同类已看章节。曲线单话快记保持原有单集范围。
+
 v25 中，保存评分开启自动同步时返回 `bangumiSync`。发布总评时显式传 `syncReview: true` 会返回 `reviewSync`。任务和本地保存一起提交。手动同步评分或确认总评短评的 POST 接口返回 202。以上入队结果包含 `pending: true` 和 `requestId`，通过同账号的 `GET /api/me/bangumi/writes/:requestId` 查询 pending、success、failed 或 unknown。仅在远端内容一致后报告成功，完成结果保留两分钟。自动评分临时错误会退避重试，短评覆盖失败需要重新确认。
 
 收藏入队时返回 `bangumiSync.requestId`。同一账号读取 `GET /api/me/subjects/:id/collection?requestId=…` 可得到 `state`，取值为 pending、success、failed 或 unknown。任务完成后当前服务进程保留结果两分钟。取消、被替代、过期或无法确认时返回 unknown。只有核实远端状态一致后才返回 success。
@@ -139,7 +141,8 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 - 网页可选最高 128 MiB 的个人 JSON 文件，最多 100000 条记录。16 MiB 以内走原流程。大文件将截图与其余数据分开发送，截图累计最多 100 MiB，去掉图片字符串后的清单最多 16 MiB。恢复后账号总附件仍受 100 MiB 限制。单个恢复请求体上限保持 17 MiB。超出网页范围请保留原件，具备本机管理权限时可用 CLI 预检。备份含私密明文，不要公开分享。
 - 分批时按文件原序向 `/api/me/backup/parts` 发送 `{start:0,batches:[{note_id,images},…]}`，每次至多 1000 个批次、请求体至多 16 MiB。返回 `{upload,next}`。后续必须携带同一个 upload，start 取上次的 next。预检与确认仍走 restore，顶层增加 upload，backup.data.companionBatches 改为同序的 `[{note_id},…]`，其余字段不变。预检后不可追加，确认绑定同一次上传。确认仍在单个事务内执行，预检回滚，不做逐批恢复。
 - 暂存仅限原账号和会话，单个服务实例在内存中最多暂存 16 份、合计预算 128 MiB（含每批 1 KiB 预留），繁忙返回 503。取消时发 `{upload,cancel:true}` 到 parts。取消、成功提交、闲置 15 分钟或进程重启即清除。上传中断、过期、数据变化或切换实例需重新预检。多实例部署需保证同一次恢复发往原实例。
-- 登录站点按当前绑定开关核对收藏、评分及已看进度。GET `/api/me/backup/sync` 返回最近批次和至多 20 条未确认原因，POST 同路径传 `{batch}` 重试未确认项。无自动短评写回。自动备份状态仅本机可用。
+- 个人备份仅恢复到团子手记。预检返回 `localOnly:true, sync:[], syncCount:0`，确认返回 `localOnly:true, pending:0`。未确认仅站内的旧服务须先更新。日常同步开关和主动操作不变。旧恢复记录保留且不再投递，GET `/api/me/backup/sync` 返回停用及空状态，原 POST 重试返回 410。自动备份状态仅本机可用。
+- 同账号同作品有待发送的收藏、评分、总评、已看或重试任务时，变更收藏的冲突会标出 `dailyPending:true`，含未收藏的作品。若覆盖与待同步进度匹配的观看时间，观看时间冲突也标记 `dailyPending:true`，保留现有时间才能继续。已看重试暂停时还会标出 `dailyPaused:true`，需检查授权并主动补同步后重新预检。只能选 0 保留现状，或稍后重新预检。确认时在事务内复查，强行覆盖返回 409 `WL_DAILY_PENDING` 并整笔回滚。预检后冲突列表变化须重新预检。CLI 同样禁止借待发任务写入收藏。
 - CLI 导出默认创建新文件并拒绝覆盖已有文件。自动备份仅在本机模式通过 `PERSONAL_BACKUP_DIR` 启用，使用同一种 JSON 格式。服务启动时检查，运行期间每 15 分钟检查一次。上次成功距今满 24 小时才更新单份备份，通过恢复预检并完成写入后才替换上一份。
 
 ## 团子陪看
@@ -160,3 +163,30 @@ node --env-file-if-exists=.env server/personal-cli.mjs restore data/backups/实�
 ## 曲线快速记录
 
 `POST /api/me/subjects/:subjectId/episodes/:episodeId/quick-record` 接受 feeling、idempotencyKey、可选 body 和可选布尔值 allowWatched。默认已看话返回 409 EPISODE_ALREADY_WATCHED。曲线入口传 true，服务端在事务内检查该话状态。未看时只标本话并按设置同步本话，已看时只新增私密笔记，不补标前序，不新建进度同步。相同内容重试沿用同一个键，返回原笔记，已有的本话同步待办仍可重试。普通笔记接口行为不变。
+
+## 片单与个人备份 v3（隔离测试）
+
+仅在明确配置的 v37 合成内存库测试写入。应用启动不迁移 v36，文件库不开放片单写入。v1 和 v2 恢复路径不处理片单。
+
+- `GET /api/me/backup?split=1` 无片单返回原 v2，有片单返回 v3。超限时返回同一快照的两份文件及清单，客户端校验原始紧凑 JSON 字节后分别保存。片单导出被禁用时显式返回 partial，不能提示完整。需要分包或省略片单时，未声明支持的旧客户端请求失败。
+- `POST /api/me/backup/restore` 提交 v3 必须明确 `scope` 为 `personal` 或 `all`，预检 `dryRun=true`。仅个人不查目标片单。全部恢复时两个预检共用令牌与 15 分钟截止时间。仅片单缺少作品时先显示清单，用户授权后提交全部缺失编号组成的升序 `skipMissing` 数组重新预检。个人依赖不可跳过。截图上传和撤销使用原 parts 接口并携带相同范围。
+- 确认携带相同文件、范围、上传编号和跳过清单，另传 `dryRun=false`、`requestId`、`token`、`choices`。全部恢复必须提供 `watchlistChoices`，同名只能保留或改名另存。有日常任务的冲突可返回 `dailyPending` 和 `dailyPaused`，只能保留。个人、片单及回执在同一事务提交，恢复不投递站外任务。丢响应先凭原编号核对回执，不能自动换号重放。
+- 仅恢复片单时从 v3 提取独立片单文件，走专属预检和确认。个人记录和截图不上传。只有片单的 v3 文件须使用此路径。本机工具按下节规则处理。
+
+### 本机备份与应急兼容
+
+- 旧 v36 启动不升级。网页服务、目录刷新、元数据、目录导入、账号管理和数据库检查可以打开结构完整的 v37。默认片单仅允许本人导出，片单页面和片单业务写入保持关闭。旧整库工具可能无法识别 v37，使用前应离线演练，禁止覆盖现库。
+- 应急模式下的网页恢复支持 v3 的 personal 范围。canRestore=false 指片单不可恢复，all 与 watchlists 仍关闭。personal 沿用预检、本人会话绑定、冲突选择、同号回执和本地事务，片单与成员保持原样，不创建外发任务。封锁状态拒绝恢复。旧 v1/v2 路径不变。
+- 应急个人确认在未指定独立策略时采用每分钟单账号 3 次、全局 12 次的候选限额。单次净增长最多 384 MiB，确认前检查库所在卷至少有 1 GiB 可用，若另有更低的在库上限则一并执行。回执重放不重复计费。该预算不启用片单编辑，正式切换前须按实际容量复验。
+- 番名仅在导出副本中按旧版长度上限修整，空白标题优先用有效中文名，其次用作品编号。片单独有的受限作品仍隐藏标题。导入端不修补无效文件。
+- 本机自动备份按原周期保存一份 `paper-screen-personal.json`。有片单时保存 v3，需要分包时原子保存包含两份文件及清单的 `paper-screen-split` 容器。使用下面的 unpack 命令拆开后分别恢复。容器不能直接导入。非完整导出、校验失败、锁竞争、旧库遇到新版片单备份时不替换已有文件。请保留问题文件和最后一份可用备份。若异常退出后出现 .lock 文件，先确认没有写入进程并保全现场再处理。
+- `GET /api/me/backup/status` 保留 enabled、file、lastSuccess、error。includesWatchlists 为最近核验的文件是否包含片单，未知时为 null。split 为是否需要拆分。errorCode 成功为 null，失败可为 BACKUP_DIRECTORY_INVALID、BACKUP_PREVIOUS_INVALID、BACKUP_SCHEMA_MISMATCH、BACKUP_INCOMPLETE、BACKUP_VALIDATION_FAILED、BACKUP_NO_SPACE、BACKUP_IO_FAILED 或 BACKUP_CHANGED。仍仅本机可见。
+- verify 和 unpack 离线核验，不打开业务库。解包目录必须不存在。v1/v2 的既有恢复和冲突保护不变。命令行 v3 必须指定范围，仅支持 --dry-run 预检，不执行确认写入。独立片单仅支持 watchlists 范围。实际恢复需要站内已有作品映射，离线文件核验成功不能替代目标库预检。
+
+```sh
+node server/personal-cli.mjs verify paper-screen-personal.json
+node server/personal-cli.mjs unpack paper-screen-personal.json new-directory
+node server/personal-cli.mjs restore personal-v3.json --dry-run --scope all
+node server/personal-cli.mjs restore personal-v3.json --dry-run --scope personal
+node server/personal-cli.mjs restore watchlists.json --dry-run --scope watchlists
+```

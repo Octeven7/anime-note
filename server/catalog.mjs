@@ -337,7 +337,7 @@ export function searchCatalog(db, params, { placed = true } = {}) {
   return page;
 }
 /** Works curated for exactly this query, in their manual order. */
-function curatedWorks(db, q) {
+export function curatedWorks(db, q) {
   const key = normalizeTitle(q);
   return key
     ? db
@@ -353,7 +353,10 @@ function curatedWorks(db, q) {
  * One page of keyword results in site order. Works with a position take that absolute rank and the
  * rest keep their relevance order around them. A position past the end lands at the end.
  */
-export function rankedRows(db, { q, where, args, order, linked, placed, limit, offset }) {
+export function rankedRows(
+  db,
+  { q, where, args, order, orderArgs = [], linked, placed, limit, offset },
+) {
   const matching = titleMatches(
     db,
     q,
@@ -376,9 +379,9 @@ export function rankedRows(db, { q, where, args, order, linked, placed, limit, o
       .prepare(
         `SELECT s.rowid AS subject_rowid,count(*) OVER () AS search_total ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,
       )
-      .all(...bindings, limit, offset);
+      .all(...bindings, ...orderArgs, limit, offset);
     // A page beyond the end has no row carrying the window count.
-    return { rows, total: rows[0]?.search_total ?? (offset ? count() : 0) };
+    return { rows, total: rows[0]?.search_total ?? (offset || !limit ? count() : 0) };
   }
   const total = count();
   const others = total - pins.length;

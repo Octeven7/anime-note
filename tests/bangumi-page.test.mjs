@@ -1054,7 +1054,10 @@ describe('Bangumi 绑定与导入', { concurrency: 3 }, () => {
     const unlink = await button(page, '解除绑定').elementHandle();
     await button(page, '确认导入').click();
     await button(page, '正在导入…').waitFor();
+    // 导入提示和解绑按钮可能分两次渲染。保持导入暂停，等解绑按钮禁用后再检查。
+    await page.waitForFunction((el) => el.disabled, unlink);
     assert.equal(await button(page, '解除绑定').isDisabled(), true);
+    assert.equal(await button(page, '正在导入…').count(), 1, '变灰时导入还没结束');
     await unlink.evaluate((el) => el.click());
     slow.release();
     await page.getByText('导入完成，更新了 3 部作品').waitFor();

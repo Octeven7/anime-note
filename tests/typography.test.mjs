@@ -638,10 +638,15 @@ for (const width of WIDTHS)
       note(title, 'good');
       note(title, null);
     }
+    // 让搜索前后条数不同，避免在旧列表尚未撤下时就开始量尺寸。
+    write({ scope: 'episode', episodeId: choice.episodeId, title: '番外', body: '额外记录' });
     await inNotes(page, go);
-    const check = async (state) => {
+    const check = async (state, expected) => {
       const rows = page.locator('.note-index-row');
-      await settle(async () => (await rows.count()) === 10 || (await rows.count()), '应有 10 条');
+      await settle(
+        async () => (await rows.count()) === expected,
+        state + ' 应有 ' + expected + ' 条',
+      );
       assert.deepEqual(await overflow(page), [], state);
       const all = await rows.locator('summary').evaluateAll((summaries) =>
         summaries.map((summary) => {
@@ -695,19 +700,19 @@ for (const width of WIDTHS)
         );
       }
     };
-    await check('搜索前');
+    await check('搜索前', 11);
     const box = page.getByLabel('搜索笔记正文');
     await box.fill('关键词');
     await box.press('Enter');
     await page.getByRole('button', { name: '清除搜索' }).waitFor();
-    await check('搜索生效');
+    await check('搜索生效', 10);
     // 展开后也不溢出
     const target = page.locator('.note-index-row').filter({ hasText: LONG_TITLES.英文 }).first();
     await target.locator('summary').click();
     await target.locator('.note-card').waitFor();
     assert.deepEqual(await overflow(page), [], '展开长标题');
     await page.getByRole('button', { name: '清除搜索' }).click();
-    await check('清除后');
+    await check('清除后', 11);
   });
 
 test('TYPE-13 换作品时搜索词跟着外层走，作品里清除或改搜不影响返回', async (t) => {

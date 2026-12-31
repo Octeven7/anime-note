@@ -99,10 +99,14 @@ const until = (page, check, value) =>
 test('YB-04 东京先跨年时按本季实际排期显示，不看设备时区', async (t) => {
   // 北京 12 月 31 日 23:30，东京已经是 1 月 1 日 0:30。
   const { page, asked } = await newYear(t, '2026-12-31T15:30:00Z', '/schedule', {
-    wait: '.airing-card',
+    wait: 'article.airing-card',
   });
   assert.deepEqual(await season(page), [2027, '冬']);
-  await page.getByText('本周实际排期。').waitFor();
+  assert.equal(await page.locator('.schedule-notice').count(), 0);
+  assert.doesNotMatch(
+    await page.locator('.schedule-page').innerText(),
+    /本周实际排期|放送日不等于|时刻来源|数据获取/,
+  );
   assert.ok(
     asked.every((q) => !q.includes('year=')),
     '默认的季度应由服务端给',
@@ -110,11 +114,16 @@ test('YB-04 东京先跨年时按本季实际排期显示，不看设备时区',
   // 所选时区还是周四，番也排在周四 23:30。
   assert.match(await page.getByRole('tab', { selected: true }).innerText(), /周四[^]*今天/);
   assert.equal(await page.locator('.airing-time').innerText(), '23:30');
+  await page.getByRole('tab', { name: /其他放送/ }).click();
+  assert.doesNotMatch(
+    await page.locator('.schedule-page').innerText(),
+    /本季集中上线、分批上线|数据获取/,
+  );
 });
 
 test('YB-05 放送表一直开着跨过零点，会换到新的一天和新一季', async (t) => {
   const { page, asked, pass } = await newYear(t, '2026-12-31T14:50:00Z', '/schedule', {
-    wait: '.airing-card',
+    wait: 'article.airing-card',
   });
   assert.deepEqual(await season(page), [2026, '秋']);
   const before = asked.length;
@@ -130,35 +139,38 @@ test('YB-05 放送表一直开着跨过零点，会换到新的一天和新一�
 
 test('YB-06 用户选过的季度和星期跨年后不变，选回本季又继续跟着走', async (t) => {
   const { page, pass } = await newYear(t, '2026-12-31T14:50:00Z', '/schedule', {
-    wait: '.airing-card',
+    wait: 'article.airing-card',
   });
   const quarter = (name) => page.getByRole('group', { name: '季度' }).getByRole('button', { name });
   await quarter('夏').click();
-  await page.getByText('按首播日期归类。').waitFor();
+  await page.locator('.schedule-page > .empty').waitFor();
+  assert.doesNotMatch(await page.locator('.schedule-page').innerText(), /按首播日期归类/);
   await page.getByRole('tab', { name: /周一/ }).click();
   await pass(75 * 60_000);
   assert.deepEqual(await season(page), [2026, '夏']);
   assert.match(await page.getByRole('tab', { selected: true }).innerText(), /周一/);
 
-  const other = await newYear(t, '2026-12-31T14:50:00Z', '/schedule', { wait: '.airing-card' });
+  const other = await newYear(t, '2026-12-31T14:50:00Z', '/schedule', {
+    wait: 'article.airing-card',
+  });
   const pick = (name) =>
     other.page.getByRole('group', { name: '季度' }).getByRole('button', { name }).click();
   await pick('夏');
-  await other.page.getByText('按首播日期归类。').waitFor();
+  await other.page.locator('.schedule-page > .empty').waitFor();
   await pick('秋');
-  await other.page.getByText('本周实际排期。').waitFor();
+  await other.page.locator('article.airing-card').waitFor();
   await other.pass(11 * 60_000);
   await until(other.page, '.schedule-controls', '2027');
 });
 
 test('YB-07 换日重读失败时留着已有内容，可以重试', async (t) => {
   const { page, state, pass } = await newYear(t, '2026-12-31T14:50:00Z', '/schedule', {
-    wait: '.airing-card',
+    wait: 'article.airing-card',
   });
   state.down = true;
   await pass(11 * 60_000);
   await page.getByRole('alert').waitFor();
-  assert.equal(await page.locator('.airing-card').count(), 1);
+  assert.equal(await page.locator('article.airing-card').count(), 1);
   state.down = false;
   await page.getByRole('button', { name: '重试' }).click();
   await until(page, '.schedule-controls', '2027');
@@ -189,10 +201,27 @@ test('YB-08 年度观感按北京时间换年，翻到往年后不被改掉', as
 
 test('YB-09 找番页开着跨年后，点年份从新的一年开始', async (t) => {
   const { page, pass } = await newYear(t, '2026-12-31T15:50:00Z', '/catalog', {
+    zone: 'America/Chicago',
     wait: '.filter-chip',
   });
-  await pass(11 * 60_000);
   await page.getByRole('button', { name: /^年份/ }).click();
-  await page.getByRole('button', { name: '增加首播年份' }).click();
-  assert.equal(await page.getByLabel('首播年份', { exact: true }).inputValue(), '2027');
+  const input = page.getByLabel('首播年份', { exact: true });
+  const more = page.getByRole('button', { name: '增加首播年份' });
+  const less = page.getByRole('button', { name: '减少首播年份' });
+  const clear = page.getByRole('button', { name: '不限年份' });
+  await more.click();
+  assert.equal(await input.inputValue(), '2026');
+  await pass(11 * 60_000);
+  assert.equal(await input.inputValue(), '2026');
+  await clear.click();
+  await more.click();
+  assert.equal(await input.inputValue(), '2027');
+  await clear.click();
+  await less.click();
+  assert.equal(await input.inputValue(), '2027');
+  await less.click();
+  assert.equal(await input.inputValue(), '2026');
+  await clear.click();
+  await input.press('ArrowDown');
+  assert.equal(await input.inputValue(), '2027');
 });

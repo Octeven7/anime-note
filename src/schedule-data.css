@@ -30,12 +30,6 @@
   background: var(--yellow);
   color: var(--on-sticker);
 }
-.schedule-notice {
-  flex-basis: 100%;
-  margin: 0;
-  font-size: 13px;
-  color: rgb(var(--muted));
-}
 .spin {
   animation: spin 0.9s linear infinite;
 }

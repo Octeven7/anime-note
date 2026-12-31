@@ -14,6 +14,7 @@
   "server/bangumi-import.test.mjs": 12,
   "server/bangumi-text.test.mjs": 1,
   "server/bangumi.test.mjs": 3,
+  "server/calendar-rollover.test.mjs": 4,
   "server/calendar.test.mjs": 6,
   "server/catalog-detail-sync.test.mjs": 10,
   "server/catalog-sync.test.mjs": 5,
@@ -79,6 +80,7 @@
   "src/lib/shareCard.test.ts": 4,
   "src/lib/time.test.ts": 1,
   "src/lib/useDraft.test.ts": 6,
+  "src/lib/useNow.test.ts": 3,
   "src/lib/validation.test.ts": 8,
   "src/lib/version.test.ts": 2,
   "src/lib/watchlistsApi.test.ts": 20,
@@ -94,5 +96,6 @@
   "tests/motion-page.test.mjs": 7,
   "tests/reporter.test.mjs": 1,
   "tests/typography.test.mjs": 44,
-  "tests/watchlists.test.mjs": 27
+  "tests/watchlists.test.mjs": 27,
+  "tests/year-rollover.test.mjs": 6
 }

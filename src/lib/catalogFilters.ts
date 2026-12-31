@@ -1,10 +1,4 @@
-import { localTime } from './calendar';
-
-export function stepYear(
-  value: string,
-  direction: 1 | -1,
-  currentYear = Number(localTime(Date.now(), 'Asia/Shanghai')!.date.slice(0, 4)),
-) {
+export function stepYear(value: string, direction: 1 | -1, currentYear = new Date().getFullYear()) {
   if (!value || !Number.isInteger(Number(value))) return String(currentYear);
   return String(Math.min(2200, Math.max(1900, Number(value) + direction)));
 }

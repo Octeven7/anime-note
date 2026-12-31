@@ -199,8 +199,8 @@ test('YB-08 年度观感按北京时间换年，翻到往年后不被改掉', as
   await until(b.page, '.set-year h2', '2027');
 });
 
-test('YB-09 找番页开着跨年后，点年份从新的一年开始', async (t) => {
-  const { page, pass } = await newYear(t, '2026-12-31T15:50:00Z', '/catalog', {
+test('YB-09 找番按设备本地午夜换年，保留手选年份', async (t) => {
+  const { page, pass } = await newYear(t, '2027-01-01T05:50:00Z', '/catalog', {
     zone: 'America/Chicago',
     wait: '.filter-chip',
   });

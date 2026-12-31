@@ -71,6 +71,7 @@ import { YearFeelings } from './components/YearFeelings';
 import { BangumiSettings } from './components/BangumiImport';
 import { readAuthReturn } from './lib/bangumi';
 import { useAccount, usePersonalScope } from './components/Account';
+import { useStatsYear } from './lib/useNow';
 
 interface Trash {
   id: string;
@@ -155,7 +156,7 @@ export default function DataSettings({
   const scope = usePersonalScope();
   const local = account.mode === 'local';
   const [page, setPage] = useState(1),
-    [statsYear, setStatsYear] = useState(new Date().getFullYear()),
+    [pickedYear, setPickedYear] = useState<number | null>(null),
     [backup, setBackup] = useState<RestoreFile | null>(null),
     [plan, setPlan] = useState<Plan | null>(null),
     [message, setMessage] = useState(''),
@@ -163,6 +164,9 @@ export default function DataSettings({
     [busy, setBusy] = useState(false),
     [filename, setFilename] = useState(''),
     [sharingYear, setSharingYear] = useState<number | null>(null);
+  const thisYear = useStatsYear();
+  // 没翻过年份时跟着今年走，页面开着跨年也会换。
+  const statsYear = pickedYear ?? thisYear;
   const transfer = useRef<RestoreTransfer | null>(null);
   // 分成两份的备份各自恢复，这里记住同一次导出的哪一份已经完成。
   const [halves, setHalves] = useState<{
@@ -498,7 +502,7 @@ export default function DataSettings({
                       <button
                         type="button"
                         aria-label="上一年"
-                        onClick={() => setStatsYear((y) => y - 1)}
+                        onClick={() => setPickedYear(statsYear - 1)}
                       >
                         −
                       </button>
@@ -506,8 +510,10 @@ export default function DataSettings({
                       <button
                         type="button"
                         aria-label="下一年"
-                        disabled={statsYear >= new Date().getFullYear()}
-                        onClick={() => setStatsYear((y) => y + 1)}
+                        disabled={statsYear >= thisYear}
+                        onClick={() =>
+                          setPickedYear(statsYear + 1 < thisYear ? statsYear + 1 : null)
+                        }
                       >
                         +
                       </button>

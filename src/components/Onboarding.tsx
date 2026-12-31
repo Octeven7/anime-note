@@ -5,7 +5,8 @@ import { Button } from './ui/button';
 import { Empty, ErrorNotice, Poster, Skeleton } from './common';
 import { useAccount } from './Account';
 import { DangoLogo } from './Brand';
-import { slotInZone } from '../lib/calendar';
+import { currentSeason, slotInZone } from '../lib/calendar';
+import { useNow } from '../lib/useNow';
 import type { CalendarData } from '../types';
 
 const DAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -107,9 +108,7 @@ export function Onboarding({ onChanged }: { onChanged: () => void }) {
 
 function SeasonPicker({ onDone }: { onDone: () => void }) {
   const account = useAccount();
-  const now = new Date();
-  const year = now.getFullYear(),
-    quarter = Math.floor(now.getMonth() / 3) + 1;
+  const { year, quarter } = currentSeason(useNow('Asia/Tokyo'));
   const [picked, setPicked] = useState<string[]>([]),
     [busy, setBusy] = useState(''),
     [error, setError] = useState('');

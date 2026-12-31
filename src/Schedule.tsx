@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, PenLine, RefreshCw } from 'lucide-react';
 import { api, useRemote, formatDate } from './lib/api';
-import { slotInZone } from './lib/calendar';
+import { currentSeason, localTime, slotInZone, type Season } from './lib/calendar';
+import { useNow } from './lib/useNow';
 import { Poster, Feel, Empty, ErrorNotice, AiringSkeleton } from './components/common';
 import { Button } from './components/ui/button';
 import { useAccount } from './components/Account';
@@ -9,7 +10,7 @@ import { Dropdown } from './components/Dropdown';
 import { QuickRecordDialog } from './components/QuickRecord';
 import { liftOff } from './motion/core';
 import { flyToShelf } from './motion/extras';
-import { usePlaceholder, useReflow } from './motion/hooks';
+import { useReflow } from './motion/hooks';
 import { logoMood, shake } from './motion/moods';
 import type { CalendarData, CalendarItem } from './types';
 
@@ -54,9 +55,9 @@ export default function Schedule({
   onChanged: () => void;
 }) {
   const account = useAccount();
-  const date = new Date();
-  const [year, setYear] = useState(date.getFullYear()),
-    [quarter, setQuarter] = useState(Math.floor(date.getMonth() / 3) + 1),
+  // chosen、picked 为 null 时跟着本季和今天走，页面开着跨过零点也会换。用户选过就不动。
+  const [chosen, setChosen] = useState<Season | null>(null),
+    [picked, setPicked] = useState<number | null>(null),
     [only, setOnly] = useState(false),
     [zone, setZone] = useState('Asia/Shanghai'),
     [busy, setBusy] = useState(''),
@@ -64,20 +65,33 @@ export default function Schedule({
     [before, setBefore] = useState<Record<string, string | null>>({}),
     [error, setError] = useState(''),
     [quick, setQuick] = useState<CalendarItem | null>(null);
-  const today = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(
-    new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short' }).format(date),
-  );
-  const [selected, setSelected] = useState(today);
-  useEffect(() => setSelected((previous) => (previous === otherTab ? previous : today)), [today]);
+  // 日本和所选时区的零点都会让页面过时。
+  const now = useNow('Asia/Tokyo', zone);
+  const thisSeason = currentSeason(now);
+  const today = localTime(now, zone)!.day;
+  const selected = picked ?? today;
+  const setSelected = (day: number) => setPicked(day === today ? null : day);
+  // 不带年季时由服务端按东京日期给当前季度。
   const params = new URLSearchParams({
-    year: String(year),
-    quarter: String(quarter),
+    ...(chosen ? { year: String(chosen.year), quarter: String(chosen.quarter) } : {}),
     following: String(only && account.canPersonal),
   });
+  const view = `${params}:${account.accountId}`;
   // 登录后带账号头，补充自己的收藏和已看状态；访客拿到公共放送表。
-  const remote = useRemote<CalendarData>(`${params}:${revision}:${account.accountId}`, (signal) =>
-    api(`/api/calendar?${params}`, { signal, accountId: account.accountId }),
+  const latest = useRemote<{ view: string; data: CalendarData }>(
+    `${view}:${revision}:${localTime(now, 'Asia/Tokyo')!.date}`,
+    (signal) =>
+      api<CalendarData>(`/api/calendar?${params}`, { signal, accountId: account.accountId }).then(
+        (data) => ({ view, data }),
+      ),
   );
+  // 换日后自动重读没成功时，留着同一条件下读到过的内容，提示写在上方。
+  const kept = useRef<{ view: string; data: CalendarData } | null>(null);
+  if (latest.data) kept.current = latest.data;
+  const remote = { ...latest, data: kept.current?.view === view ? kept.current.data : null };
+  const { year, quarter } = chosen ?? remote.data ?? thisSeason;
+  const setSeason = (next: Season) =>
+    setChosen(next.year === thisSeason.year && next.quarter === thisSeason.quarter ? null : next);
   const slots =
     remote.data?.items.map((item) => ({ ...item, ...slotInZone(item.weekday, item.time, zone) })) ||
     [];
@@ -90,7 +104,7 @@ export default function Schedule({
   const countFor = (i: number) =>
     i === otherTab ? releasesBySubject.size : slots.filter((a) => a.day === i).length;
 
-  const waiting = usePlaceholder(String(params), remote);
+  const waiting = remote.loading && !remote.data;
   async function toggleFollow(item: CalendarItem, button: HTMLElement) {
     const status = scheduleFollowTarget(item.collection, before[item.id]);
     setBusy(item.id);
@@ -168,9 +182,9 @@ export default function Schedule({
         <Dropdown
           label="放送年份"
           value={String(year)}
-          onChange={(v) => setYear(Number(v))}
+          onChange={(v) => setSeason({ year: Number(v), quarter })}
           options={Array.from({ length: 12 }, (_, i) => {
-            const y = String(date.getFullYear() + 1 - i);
+            const y = String(thisSeason.year + 1 - i);
             return { value: y, label: y };
           })}
         />
@@ -180,7 +194,7 @@ export default function Schedule({
               type="button"
               aria-pressed={quarter === i + 1}
               key={s}
-              onClick={() => setQuarter(i + 1)}
+              onClick={() => setSeason({ year, quarter: i + 1 })}
             >
               {s}
             </button>
@@ -190,7 +204,10 @@ export default function Schedule({
           label="时区"
           prefix="时区"
           value={zone}
-          onChange={setZone}
+          onChange={(value) => {
+            setZone(value);
+            if (selected !== otherTab) setPicked(null);
+          }}
           options={zones.map(([value, label]) => ({ value, label }))}
         />
         {account.canPersonal && (
@@ -240,6 +257,7 @@ export default function Schedule({
       </div>
 
       {remote.data?.warning && <ErrorNotice message={remote.data.warning} />}
+      {remote.error && remote.data && <ErrorNotice message={remote.error} retry={remote.reload} />}
       {error && <ErrorNotice message={error} />}
 
       <div className="day-tabs" role="tablist" aria-label="选择放送分类">
@@ -277,7 +295,7 @@ export default function Schedule({
         ))}
       </div>
 
-      {remote.error ? (
+      {remote.error && !remote.data ? (
         <ErrorNotice message={remote.error} retry={remote.reload} />
       ) : waiting ? (
         <AiringSkeleton />

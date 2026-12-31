@@ -153,8 +153,21 @@ export function calendarService(db, client) {
     if (!saved || Date.now() - Date.parse(saved.fetched_at) > 7 * 86400000) return null;
     return { slots: JSON.parse(saved.payload), at: saved.fetched_at };
   }
-  let pending = null;
-  let retryAfter = 0;
+  // Only share a request and failure backoff within the Tokyo season that started it.
+  let season;
+  function previousWeek(row, year, quarter) {
+    const start = Date.UTC(year, (quarter - 1) * 3, 1);
+    const previous = Date.UTC(year, (quarter - 2) * 3, 1);
+    const end = Date.UTC(year, quarter * 3, 1);
+    const dates = JSON.parse(row.payload)
+      .flatMap((day) => day.items)
+      .filter((item) => item.type === 2 && item.air_date)
+      .map((item) => Date.parse(item.air_date));
+    return (
+      dates.filter((date) => date >= previous && date < start).length > dates.length / 2 &&
+      !dates.some((date) => date >= start && date < end)
+    );
+  }
   return async function getCalendar(p, { userId = null } = {}) {
     const now = new Date();
     const today = new Intl.DateTimeFormat('en-CA', {
@@ -182,18 +195,25 @@ export function calendarService(db, client) {
       warning = null,
       mode = 'archive';
     if (live) {
+      if (season?.year !== year || season.quarter !== quarter)
+        season = { year, quarter, pending: null, retryAfter: 0 };
+      const state = season;
       const cachedSeason = cached && currentSeason(new Date(cached.fetched_at));
       const hasCurrentCache = cachedSeason?.year === year && cachedSeason.quarter === quarter;
+      const ttl = hasCurrentCache && previousWeek(cached, year, quarter) ? 3600000 : 86400000;
       if (
         p.get('refresh') === 'true' ||
-        ((!hasCurrentCache || Date.now() - Date.parse(cached.fetched_at) > 86400000) &&
-          Date.now() >= retryAfter)
+        ((!hasCurrentCache || Date.now() - Date.parse(cached.fetched_at) >= ttl) &&
+          Date.now() >= state.retryAfter)
       ) {
         try {
-          if (!pending)
-            pending = client
+          if (!state.pending)
+            state.pending = client
               .calendar()
               .then((payload) => {
+                const received = new Date();
+                const stamp = currentSeason(received);
+                if (state !== season || stamp.year !== year || stamp.quarter !== quarter) return;
                 if (
                   !Array.isArray(payload) ||
                   !payload.some((d) => d?.items?.length) ||
@@ -215,20 +235,25 @@ export function calendarService(db, client) {
                     }
                   db.prepare(
                     "INSERT INTO calendar_cache VALUES('current',?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at",
-                  ).run(JSON.stringify(payload), new Date().toISOString());
+                  ).run(JSON.stringify(payload), received.toISOString());
                 });
               })
-              .finally(() => (pending = null));
-          await pending;
+              .finally(() => (state.pending = null));
+          await state.pending;
+          state.retryAfter = 0;
         } catch {
-          retryAfter = Date.now() + 15 * 60000;
+          state.retryAfter = Date.now() + 15 * 60000;
           warning = 'Bangumi 放送接口暂不可用；显示已有缓存或首播季度目录。';
         }
         cached = db.prepare("SELECT * FROM calendar_cache WHERE key='current'").get();
       }
       if (cached) {
         const stamp = currentSeason(new Date(cached.fetched_at));
-        if (stamp.year === year && stamp.quarter === quarter) mode = 'calendar';
+        if (stamp.year === year && stamp.quarter === quarter) {
+          mode = 'calendar';
+          if (previousWeek(cached, year, quarter))
+            warning ??= '放送表仍是上季排期，新季排期正在更新。';
+        }
       }
     }
     const month = (quarter - 1) * 3 + 1;

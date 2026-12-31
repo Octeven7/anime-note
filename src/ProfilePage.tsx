@@ -7,6 +7,7 @@ import { Empty, ErrorNotice, Skeleton } from './components/common';
 import { NoteBody } from './Markdown';
 import { YearFeelings } from './components/YearFeelings';
 import { useAccount } from './components/Account';
+import { useStatsYear } from './lib/useNow';
 import { setFollowing, type PublicProfile } from './lib/community';
 
 type Loaded = PublicProfile | { missing: true } | { disabled: true };
@@ -14,10 +15,13 @@ type Loaded = PublicProfile | { missing: true } | { disabled: true };
 /** 用户公开主页：在追书架、公开总评和年度观感。主页由用户在数据页主动开启。 */
 export default function ProfilePage({ userId }: { userId: string }) {
   const account = useAccount();
-  const [year, setYear] = useState(new Date().getFullYear()),
+  const thisYear = useStatsYear();
+  const [pickedYear, setPickedYear] = useState<number | null>(null),
     [following, setFollowingState] = useState<boolean | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  // 没翻过年份时跟着今年走，页面开着跨年也会换。
+  const year = pickedYear ?? thisYear;
   const remote = useRemote<Loaded>(`${userId}:${year}:${account.accountId}`, (signal) =>
     // 登录时带账号头，返回里才有「我是否已关注」。
     api<PublicProfile>(`/api/users/${encodeURIComponent(userId)}?year=${year}`, {
@@ -97,15 +101,15 @@ export default function ProfilePage({ userId }: { userId: string }) {
         <div className="section-top">
           <h2 className="section-heading">{year} 年观感</h2>
           <span className="stepper small">
-            <button type="button" aria-label="上一年" onClick={() => setYear((y) => y - 1)}>
+            <button type="button" aria-label="上一年" onClick={() => setPickedYear(year - 1)}>
               −
             </button>
             <span>{year}</span>
             <button
               type="button"
               aria-label="下一年"
-              disabled={year >= new Date().getFullYear()}
-              onClick={() => setYear((y) => y + 1)}
+              disabled={year >= thisYear}
+              onClick={() => setPickedYear(year + 1 < thisYear ? year + 1 : null)}
             >
               +
             </button>

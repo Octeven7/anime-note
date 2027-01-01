@@ -51,9 +51,12 @@
   height: 100%;
   background: rgb(var(--brand));
 }
-/* 书架卡片：标题链接撑满整张卡片，「下一话」按钮浮在链接之上 */
+/* 标题链接撑满整张卡片，海报重试和「下一话」浮在链接之上。 */
 .shelf-card {
   position: relative;
+}
+.shelf-card .poster-empty {
+  z-index: 1;
 }
 /* 最后一行：左边我的评分，右边「下一话」；和上方进度条留出间距 */
 .shelf-foot {

@@ -138,3 +138,35 @@ test('MOT-02 返回原卡途中再次切页，停止飞行并清理旧状态', a
   await page.waitForFunction(() => !document.querySelector('.motion-page'));
   assert.equal(await page.locator('.motion-hero,.hero-flying,.hero-home').count(), 0);
 });
+
+test('追番卡片点重试只重新加载海报，点海报其他位置仍进详情', async (t) => {
+  const {
+    client: page,
+    db,
+    signIn,
+    choice,
+    origin,
+  } = await laboratory(t, browser, bundle, {
+    invite: true,
+  });
+  await page.setViewportSize({ width: 360, height: 800 });
+  setCollection(db, await signIn('retry_tester'), choice.subjectId, { status: 'doing' });
+  let requests = 0;
+  await page.route('**/api/posters/101', (route) => {
+    if (++requests === 1) return route.fulfill({ status: 400, body: '' });
+    return route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="40"><rect width="30" height="40"/></svg>',
+    });
+  });
+  await page.goto(origin + '/#/library');
+  await page.getByRole('button', { name: '跳过引导' }).click();
+  const poster = page.locator('#main .shelf-card .poster');
+  await poster.locator('.poster-retry').click();
+  await poster.locator('img').waitFor();
+  assert.equal(requests, 2);
+  assert.equal(page.url(), origin + '/#/library');
+  const box = await poster.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForURL(origin + '/#/subject/' + choice.subjectId);
+});

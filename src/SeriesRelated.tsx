@@ -111,7 +111,7 @@ export function RelatedWorks({
           g.works.map((x) => (
             <li key={x.id}>
               <a href={'#/subject/' + x.id} onClick={onLeave}>
-                <Poster bangumiId={x.bangumiId} className="sg-poster" />
+                <Poster bangumiId={x.bangumiId} subjectId={x.id} className="sg-poster" />
                 <span className="sg-few-text">
                   <span className={'sg-label tone-' + g.tone}>{g.label}</span>
                   <strong>{x.title}</strong>
@@ -146,7 +146,7 @@ export function RelatedWorks({
       aria-label={x.title + '，' + year(x)}
       onClick={onLeave}
     >
-      <Poster bangumiId={x.bangumiId} className="sg-cover" />
+      <Poster bangumiId={x.bangumiId} subjectId={x.id} className="sg-cover" />
       <strong>{shortTitle(x.title, names)}</strong>
       <small>{year(x)}</small>
     </a>

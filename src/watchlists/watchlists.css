@@ -328,6 +328,9 @@
 }
 
 /* ---------- 可选择的海报卡 ---------- */
+.wl-bare {
+  display: contents;
+}
 .wl-cell {
   position: relative;
   display: grid;

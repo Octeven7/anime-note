@@ -20,6 +20,8 @@ import { usePlaceholder, useReflow } from './motion/hooks';
 import { useWatchlists } from './watchlists/context';
 import { BulkBar, BulkToggle, LibraryTabs, PickCell } from './watchlists/parts';
 import { samePlace, titleOf } from './watchlists/model';
+import { useHold } from './watchlists/useHold';
+import { useSeen } from './lib/seenLists';
 
 function NoteSearch({
   value,
@@ -358,6 +360,9 @@ function SubjectNotes({
     (signal, ctx) => api(`/api/me/notes?${params}`, { signal, accountId: ctx.accountId }),
     usePersonalScope(),
   );
+  const seen = useSeen(`notes:${params}`, result.data);
+  const waiting = usePlaceholder(String(params), result);
+  const shown = waiting ? seen : result.data;
   if (selected)
     return (
       <div className="notes-reader">
@@ -390,16 +395,19 @@ function SubjectNotes({
       />
       {result.error ? (
         <ErrorNotice message={result.error} retry={result.reload} />
-      ) : result.loading ? (
+      ) : waiting && !seen?.items.length ? (
         <Skeleton />
-      ) : result.data?.items.length ? (
-        <div className="note-subject-grid">
-          {result.data.items.map((subject) => (
+      ) : shown?.items.length ? (
+        <div
+          className={`note-subject-grid${waiting ? ' is-held' : ''}`}
+          aria-busy={waiting || undefined}
+        >
+          {shown.items.map((subject) => (
             <button
               className="note-subject-card"
               key={subject.id}
               onClick={() => setSelected(subject)}
-              aria-label={`${subject.name_cn || subject.name}，${isReview ? '总评' : `${subject.noteCount} 条笔记`}，查看详情`}
+              aria-label={`${subject.name_cn || subject.name}，${isReview ? '总评' : waiting ? '笔记' : `${subject.noteCount} 条笔记`}，查看详情`}
             >
               <Poster
                 url={subject.image_url}
@@ -408,8 +416,12 @@ function SubjectNotes({
               />
               <span className="note-subject-info">
                 <strong>{subject.name_cn || subject.name}</strong>
-                {!isReview && <span>记录了 {subject.noteCount} 条笔记</span>}
-                <small>最近记录 {formatDate(subject.latestNoteAt)}</small>
+                {!isReview && (
+                  <span className="note-subject-stat">记录了 {subject.noteCount} 条笔记</span>
+                )}
+                <small className="note-subject-stat">
+                  最近记录 {formatDate(subject.latestNoteAt)}
+                </small>
                 <span className="note-subject-link">查看详情</span>
               </span>
             </button>
@@ -500,9 +512,25 @@ export function shelfProgress(
 }
 
 type ShelfItem = Shelf['items'][number];
-function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: ShelfItem) => void }) {
+function ShelfGrid({
+  items,
+  held,
+  picking,
+  onQuick,
+}: {
+  items: Shelf['items'];
+  /** 上次读到的内容，最新的还在路上。 */
+  held: boolean;
+  picking: boolean;
+  onQuick: (s: ShelfItem) => void;
+}) {
   return (
-    <div className="catalog-grid shelf-grid">
+    <div
+      className={`catalog-grid shelf-grid${held ? ' is-held' : ''}`}
+      aria-busy={held || undefined}
+      // 批量整理要按最新内容选，等待时先不能点
+      inert={held && picking}
+    >
       {items.map((s, index) => {
         const progress = shelfProgress(s.watched, s.totalEpisodes);
         const title = s.name_cn || s.name;
@@ -545,7 +573,7 @@ function ShelfGrid({ items, onQuick }: { items: Shelf['items']; onQuick: (s: She
                   </span>
                 )}
                 {(hasScore || showNext) && (
-                  <div className="shelf-foot">
+                  <div className="shelf-foot" inert={held}>
                     {hasScore && <span className="catalog-card-mine">我的评分 {s.myScore}</span>}
                     {showNext && (
                       <button
@@ -582,8 +610,10 @@ export default function NotesPage({
   onEdit: (n: Note) => void;
 }) {
   const account = useAccount();
+  const lastDoing = useSeen<Shelf>('library:doing:1:24', null);
   const [filter, setFilter] = useState(() => readShelfQuery(query)),
-    [doingEmpty, setDoingEmpty] = useState(false),
+    // 上次看时「在看」是空的，直接从「全部」开始，不先空一下再换。
+    [doingEmpty, setDoingEmpty] = useState(lastDoing?.counts?.doing === 0),
     // 对话框放在书架列表外面：保存后书架重新加载，对话框不随列表卸载，用户能看到结果。
     [quick, setQuick] = useState<ShelfItem | null>(null);
   const status = filter.status ?? (doingEmpty ? '' : 'doing');
@@ -606,7 +636,10 @@ export default function NotesPage({
     window.addEventListener('hashchange', changed);
     return () => window.removeEventListener('hashchange', changed);
   }, [mode]);
+  // 进出批量整理只是每页数量不同，仍算同一处，海报留在原位等新的一页，不换成占位。
+  const [turns, setTurns] = useState(0);
   function choose(nextStatus: string, nextPage: number) {
+    setTurns((n) => n + 1);
     if (picking) {
       setBulkPage(nextPage);
       nextPage = samePlace(nextPage, size, 24);
@@ -625,11 +658,23 @@ export default function NotesPage({
         : Promise.resolve({ items: [], total: 0, page: 1, limit: 24 }),
     usePersonalScope(),
   );
-  const waiting = usePlaceholder(`${mode}:${status}:${page}:${size}`, result);
+  const waiting = usePlaceholder(`${mode}:${status}:${filter.page}:${turns}`, result);
+  const seen = useSeen(
+    `${mode}:${status}:${page}:${size}`,
+    mode === 'library' ? result.data : null,
+    status,
+  );
+  const shelf = waiting ? seen : result.data;
+  useHold(result.data?.items, picking);
   const counts = result.data?.counts;
+  const counted = useRef(false);
   useEffect(() => {
-    if (filter.status === null && !doingEmpty && counts && counts.doing === 0) setDoingEmpty(true);
-  }, [filter.status, doingEmpty, counts]);
+    if (filter.status !== null || !counts) return;
+    if (counts.doing === 0) setDoingEmpty(true);
+    // 沿用上次的结果打开，读到最新的发现不空了，回到「在看」。之后不再自动换。
+    else if (!counted.current) setDoingEmpty(false);
+    counted.current = true;
+  }, [filter.status, counts]);
   const all = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : null;
   return (
     <section className="library-page">
@@ -672,10 +717,10 @@ export default function NotesPage({
           </div>
           {result.error ? (
             <ErrorNotice message={result.error} retry={result.reload} />
-          ) : waiting ? (
+          ) : waiting && !seen?.items.length ? (
             <PosterGridSkeleton className="shelf-grid" />
-          ) : result.data?.items.length ? (
-            <ShelfGrid items={result.data.items} onQuick={setQuick} />
+          ) : shelf?.items.length ? (
+            <ShelfGrid items={shelf.items} held={waiting} picking={picking} onQuick={setQuick} />
           ) : !status && result.data?.total === 0 ? (
             <Onboarding onChanged={onChanged} />
           ) : (

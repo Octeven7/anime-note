@@ -3,6 +3,7 @@ import { Check, PenLine, RefreshCw } from 'lucide-react';
 import { api, useRemote } from './lib/api';
 import { currentSeason, localTime, slotInZone, type Season } from './lib/calendar';
 import { useNow } from './lib/useNow';
+import { moveSeen, useSeen } from './lib/seenLists';
 import { Poster, Feel, Empty, ErrorNotice, AiringSkeleton } from './components/common';
 import { Button } from './components/ui/button';
 import { useAccount } from './components/Account';
@@ -78,8 +79,9 @@ export default function Schedule({
   });
   const view = `${params}:${account.accountId}`;
   // 登录后带账号头，补充自己的收藏和已看状态；访客拿到公共放送表。
+  const tokyo = localTime(now, 'Asia/Tokyo')!.date;
   const latest = useRemote<{ view: string; data: CalendarData }>(
-    `${view}:${revision}:${localTime(now, 'Asia/Tokyo')!.date}`,
+    `${view}:${revision}:${tokyo}`,
     (signal) =>
       api<CalendarData>(`/api/calendar?${params}`, { signal, accountId: account.accountId }).then(
         (data) => ({ view, data }),
@@ -89,14 +91,17 @@ export default function Schedule({
   const kept = useRef<{ view: string; data: CalendarData } | null>(null);
   if (latest.data) kept.current = latest.data;
   const remote = { ...latest, data: kept.current?.view === view ? kept.current.data : null };
-  const { year, quarter } = chosen ?? remote.data ?? thisSeason;
+  // 切页回来先摆出当天读过的同一份，个人状态和操作等最新的到了再露出来。
+  const seen = useSeen(`schedule:${view}:${tokyo}`, latest.data);
+  const held = !remote.data && remote.loading && seen?.view === view ? seen.data : null;
+  const shown = remote.data ?? held;
+  const { year, quarter } = chosen ?? shown ?? thisSeason;
   const setSeason = (next: Season) =>
     setChosen(next.year === thisSeason.year && next.quarter === thisSeason.quarter ? null : next);
   const slots =
-    remote.data?.items.map((item) => ({ ...item, ...slotInZone(item.weekday, item.time, zone) })) ||
-    [];
+    shown?.items.map((item) => ({ ...item, ...slotInZone(item.weekday, item.time, zone) })) || [];
   const releasesBySubject = new Map<string, CalendarData['otherReleases']>();
-  for (const release of remote.data?.otherReleases || []) {
+  for (const release of shown?.otherReleases || []) {
     const releases = releasesBySubject.get(release.id);
     if (releases) releases.push(release);
     else releasesBySubject.set(release.id, [release]);
@@ -104,7 +109,7 @@ export default function Schedule({
   const countFor = (i: number) =>
     i === otherTab ? releasesBySubject.size : slots.filter((a) => a.day === i).length;
 
-  const waiting = remote.loading && !remote.data;
+  const waiting = remote.loading && !shown;
   async function toggleFollow(item: CalendarItem, button: HTMLElement) {
     const status = scheduleFollowTarget(item.collection, before[item.id]);
     setBusy(item.id);
@@ -118,6 +123,7 @@ export default function Schedule({
           accountId: account.accountId,
         },
       );
+      moveSeen(item.id, status);
       if (saved.bangumiSync?.ok === false) setError(saved.bangumiSync.message);
       const card = button.closest('.airing-card');
       logoMood('nod');
@@ -269,7 +275,7 @@ export default function Schedule({
             tabIndex={selected === i ? 0 : -1}
           >
             <strong>{d}</strong>
-            <small>{remote.data ? `${countFor(i)} 部` : ' '}</small>
+            <small>{shown ? `${countFor(i)} 部` : ' '}</small>
             {i === today && <span className="today-badge">今天</span>}
           </button>
         ))}
@@ -294,7 +300,12 @@ export default function Schedule({
                     style={{ animationDelay: `${index * 0.04}s` }}
                   >
                     <a href={`#/subject/${item.id}`} className="release-poster">
-                      <Poster url={item.image} bangumiId={item.bangumiId} title={item.title} />
+                      <Poster
+                        url={item.image}
+                        bangumiId={item.bangumiId}
+                        subjectId={item.id}
+                        title={item.title}
+                      />
                     </a>
                     <span className={`release-kind kind-${item.kind}`}>{kinds.join('、')}</span>
                     <a className="release-title" href={`#/subject/${item.id}`}>
@@ -328,7 +339,8 @@ export default function Schedule({
           id="schedule-day"
           role="tabpanel"
           aria-labelledby={`weekday-${selected}`}
-          className="airing-grid"
+          className={`airing-grid${held ? ' is-held' : ''}`}
+          aria-busy={held ? true : undefined}
           ref={grid}
           key={`${selected}:${zone}`}
         >
@@ -368,7 +380,7 @@ export default function Schedule({
                     : '暂无带播出日期的正篇章节'}
                   {item.totalEpisodes ? ` · 全 ${item.totalEpisodes} 话` : ''}
                 </p>
-                <div className="airing-actions">
+                <div className="airing-actions" inert={!!held}>
                   {account.canPersonal ? (
                     <button
                       type="button"

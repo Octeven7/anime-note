@@ -94,6 +94,7 @@
   "tests/evidence.test.mjs": 2,
   "tests/loopback.test.mjs": 2,
   "tests/motion-page.test.mjs": 8,
+  "tests/poster-return.test.mjs": 28,
   "tests/reporter.test.mjs": 1,
   "tests/typography.test.mjs": 44,
   "tests/watchlists.test.mjs": 27,

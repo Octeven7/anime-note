@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CalendarDays, Check, Download, Plus } from 'lucide-react';
 import { api, useRemote } from '../lib/api';
+import { moveSeen } from '../lib/seenLists';
 import { Button } from './ui/button';
 import { Empty, ErrorNotice, Poster, Skeleton } from './common';
 import { useAccount } from './Account';
@@ -138,6 +139,7 @@ function SeasonPicker({ onDone }: { onDone: () => void }) {
           accountId: account.accountId,
         },
       );
+      moveSeen(id, on ? null : 'doing');
       if (saved.bangumiSync?.ok === false) setError(saved.bangumiSync.message);
       setPicked((list) => (on ? list.filter((x) => x !== id) : [...list, id]));
     } catch (e) {

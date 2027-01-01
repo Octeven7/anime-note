@@ -26,6 +26,7 @@ import { useAccount } from '../components/Account';
 import { isNoiseTag } from '../components/tags';
 import type { Lists, Query, Results, Tile, Watchlist } from '../lib/watchlistsApi';
 import { undoOf, useList, useView, useWatchlists, type Picked } from './context';
+import { useHold } from './useHold';
 import { BulkBar, BulkToggle, LibraryTabs, MascotArt, Pager, PickCell, SearchBox } from './parts';
 import {
   EPISODES,
@@ -465,6 +466,7 @@ function Single({ id }: { id: string }) {
       c.items(id, { ...pickQuery(filters), sort: filters.sort, page: at, limit: size }, signal),
   );
   useClamp(data, loading, at, size, turn);
+  useHold(data?.items, picking);
   const change = (patch: Partial<Filters>) =>
     setView({ filters: { ...filters, ...patch }, page: 1, size });
   // 首次输入还在等待查询时，filters.q 仍为空。显式重置搜索框，同时取消计时。

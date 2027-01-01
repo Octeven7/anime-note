@@ -65,7 +65,7 @@ export const finishTrip = () => trip?.finish();
 
 /** 每部番是从哪一页点进来的。只有回到那一页，海报才飞回去。 */
 const cameFrom = new Map<string, string>();
-/** 回程时列表数据没到，最多等待落点这么久，等待期间不显示海报。 */
+/** 回程时列表数据没到，最多等最新结果这么久，等待期间不显示飞行的海报。 */
 const HOLD = 450;
 
 /** 换页：commit 里真正更新路由。 */
@@ -239,13 +239,22 @@ function run(main: HTMLElement, s: NonNullable<ReturnType<typeof capture>>): Tri
     // 有可见原卡时才展示飞行副本，避免慢请求或卡片消失时悬停。
     const link = `a[href="${CSS.escape('#' + s.subject)}"]`;
     src.el.style.visibility = 'hidden';
-    const seek = () => {
+    // 先摆出的上次海报已经看得见，就留在原位，不再藏起来重飞一遍。
+    let held = false;
+    const settled = (home: HTMLElement) => {
+      const card = home.closest('.catalog-card,.airing-card,.shelf-card') ?? home;
+      return Number(getComputedStyle(card).opacity) > 0;
+    };
+    // 第一次找时入场动画还没开始，那时的透明度不算数。
+    const seek = (again = true) => {
       if (over) return;
       const home = [...main.querySelectorAll(link)]
         .map((l) => posterIn(l) ?? posterIn(l.closest('.airing-card,.shelf-card,.catalog-card')))
         .find((p) => p && inView(p.getBoundingClientRect()));
       const loading = !!main.querySelector('[aria-busy=true]');
-      if (home && !loading) {
+      if (home && loading) held = true;
+      if (home && held && again && settled(home)) landed();
+      else if (home && !loading) {
         const own = home;
         src.el.style.visibility = '';
         own.classList.add('hero-home');
@@ -254,10 +263,11 @@ function run(main: HTMLElement, s: NonNullable<ReturnType<typeof capture>>): Tri
           own.classList.remove('hero-home');
           landed();
         });
-      } else if (loading && performance.now() - t0 < HOLD) timers.push(setTimeout(seek, 30));
+      } else if (loading && performance.now() - t0 < HOLD)
+        timers.push(setTimeout(() => seek(), 30));
       else landed();
     };
-    seek();
+    seek(false);
   }
 
   // 新页面逐件贴上

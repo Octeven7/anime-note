@@ -11,6 +11,8 @@ import { readCatalogPreview, saveCatalogPreview } from './lib/catalogPreview';
 import { useWatchlists } from './watchlists/context';
 import { BulkBar, BulkToggle, PickCell } from './watchlists/parts';
 import { samePlace, titleOf } from './watchlists/model';
+import { useHold } from './watchlists/useHold';
+import { useSeen } from './lib/seenLists';
 
 const STATUS_LABEL: Record<string, string> = {
   wish: '想看',
@@ -52,9 +54,9 @@ type GridSubject = Pick<
   | 'watched'
   | 'myScore'
 >;
-export function SubjectGrid({ items }: { items: GridSubject[] }) {
+export function SubjectGrid({ items, held = false }: { items: GridSubject[]; held?: boolean }) {
   return (
-    <div className="catalog-grid">
+    <div className={`catalog-grid${held ? ' is-held' : ''}`} aria-busy={held || undefined}>
       {items.map((s, index) => (
         <PickCell key={s.id} scope="catalog" item={{ id: s.id, title: titleOf(s) }} quick>
           <a className="catalog-card" href={`#/subject/${s.id}`}>
@@ -182,7 +184,9 @@ export default function Catalog({
     if (isHome && !signal.aborted) saveCatalogPreview(data);
     return data;
   });
-  const visiblePage = result.data ?? (result.loading && isHome ? preview : null);
+  const seen = useSeen(`catalog:${effective}`, result.data);
+  const visiblePage = result.data ?? (result.loading ? (seen ?? preview) : null);
+  useHold(visiblePage?.items, size !== PAGE);
   const page = result.data?.page || Number(p.get('page') || 1);
 
   const selectedQuarters = year && quarters.length < 4 ? quarters : [];
@@ -740,7 +744,7 @@ export default function Catalog({
         <PosterGridSkeleton />
       ) : visiblePage?.items.length ? (
         <>
-          <SubjectGrid items={visiblePage.items} />
+          <SubjectGrid items={visiblePage.items} held={!result.data} />
           <div className="pagination">
             <Button
               variant="outline"

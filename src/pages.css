@@ -777,8 +777,20 @@
     transform: none;
   }
 }
+/* 先摆出上次的海报时，状态、进度和操作可能已经过时：留着位置，读到最新的再露出来 */
+.is-held
+  :is(
+    .status-sticker,
+    .catalog-card-mine,
+    .shelf-progress,
+    .shelf-foot,
+    .airing-actions,
+    .note-subject-stat
+  ) {
+  visibility: hidden;
+}
 /* 占位卡片直接出现，不等入场动画 */
-[aria-busy='true'] .airing-card,
+.airing-grid.is-skeleton .airing-card,
 .poster-grid-skeleton .catalog-card {
   animation: none;
 }

@@ -143,7 +143,8 @@ export function Pager({
 }
 
 /**
- * 给海报卡加上选择和「加入片单」。没有片单功能时原样返回卡片，不多包一层。
+ * 给海报卡加上选择和「加入片单」。没有片单功能时外层不参与排版。
+ * 外层始终在，片单能力晚一步确认时，已经摆好的海报不会重建、重新请求。
  * 选择时整张卡由一个按钮盖住，里面的链接和小按钮暂时不能点。
  */
 export function PickCell({
@@ -158,12 +159,15 @@ export function PickCell({
   children: ReactNode;
 }) {
   const { phase, bulk, toggle, open, locked } = useWatchlists();
-  if (phase !== 'enabled') return children;
+  const on = phase === 'enabled';
   const picking = bulk?.scope === scope;
   const picked = picking && bulk.picked.has(item.id);
   return (
-    <div className={`wl-cell${picked ? ' is-picked' : ''}`}>
-      <div className="wl-cell-card" inert={picking}>
+    <div
+      className={on ? `wl-cell${picked ? ' is-picked' : ''}` : 'wl-bare'}
+      data-cell={on ? item.id : undefined}
+    >
+      <div className={on ? 'wl-cell-card' : 'wl-bare'} inert={picking}>
         {children}
       </div>
       {picking ? (
@@ -179,6 +183,7 @@ export function PickCell({
           </span>
         </button>
       ) : (
+        on &&
         quick && (
           <button
             type="button"

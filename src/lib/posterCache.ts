@@ -9,10 +9,13 @@ export function cachedPoster(src: string | null | undefined): string | null {
   kept.set(src, url);
   return url;
 }
-export function keepPoster(src: string, blob: Blob): string {
+/** 图片确认能解码后再交进来，坏图不会留到下一页。返回实际使用的地址。 */
+export function keepPoster(src: string, url: string): string {
   const known = kept.get(src);
-  if (known) return known;
-  const url = URL.createObjectURL(blob);
+  if (known) {
+    if (known !== url) URL.revokeObjectURL(url);
+    return known;
+  }
   kept.set(src, url);
   if (kept.size > LIMIT) {
     const [oldest, old] = kept.entries().next().value!;

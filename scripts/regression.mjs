@@ -58,7 +58,9 @@ const suites = [
   ['网页', 'src'],
   ['服务端', 'server'],
   ['桌面', 'desktop'],
-  ['跨端浏览器', 'tests'],
+  // Two groups run one after the other. Each keeps the same time limit and file checks.
+  ['跨端浏览器 1', 'tests', 0],
+  ['跨端浏览器 2', 'tests', 1],
   ['主题对比度', null, 'scripts/check-contrast.mjs'],
   ['插件实包', null, 'scripts/companion-packages.mjs', '--check'],
 ];
@@ -77,7 +79,8 @@ for (const [title, folder, ...command] of suites) {
   const start = Date.now();
   const suite = { title, status: 'running', checks: [] };
   report.suites.push(suite);
-  const planned = folder ? files.filter((p) => p.startsWith(folder + '/')) : [];
+  const found = folder ? files.filter((p) => p.startsWith(folder + '/')).sort() : [];
+  const planned = folder === 'tests' ? found.filter((_, i) => i % 2 === command[0]) : found;
   const results = resolve(dir, report.suites.length + '-' + process.pid + '.json');
   if (existsSync(results)) unlinkSync(results);
   const before = report.problems.length;

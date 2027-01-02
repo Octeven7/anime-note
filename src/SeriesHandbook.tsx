@@ -167,7 +167,7 @@ function Step({
             aria-current={current ? 'page' : undefined}
             onClick={onLeave}
           >
-            <Poster bangumiId={s.bgm} className="sg-poster" />
+            <Poster bangumiId={s.bgm} subjectId={s.subjectId} className="sg-poster" />
             <span className="sg-step-text">
               <span className="sg-step-title">
                 <strong>{s.title}</strong>

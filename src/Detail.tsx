@@ -45,6 +45,7 @@ import { StatusMenu } from './components/Dropdown';
 import { ShareCardFeature, shareCardsEnabled } from './components/ShareCardFeature';
 import { profileUrl } from './lib/community';
 import { useSubject } from './lib/useSubject';
+import { moveSeen } from './lib/seenLists';
 import { cleanTags } from './components/tags';
 import type { Subject, Episode, Feeling, Note, Progress, Impression, Page } from './types';
 
@@ -205,6 +206,7 @@ export default function Detail({
           ...personalWrite,
         },
       );
+      moveSeen(id, status);
       if (saved.bangumiSync?.requestId) setCollectionRequest(saved.bangumiSync.requestId);
       else if (saved.bangumiSync) setMessage(saved.bangumiSync.message);
       logoMood('nod');

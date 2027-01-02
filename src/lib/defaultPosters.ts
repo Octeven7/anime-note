@@ -835,6 +835,8 @@ const subjectSeeds = new Map<string, number>();
 export function rememberPosterSeed(subjectId: string, bangumiId: number) {
   subjectSeeds.set(subjectId, bangumiId);
 }
+/** 这部番的海报编号。没在列表里见过时不知道。 */
+export const subjectPosterId = (subjectId: string) => subjectSeeds.get(subjectId);
 export function subjectDefaultPoster(subjectId: string) {
   const seed = subjectSeeds.get(subjectId);
   return seed === undefined ? upcomingDefaultPosters(1)[0] : assignDefaultPoster(seed);

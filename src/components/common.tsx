@@ -6,6 +6,7 @@ import {
   defaultPosterHtml,
   rememberPosterSeed,
   subjectDefaultPoster,
+  subjectPosterId,
   upcomingDefaultPosters,
 } from '../lib/defaultPosters';
 import { RefreshCw, LoaderCircle } from 'lucide-react';
@@ -27,14 +28,8 @@ export function LoadingIndicator() {
     </div>
   );
 }
-export function Poster({
-  url,
-  bangumiId,
-  subjectId,
-  title = '',
-  className = '',
-  priority = false,
-}: {
+const posterSrc = (bangumiId: number) => '/api/posters/' + bangumiId;
+interface PosterProps {
   url?: string | null;
   bangumiId?: number;
   /** 传入后，点进详情时占位海报与列表里是同一款 */
@@ -42,9 +37,22 @@ export function Poster({
   title?: string;
   className?: string;
   priority?: boolean;
-}) {
+}
+export function Poster(props: PosterProps) {
+  const src = props.bangumiId ? posterSrc(props.bangumiId) : props.url;
+  // 换成别的作品时整个重来，上一部的图一帧都不留。
+  return <PosterImage key={src ?? ''} {...props} src={src} />;
+}
+function PosterImage({
+  src,
+  url,
+  bangumiId,
+  subjectId,
+  title = '',
+  className = '',
+  priority = false,
+}: PosterProps & { src?: string | null }) {
   const ref = useRef<HTMLDivElement>(null);
-  const src = bangumiId ? '/api/posters/' + bangumiId : url;
   // 这次打开网站看过的海报直接显示，换页时不会先退回默认海报。
   const [ready] = useState(() => cachedPoster(src));
   const [visible, setVisible] = useState(priority),
@@ -80,6 +88,8 @@ export function Poster({
     return () => clearInterval(timer);
   }, [nextAt]);
   useEffect(() => {
+    // 已经画出来的图不再动，缓存满了把它挤掉也一样。
+    if (image) return;
     const known = cachedPoster(src);
     setImage(known);
     setState(known ? 'ready' : 'loading');
@@ -107,11 +117,17 @@ export function Poster({
           });
           return;
         }
-        const objectUrl = keepPoster(src, result.blob);
+        const loaded = URL.createObjectURL(result.blob);
         const decoded = new Image();
-        decoded.src = objectUrl;
+        decoded.src = loaded;
         const decodeAt = performance.now();
-        await decoded.decode();
+        try {
+          await decoded.decode();
+        } catch (error) {
+          URL.revokeObjectURL(loaded);
+          throw error;
+        }
+        const objectUrl = keepPoster(src, loaded);
         if (controller.signal.aborted) return;
         cancelFlip = flipTo(ref.current, () => {
           if (controller.signal.aborted) return;
@@ -260,15 +276,19 @@ export function StandInPoster({ scene }: { scene: number }) {
     </div>
   );
 }
-/** 详情页资料没回来时的占位。 */
+/** 详情页资料没回来时的占位。这部番的海报已经看过就接着显示，没看过才放团子。 */
 export function DetailSkeleton({ subjectId }: { subjectId: string }) {
   const [scene] = useState(() => subjectDefaultPoster(subjectId));
+  const [seen] = useState(() => {
+    const id = subjectPosterId(subjectId);
+    return id && cachedPoster(posterSrc(id)) ? id : null;
+  });
   return (
     <div className="detail-page" role="status" aria-label="正在加载" aria-busy="true">
       <div className="detail-hero" aria-hidden="true">
         <div className="detail-poster">
           <span className="tape" />
-          <StandInPoster scene={scene} />
+          {seen ? <Poster bangumiId={seen} priority /> : <StandInPoster scene={scene} />}
         </div>
         <div className="detail-info">
           <span className="skeleton-line short" />
@@ -284,7 +304,7 @@ export function DetailSkeleton({ subjectId }: { subjectId: string }) {
 export function AiringSkeleton() {
   const [scenes] = useState(() => upcomingDefaultPosters(6));
   return (
-    <div role="status" aria-label="正在加载" aria-busy="true" className="airing-grid">
+    <div role="status" aria-label="正在加载" aria-busy="true" className="airing-grid is-skeleton">
       {scenes.map((scene, n) => (
         <div className="airing-card card card-shadow" aria-hidden="true" key={n}>
           <div className="airing-poster">

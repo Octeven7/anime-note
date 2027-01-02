@@ -110,7 +110,7 @@ function Route({ guide: g, id, onLeave }: { guide: Guide; id: string; onLeave: (
               aria-current={x.id === id ? 'page' : undefined}
               onClick={onLeave}
             >
-              <Poster bangumiId={x.bgm} className="sg-poster" />
+              <Poster bangumiId={x.bgm} subjectId={x.id} className="sg-poster" />
               <span className="sg-step-text">
                 <strong>{x.title}</strong>
                 <small>{x.airDate?.slice(0, 4) || '日期待定'}</small>
